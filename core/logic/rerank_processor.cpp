@@ -663,7 +663,7 @@ void AppContext::on_commit() {
         auto txt = host_.commit_text();
         if (txt && !txt->empty()) prepare_text(session_context(host_, st_, ai_, *txt));
     }
-    ai_->kick_context();
+    if (!st_.history_mode) ai_->kick_context();
 }
 
 KeyResult AppContext::process_key(const KeyInfo & key) {
@@ -672,11 +672,11 @@ KeyResult AppContext::process_key(const KeyInfo & key) {
     // 点击：光标可能移动，上屏历史不再代表光标前的内容
     if (ai_->click_happened()) {
         host_.set_option("ai_ctx_reset", true);
-        ai_->edit_reset_context();
+        if (!st_.history_mode) ai_->edit_reset_context();
     }
     // 切换到别的应用：旧窗口的历史不能冒充新窗口的上文
     if (ai_->fg_changed()) host_.set_option("ai_ctx_reset", true);
-    if (host_.input().empty() && app_ctx_edit_key(key.repr)) ai_->edit_reset_context();
+    if (!st_.history_mode && host_.input().empty() && app_ctx_edit_key(key.repr)) ai_->edit_reset_context();
     // 英文模式下直接打进应用的字符不经过上屏：只作废快照，不重读，也不预解码
     if (host_.get_option("ascii_mode")) {
         if (host_.input().empty() && !key.ctrl && !key.alt && key.keycode >= 0x20 && key.keycode < 0x7f)

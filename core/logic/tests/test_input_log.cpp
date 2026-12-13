@@ -11,6 +11,44 @@
 
 using namespace suzu::logic;
 
+TCASE("input_log_retention") {
+    namespace fs = t::fs;
+    const auto root = t::fresh_dir("retention");
+    const auto ud = root / "rime";
+    fs::create_directories(ud);
+    const auto aged = fs::file_time_type::clock::now() - std::chrono::hours(48);
+    const auto old_part = ud / "input_log.part-20241019-101530.jsonl";
+    const auto zipped = ud / "input_log.part-20241020-101530.jsonl.gz";
+    const auto recent = ud / "input_log.part-20241021-101530.jsonl";
+    const auto other = ud / "select_replay.part-20241019-101530.jsonl";
+    const auto external = root / old_part.filename();
+    const auto nested = ud / "subdir" / old_part.filename();
+    fs::create_directory(nested.parent_path());
+    const auto dir = ud / "input_log.part-20241022-101530.jsonl";
+    fs::create_directory(dir);
+    for (const auto & path : {old_part, zipped, other, external, nested}) {
+        t::spit(path, "record");
+        fs::last_write_time(path, aged);
+    }
+    fs::last_write_time(dir, aged);
+    t::spit(recent, "recent");
+    t::spit(ud / "input_log.parts", "1\t" + external.string() + "\n");
+#ifndef _WIN32
+    const auto link = ud / "input_log.part-20241023-101530.jsonl";
+    fs::create_symlink(external, link);
+#endif
+    CHECK(!InputLog::attach(ud.string(), 1, {}, true));
+    CHECK(fs::exists(old_part));
+    t::spit(ud / "input_log.enabled", "");
+    CHECK(InputLog::attach(ud.string(), 1, {}, true));
+    CHECK(!fs::exists(old_part) && !fs::exists(zipped));
+    CHECK(fs::exists(recent) && fs::exists(other) && fs::exists(nested));
+    CHECK(fs::is_directory(dir) && t::slurp(external) == "record");
+#ifndef _WIN32
+    CHECK(fs::is_symlink(link));
+#endif
+}
+
 TCASE("input_log") {
     auto d = t::fresh_dir("inputlog");
     t::FakeBackend ai;

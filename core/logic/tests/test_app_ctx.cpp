@@ -57,3 +57,21 @@ TCASE("app_ctx") {
     a.process_key({"h", false, false, false, 'h'});
     CHECK_EQ(ai.prepared.size(), n2 + 1);
 }
+
+TCASE("history_mode_never_refreshes_host_text") {
+    t::FakeHost host;
+    t::FakeBackend ai;
+    SessionState st;
+    host.opts["ai_rerank"] = true;
+    host.cfg.v["llm_rerank/context_source"] = "history";
+    ai.host_ctx = "光标上文";
+    AppContext a(host, st, &ai);
+    a.init();
+    st.history = {"上屏历史"};
+    host.ctext = "测试";
+    a.on_commit();
+    CHECK(!ai.prepared.empty() && ai.prepared.back() == "上屏历史测试");
+    ai.clicked = true;
+    a.process_key({"Left", false, false, false, 0xff51});
+    CHECK(ai.kicks == 0 && ai.resets == 0);
+}
