@@ -1,5 +1,17 @@
 # Suzu IME
 
+## 定制分支 · 鼠须管与万象全拼
+
+本 fork 保留 [上游 Suzu IME](https://github.com/1zumiii/suzu-ime) 的历史，基于 v1.6.0 及其后的文档提交 `d169a9e`。新增的 [Squirrel 离线模块](macos/squirrel/README.md) 面向 Apple Silicon 上的鼠须管和万象标准版。下方的应用截图、安装包和发布链接来自上游，不包含该模块。
+
+- 通过 `SUZU_SQUIRREL_OFFLINE=ON` 单独编译 `suzu_full.so`，由 librime-lua 在鼠须管进程内调用。使用静态 CPU 后端，不启动 Suzu 客户端或守护进程。该目标禁用文件日志、回放、动态后端搜索及外部调试器启动。
+- 从万象基础词典构建精确全拼词图。针对四至十二字整句搜索一个新候选，与万象候选联合打分。上文充足时也重排短词，搜索和打分共用 22 毫秒等待预算。支持候选注释标记及 Control + Shift + 5 切换。
+- 在解析前校验模型、词表和派生词库的 SHA-256。输入上下文只取同一会话近期上屏的汉字。鼠须管的更新设置、用户词库和同步仍由宿主管理。
+
+构建命令、源码变动、限制及回归样例见 [macos/squirrel](macos/squirrel/README.md)。配套的独立配置项目名为 `wanxiang-suzu`，提供万象和鼠须管的完整覆盖配置及离线组装工具。本项目不分发个人数据、编译产物或模型权重。
+
+## 上游项目介绍
+
 <p align="center">
   <img src="assets/branding/source/app-icon.svg" width="112" alt="Suzu IME 图标">
 </p>

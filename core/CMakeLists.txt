@@ -37,6 +37,7 @@ else()
 endif()
 option(SUZU_BUILD_DAEMON     "守护进程 rimellmd 与客户端静态库 suzu_client（Android，也可在 Linux 上做主机构建）" ${SUZU_DAEMON_DEFAULT})
 option(SUZU_BUILD_TOOLS      "基准工具与推理核心的端到端测试" OFF)
+option(SUZU_SQUIRREL_OFFLINE "Build a local-only Lua 5.4 module for Squirrel" OFF)
 option(SUZU_REPACK           "默认打开 llama.cpp 的 CPU 权重重排" OFF)
 option(SUZU_TEST_HOOKS       "测量用：按环境变量 SUZU_SLOWDOWN 拉长每次解码（模拟低频设备）" OFF)
 
@@ -45,6 +46,14 @@ if(MSVC)
   add_compile_options(/utf-8)
 endif()
 
+if(SUZU_SQUIRREL_OFFLINE)
+  if(NOT APPLE OR SUZU_BUILD_DAEMON OR SUZU_TEST_HOOKS)
+    message(FATAL_ERROR "Offline Squirrel requires macOS without daemon or test hooks")
+  endif()
+  foreach(flag GGML_RPC GGML_BACKEND_DL LLAMA_OPENSSL LLAMA_BUILD_APP)
+    set(${flag} OFF CACHE BOOL "" FORCE)
+  endforeach()
+endif()
 include(cmake/deps.cmake)
 
 # ---------------------------------------------------------------- 推理层
@@ -78,6 +87,9 @@ target_compile_definitions(suzu_runtime PRIVATE SUZU_REPACK_DEFAULT=$<BOOL:${SUZ
 
 # ---------------------------------------------------------------- 业务层（排序、个人词对、输入记录等）
 add_subdirectory(logic)
+if(SUZU_SQUIRREL_OFFLINE)
+  add_subdirectory(../macos/squirrel squirrel)
+endif()
 
 # ---------------------------------------------------------------- 守护进程与客户端
 if(SUZU_BUILD_DAEMON)

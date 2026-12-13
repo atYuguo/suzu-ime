@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <iosfwd>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -20,6 +21,7 @@ class Vocab {
 public:
     // 读取词表文件；失败时返回 false 并在 err 里写原因（只含路径与数字）。
     bool load(const std::string & path, std::string * err);
+    bool load(std::istream & in, std::string * err);
 
     size_t size() const { return size_; }
 

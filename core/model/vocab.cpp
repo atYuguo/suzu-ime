@@ -18,6 +18,10 @@ bool Vocab::load(const std::string & path, std::string * err) {
         if (err) *err = "vocab unreadable: " + path;
         return false;
     }
+    return load(in, err);
+}
+
+bool Vocab::load(std::istream & in, std::string * err) {
     map_.clear();
     pieces_.clear();
     std::string line;

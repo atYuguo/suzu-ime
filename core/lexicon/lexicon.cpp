@@ -6,10 +6,23 @@
 #include <map>
 #include <set>
 #include <unordered_set>
+#ifdef SUZU_SQUIRREL_OFFLINE
+#include "verified_asset.h"
+#endif
 
 namespace suzu {
 
 namespace {
+
+#ifdef SUZU_SQUIRREL_OFFLINE
+constexpr bool kFullPinyinOnly = true;
+// Parse the exact bytes that passed the digest check, without a second copy.
+struct LexiconBuffer : std::streambuf {
+    explicit LexiconBuffer(std::string & s) { setg(s.data(), s.data(), s.data() + s.size()); }
+};
+#else
+constexpr bool kFullPinyinOnly = false;
+#endif
 
 std::vector<std::string> split(const std::string & s, char sep) {
     std::vector<std::string> out;
@@ -107,11 +120,15 @@ bool Lexicon::load(const std::vector<std::string> & dict_files, const Vocab & vo
     max_syllable_len_ = 0;
     {
         // 按文件大小预留临时数组（每行至少约 20 字节），避免逐条追加时倍增扩容留下大块已释放内存
+#ifdef SUZU_SQUIRREL_OFFLINE
+        constexpr size_t bytes = PIN_LEX_SIZE;
+#else
         size_t bytes = 0;
         for (const auto & path : dict_files) {
             std::ifstream f(path, std::ios::binary | std::ios::ate);
             if (f) bytes += (size_t)f.tellg();
         }
+#endif
         const size_t est = bytes / 20 + 1024;
         lat_words_.reserve(est);
         lat_keys_.reserve(est * 3);
@@ -119,8 +136,16 @@ bool Lexicon::load(const std::vector<std::string> & dict_files, const Vocab & vo
     }
     int files_read = 0;
     for (const auto & path : dict_files) {
+#ifdef SUZU_SQUIRREL_OFFLINE
+        std::string data;
+        data.reserve(PIN_LEX_SIZE);
+        if (!open_asset(path, std::to_string(PIN_LEX_SIZE), PIN_LEX_SHA256, &data)) continue;
+        LexiconBuffer buffer(data);
+        std::istream in(&buffer);
+#else
         std::ifstream in(path, std::ios::binary);
         if (!in) continue;
+#endif
         files_read++;
         std::string line;
         bool body = false;   // 词条在 YAML 头（以 ... 结束）之后
@@ -162,7 +187,7 @@ bool Lexicon::load(const std::vector<std::string> & dict_files, const Vocab & vo
                 bucket_key.push_back(s[0]);
             }
             if (bad) continue;
-            if ((int)toks.size() >= min_chars_ && (int)toks.size() <= max_chars_) {
+            if (!kFullPinyinOnly && (int)toks.size() >= min_chars_ && (int)toks.size() <= max_chars_) {
                 Entry e{};
                 e.n = (uint8_t)toks.size();
                 e.weight = weight;
@@ -179,7 +204,7 @@ bool Lexicon::load(const std::vector<std::string> & dict_files, const Vocab & vo
                 lat_toks_.push_back((uint16_t)toks[i]);
             }
             lat_words_.push_back(lw);
-            if (toks.size() == 1) {
+            if (!kFullPinyinOnly && toks.size() == 1) {
                 raw_readings.push_back({weight, {(uint16_t)toks[0], syl_ids[0]}});
                 const std::string & s0 = syl[0];
                 raw_init.push_back({init_id(std::string(1, s0[0])), lw});
@@ -187,7 +212,7 @@ bool Lexicon::load(const std::vector<std::string> & dict_files, const Vocab & vo
             }
         }
     }
-    if (files_read == 0 || entries_.empty()) {
+    if (files_read == 0 || (kFullPinyinOnly ? lat_words_.empty() : entries_.empty())) {
         if (err) *err = "lexicon: no usable dictionary (" + std::to_string(files_read) + " files read)";
         entries_.clear();
         token_text_.clear();
@@ -519,6 +544,7 @@ Lattice Lexicon::build_lattice(const std::string & input, int max_homophones, in
     std::vector<std::vector<InitEdge>> init_edges;
     bool use_init = false;
     if (!fwd[N]) {
+        if (kFullPinyinOnly) return {};
         // 无法纯全拼到达终点（例如简拼或末尾未完音节）：补充声母边与末尾音节前缀边
         use_init = true;
         init_edges.resize(N);
@@ -658,7 +684,8 @@ Lattice Lexicon::build_lattice(const std::string & input, int max_homophones, in
                 }
             }
         };
-        mdfs(mdfs, u, false);
+        // Even a complete final syllable can otherwise expand to a longer reading (su -> suo).
+        if (!kFullPinyinOnly) mdfs(mdfs, u, false);
 
         if (use_init) {
             for (const auto & ie : init_edges[u]) {

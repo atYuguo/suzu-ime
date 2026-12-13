@@ -1,0 +1,12 @@
+  # Suzu v1.6.0 — 本地全拼整句搜索和联合排序，万象完成手动排序后再加标记
+  "engine/filters/@before 4": lua_filter@*suzu_wanxiang
+  "engine/filters/+":
+    - lua_filter@*suzu_wanxiang*marks
+  "switches/+":
+    - {name: suzu, reset: 1, states: [Suzu关, Suzu开]}
+  "key_binder/bindings/+":
+    - {when: always, accept: "Control+Shift+5", toggle: suzu}
+    - {when: always, accept: "Control+Shift+percent", toggle: suzu}
+  suzu/alpha: 0.35
+  suzu/gate: 1.5
+  translator/contextual_suggestions: true

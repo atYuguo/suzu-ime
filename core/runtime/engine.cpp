@@ -171,7 +171,11 @@ namespace {
 
 constexpr double kRetryFailedLoadMs = 30000;   // 同一配置加载失败后，30 秒内不再重试（避免每次按键都去读盘）
 constexpr int kCandidateMaxChars = 32;   // 评分深度：候选最多打分的字数（ime-113：12 改 32，长句 Top-1 提高约 9 个百分点）
+#ifdef SUZU_SQUIRREL_OFFLINE
+constexpr int kNoContextMinChars = 4;   // 万象全拼的四字短句也参与打分
+#else
 constexpr int kNoContextMinChars = 6;   // 上文不足 2 个字时，最长候选至少这么多字才打分，上文只用开头标记（ime-116：短词没有上文时模型不如词频，整句仍有句内搭配可用）
+#endif
 constexpr int kContextSlots = 2;
 constexpr int kLatticeWindowStep = 8;           // 词图前文窗口每次滑动的字数（见 run_lattice 的 make_prefix）               // 第一阶段与第二阶段的上文各占一条
 constexpr size_t kGenMaxWords = 4000;          // 生成时一次输入最多考虑的词（按词频取前面的），防止极端输入拖慢
@@ -215,10 +219,14 @@ std::string json_quote(const std::string & s) {
 }
 
 void quiet_llama_log() {
+#ifdef SUZU_SQUIRREL_OFFLINE
+    llama_log_set([](ggml_log_level, const char *, void *) {}, nullptr);
+#else
     // llama.cpp 默认把每次加载的细节打到 stderr：只留错误
     llama_log_set([](ggml_log_level lvl, const char * text, void *) {
         if (lvl == GGML_LOG_LEVEL_ERROR) fputs(text, stderr);
     }, nullptr);
+#endif
 }
 
 }  // namespace
@@ -373,7 +381,11 @@ void Engine::set_config(const EngineConfig & cfg) {
 
 // 候选生成读哪些文件：规则见 lexicon/lexicon_sources.h（附加词库只读 enabled.txt 里启用的，不读 .ref.yaml 原稿）
 static std::vector<std::string> lexicon_files(const std::string & dir, const std::string & user_dir) {
+#ifdef SUZU_SQUIRREL_OFFLINE
+    return {dir + "/wanxiang.lex"};
+#else
     return lexicon_source_files(dir, user_dir);
+#endif
 }
 
 // 各文件的路径、大小与修改时间；不存在的文件记为 -
@@ -625,11 +637,15 @@ void Engine::clear_prep_track_locked() {
 // 结果与机器快慢、负载无关，回放可以不按真人节奏等待。正常使用不设置。
 // 预解码也等到算完再返回：否则后台预解码与前台打分可能拼进同一批计算，分数有微小漂移，分数接近的候选会换位。
 static bool sync_ai() {
+#ifdef SUZU_SQUIRREL_OFFLINE
+    return false;
+#else
     static const bool sync = [] {
         const char * v = std::getenv("SUZU_SYNC_AI");
         return v && *v && *v != '0';
     }();
     return sync;
+#endif
 }
 
 void Engine::sync_wait_lexicon() const {
@@ -1383,6 +1399,7 @@ void Engine::shutdown() {
     worker_running_ = false;
     stop_ = false;
     load_requested_ = unload_requested_ = prepare_pending_ = false;
+    prepare_ctx_.clear();
     vocab_.reset();
     lexicon_.reset();
     cache_.clear();
@@ -1730,11 +1747,13 @@ void Engine::start_lexicon_load_locked(const EngineConfig & cfg, uint64_t gen) {
         std::string err;
         std::vector<std::string> files = lexicon_files(cfg.lexicon_dir, cfg.lexicon_user_dir);
         bool ok = lex->load(files, *vocab, kGenMinChars, kGenMaxChars, &err);
+#ifndef SUZU_SQUIRREL_OFFLINE
         if (ok) {
             // 中英混输用的英文词典：在词库目录旁边的 en_dicts/（与 cn_dicts 同为雾凇方案的一部分）
             const std::filesystem::path en = std::filesystem::path(cfg.lexicon_dir).parent_path() / "en_dicts";
             lex->load_english({(en / "en.dict.yaml").string(), (en / "en_ext.dict.yaml").string()});
         }
+#endif
         double ms = ms_between(tl, Clock::now());
         std::lock_guard<std::mutex> lk(mu_);
         if (!ok) { log_event("WARN: %s", err.c_str()); return; }
@@ -1778,6 +1797,7 @@ void Engine::do_unload(const char * why, bool keep_pool) {
     clear_prep_track_locked();
     fail_queue_locked();
     prepare_pending_ = false;
+    prepare_ctx_.clear();
     if (state_ == EngineState::Ready) state_ = EngineState::Idle;
     if (had) {
         stats_.unloads++;

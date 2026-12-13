@@ -8,7 +8,7 @@
 #include <cstring>
 #include <thread>
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) && !defined(SUZU_SQUIRREL_OFFLINE)
 #include <mach/mach.h>
 #include <pthread.h>
 #include <pthread/qos.h>
@@ -20,6 +20,9 @@ extern "C" {
 #include "sha256/sha256.h"
 }
 #include "model/prefix_tree.h"
+#ifdef SUZU_SQUIRREL_OFFLINE
+#include "verified_files.h"
+#endif
 
 namespace suzu {
 
@@ -85,7 +88,8 @@ int decode(llama_context * ctx, const llama_batch & batch) {
 #endif
 }
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) && !defined(SUZU_SQUIRREL_OFFLINE)
+// 鼠须管的其他线程也可能同时启动或退出，不在宿主里用线程快照推测线程池成员。
 // 进程里现有的 pthread。用来找出 ggml_threadpool_new 新建的工作线程：
 // llama.cpp 不暴露线程池的线程，新线程在 macOS 上又不继承创建者的 QoS，一律是 DEFAULT
 std::vector<pthread_t> current_threads() {
@@ -151,20 +155,34 @@ std::string hash_prefix(ModelFile file) {
 std::unique_ptr<SuzuModel> SuzuModel::load(const ModelOptions & opt, std::string * err) {
     std::unique_ptr<SuzuModel> self(new SuzuModel());
     self->opt_ = opt;
+    ModelFile file(nullptr, &std::fclose);
+#ifdef SUZU_SQUIRREL_OFFLINE
+    // Verify before either parser sees the data. Keep the verified descriptor
+    // for llama so an atomic replacement cannot switch the file under us.
+    file = verified_model(opt, self->vocab_);
+    if (!file) {
+        if (err) *err = "unverified model or vocabulary";
+        return nullptr;
+    }
+#else
     if (!self->vocab_.load(opt.vocab_path, err)) return nullptr;
+#endif
 
     llama_backend_init();
     llama_model_params mp = llama_model_default_params();
     mp.load_mode = LLAMA_LOAD_MODE_MMAP;
     mp.n_gpu_layers = 0;              // Suzu 很小，CPU 比 GPU 快（见设计说明）
     mp.use_extra_bufts = opt.repack;
-    ModelFile file(nullptr, &std::fclose);
+#ifdef SUZU_SQUIRREL_OFFLINE
+    self->model_ = llama_model_load_from_file_ptr(file.get(), mp);
+#else
     if (opt.identify_model) {
         file.reset(std::fopen(opt.model_path.c_str(), "rb"));
         if (file) self->model_ = llama_model_load_from_file_ptr(file.get(), mp);
     } else {
         self->model_ = llama_model_load_from_file(opt.model_path.c_str(), mp);
     }
+#endif
     if (!self->model_) {
         if (err) *err = "model unreadable: " + opt.model_path;
         return nullptr;
@@ -213,11 +231,11 @@ std::unique_ptr<SuzuModel> SuzuModel::load(const ModelOptions & opt, std::string
         // llama.cpp 不给线程池时，每次解码都临时创建并回收 n_threads 个线程；常驻的线程池省掉这笔开销与调度抖动
         ggml_threadpool_params tp = ggml_threadpool_params_default(opt.n_threads);
         tp.poll = (uint32_t)std::max(0, std::min(100, opt.poll));
-#if defined(__APPLE__)
+#if defined(__APPLE__) && !defined(SUZU_SQUIRREL_OFFLINE)
         const auto before = current_threads();
 #endif
         self->pool_ = ggml_threadpool_new(&tp);
-#if defined(__APPLE__)
+#if defined(__APPLE__) && !defined(SUZU_SQUIRREL_OFFLINE)
         if (self->pool_) {
             for (pthread_t t : current_threads()) {
                 if (std::find(before.begin(), before.end(), t) == before.end()) self->pool_threads_.push_back((void *)t);
@@ -233,7 +251,7 @@ std::unique_ptr<SuzuModel> SuzuModel::load(const ModelOptions & opt, std::string
     self->pool_seqs_.resize((size_t)pool);
     for (int i = 0; i < pool; i++) self->pool_seqs_[i].seq = slots + i;
     for (int s = seq_max - 1; s >= slots + pool; s--) self->free_seqs_.push_back(s);
-    if (file) {
+    if (file && opt.identify_model) {
         self->identity_.name = meta(self->model_, "general.name");
         self->identity_.layers = llama_model_n_layer(self->model_);
         self->identity_.vocab_size = self->n_vocab_;
@@ -298,7 +316,7 @@ int SuzuModel::decode_batch(const llama_batch & batch) {
         llama_set_n_threads(ctx_, target, target);
         active_threads_ = target;
     }
-#if defined(__APPLE__)
+#if defined(__APPLE__) && !defined(SUZU_SQUIRREL_OFFLINE)
     PoolQosBoost boost(pool_threads_);
 #endif
     return decode(ctx_, batch);

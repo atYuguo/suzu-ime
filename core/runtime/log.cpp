@@ -8,6 +8,12 @@
 
 namespace suzu {
 
+#ifdef SUZU_SQUIRREL_OFFLINE
+void log_set_dir(const std::string &) {}
+std::string log_dir() { return {}; }
+void log_event(const char *, ...) {}
+#else
+
 namespace {
 
 std::mutex & mu() {
@@ -75,4 +81,5 @@ void log_event(const char * fmt, ...) {
     }
 }
 
+#endif
 }  // namespace suzu

@@ -25,3 +25,18 @@ input_log.parts
 
 # 个人基础词对表（只在本机）
 personal_pairs_base.tsv
+
+# Squirrel runtime and local data
+*.userdb/
+*.userdb.txt
+*.userdb.kct
+*.userdb.kct.snapshot
+*.gram
+*.lex
+*.vocab.txt
+*.rime-snapshot
+**/installation.yaml
+**/user.yaml
+**/sync/
+**/Rime/
+*.bundle
