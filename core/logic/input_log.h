@@ -37,7 +37,7 @@ private:
     void write(JValue ev, bool no_log);
     void flush_commits(const std::vector<CommitRecord> & cur, bool quiet, bool no_log);
 
-    std::string path_, index_, sid_;
+    std::string path_, sid_;
     int64_t q_ = 0;
     std::vector<CommitRecord> snap_;
     bool ascii_ = false;

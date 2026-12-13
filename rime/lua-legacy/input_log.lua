@@ -50,26 +50,36 @@ local function exists(path)
 end
 
 -- 分卷索引：记录每个分卷的文件名与创建时间，用来删除过期分卷（Lua 没有可移植的目录遍历）
-local function prune(index_path, days)
-    local keep, now = {}, os.time()
+local function prune(ud, days)
+    local prefix = ud .. "/input_log.part-"
+    local index_path = ud .. "/input_log.parts"
+    local keep, now, count = {}, os.time(), 0
     local f = io.open(index_path, "r")
     if not f then return end
     for line in f:lines() do
+        count = count + 1
         local ts, name = line:match("^(%d+)\t(.+)$")
-        if ts then
+        local stamp = name and name:sub(#prefix + 1):match("^(%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d)%.jsonl$")
+        if stamp and name:sub(1, #prefix) == prefix then
             if now - tonumber(ts) > days * 86400 then
-                os.remove(name); os.remove(name .. ".gz")
+                local part = prefix .. stamp .. ".jsonl"
+                os.remove(part); os.remove(part .. ".gz")
             else
                 keep[#keep + 1] = line
             end
         end
     end
     f:close()
-    f = io.open(index_path, "w")
+    if #keep == count then return end
+    -- 通过重命名整理索引，避免以写模式打开旧索引时截断链接目标。
+    -- 文件系统不支持替换时保留旧索引；已清理的分卷可安全地重复检查。
+    local tmp = os.tmpname()
+    f = io.open(tmp, "w")
     if f then
-        if #keep > 0 then f:write(table.concat(keep, "\n"), "\n") end
-        f:close()
+        local written = #keep == 0 or f:write(table.concat(keep, "\n"), "\n")
+        if f:close() and written and os.rename(tmp, index_path) then return end
     end
+    os.remove(tmp)
 end
 
 local function write(st, ev)
@@ -154,7 +164,7 @@ function M.attach(env)
         path = ud .. "/input_log.jsonl", index = ud .. "/input_log.parts",
         sid = string.format("%x%04x", os.time(), math.random(0, 0xffff)), q = 0, snap = {}, ascii = false,
     }
-    pcall(prune, st.index, days)
+    pcall(prune, ud, days)
     env.input_log = st
     st.ctx = env.engine.context
     _G.ai_select_stats_on = true   -- 过滤器据此整理候选与各项分数（sel 事件的 c 字段）

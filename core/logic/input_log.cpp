@@ -1,6 +1,15 @@
 #include "logic/input_log.h"
 
+#include <chrono>
 #include <cstdio>
+#include <filesystem>
+#include <regex>
+
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "logic/clock.h"
 #include "logic/files.h"
@@ -35,29 +44,28 @@ std::string classify(const std::string & repr, std::string & why) {
     return "";
 }
 
-void prune(const std::string & index_path, int days) {
-    std::vector<std::string> lines, keep;
-    if (!read_lines(index_path, lines)) return;
-    const int64_t now = now_sec();
-    for (const auto & line : lines) {
-        size_t i = 0;
-        while (i < line.size() && line[i] >= '0' && line[i] <= '9') i++;
-        if (i == 0 || i + 1 >= line.size() || line[i] != '\t') continue;
-        const int64_t ts = std::strtoll(line.substr(0, i).c_str(), nullptr, 10);
-        const std::string name = line.substr(i + 1);
-        if (now - ts > static_cast<int64_t>(days) * 86400) {
-            std::remove(name.c_str());
-            std::remove((name + ".gz").c_str());
-        } else {
-            keep.push_back(line);
-        }
+void prune(const std::string & user_dir, int days) {
+    namespace fs = std::filesystem;
+    using std::chrono::duration_cast;
+    using std::chrono::seconds;
+
+    // 只检查用户目录的直接子文件。旧版 input_log.parts 的内容不参与路径解析。
+    static const std::regex part(R"(^input_log\.part-[0-9]{8}-[0-9]{6}\.jsonl(\.gz)?$)");
+    const auto now = duration_cast<seconds>(fs::file_time_type::clock::now().time_since_epoch());
+    const seconds retention(static_cast<int64_t>(days) * 86400);
+    std::error_code ec;
+    for (fs::directory_iterator it(user_dir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (!std::regex_match(it->path().filename().u8string(), part)) continue;
+        if (!fs::is_regular_file(it->symlink_status(ec))) continue;
+        const auto modified = it->last_write_time(ec);
+        if (ec || now - duration_cast<seconds>(modified.time_since_epoch()) <= retention) continue;
+        // unlink 不能删除目录，即使检查后有其他进程替换了该目录项。
+#ifdef _WIN32
+        _wunlink(it->path().c_str());
+#else
+        unlink(it->path().c_str());
+#endif
     }
-    std::FILE * f = std::fopen(index_path.c_str(), "w");
-    if (!f) return;
-    std::string text;
-    for (size_t k = 0; k < keep.size(); k++) text += keep[k] + "\n";
-    std::fwrite(text.data(), 1, text.size(), f);
-    std::fclose(f);
 }
 }  // namespace
 
@@ -81,11 +89,10 @@ std::unique_ptr<InputLog> InputLog::attach(const std::string & ud, int days, con
     if (ud.empty() || !file_exists(ud + "/input_log.enabled")) return nullptr;
     auto st = std::unique_ptr<InputLog>(new InputLog());
     st->path_ = ud + "/input_log.jsonl";
-    st->index_ = ud + "/input_log.parts";
     char buf[48];
     std::snprintf(buf, sizeof buf, "%llx%04x", static_cast<unsigned long long>(now_sec()), random_u16());
     st->sid_ = buf;
-    prune(st->index_, days);
+    prune(ud, days);
     st->flush_commits(history, true, no_log);
     JValue ev = JValue::object();
     ev.set("k", JValue::str("start"));
@@ -103,10 +110,7 @@ void InputLog::write(JValue ev, bool no_log) {
     ev.set("s", JValue::str(sid_));
     long long size = -1;
     if (!append_text(path_, ev.encode() + "\n", &size)) return;
-    if (size > 2 * 1024 * 1024) {
-        const std::string rot = archive_rotate(path_);
-        if (!rot.empty()) append_text(index_, std::to_string(now_sec()) + "\t" + rot + "\n");
-    }
+    if (size > 2 * 1024 * 1024) archive_rotate(path_);
 }
 
 // commit_history 有长度上限（满了以后长度不变），所以按“上次快照的末尾与这次的开头重叠多少”找出新增部分

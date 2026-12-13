@@ -47,10 +47,24 @@ local p = run(false)
 p({ release = function() return false end, repr = function() return "BackSpace" end }, env)
 check("没有 input_log.enabled 时不写文件", io.open(ud .. "/input_log.jsonl", "r") == nil)
 
+-- 只清理本目录内符合分卷命名的旧文件，保留同目录的其他文件。
+local archive = ud .. "/input_log.part-20241019-101530.jsonl"
+local keep = ud .. "/keep.txt"
+io.open(archive .. ".gz", "w"):close()
+io.open(keep, "w"):close()
+local idx = assert(io.open(ud .. "/input_log.parts", "w"))
+idx:write("1\t", archive, "\n1\t", keep, "\n")
+idx:close()
+
 -- 2) 打开开关，新会话
 package.loaded["ai_rerank_processor"], package.loaded["input_log"] = nil, nil
 sel_cbs, cmt_cbs = {}, {}
 p = run(true)
+check("过期分卷已清理", io.open(archive .. ".gz", "r") == nil)
+local kept = io.open(keep, "r")
+check("保留非分卷文件", kept ~= nil)
+if kept then kept:close() end
+
 local function key(repr, input)
   ctx.input = input or ""
   p({ release = function() return false end, repr = function() return repr end }, env)
