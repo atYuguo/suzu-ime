@@ -63,6 +63,7 @@ $mutex1 = "Local\SuzuTestMutex.$tag.A"
 $mutex2 = "Local\SuzuTestMutex.$tag.B"
 $mutex3 = "Local\SuzuTestMutex.$tag.Stall"
 $dataDir = Join-Path $WorkDir "data"
+$hasStagedCore = $StageDir -and (Test-Path (Join-Path $StageDir "rime_llm.dll"))
 
 function Start-TestServer {
   param(
@@ -121,8 +122,9 @@ function Stop-TestServer {
   param($Handle, [int]$TimeoutMs = 3000)
   $Handle.Stop.Set() | Out-Null
   if (-not $Handle.Proc.WaitForExit($TimeoutMs)) {
-    $Handle.Proc.Kill()
-    throw "SuzuServer did not exit cleanly within ${TimeoutMs}ms"
+    try { $Handle.Proc.Kill() } catch {}
+    $log = Get-Content -LiteralPath $Handle.Log -Tail 15 -ErrorAction SilentlyContinue
+    throw "SuzuServer ($($Handle.Log)) did not exit cleanly within ${TimeoutMs}ms. Last log lines:`n$($log -join "`n")"
   }
   $Handle.Proc.Refresh()
   $code = $Handle.Proc.ExitCode
@@ -132,6 +134,69 @@ function Stop-TestServer {
     $log = if (Test-Path $Handle.Log) { Get-Content $Handle.Log -Raw } else { "" }
     throw "SuzuServer exited with non-zero code $code. Log:`n$log"
   }
+}
+
+# 用设置程序的 --invoke-control 调控制动作；返回 @{ Exit; Json }，Json 为结果里的 JSON 对象（解析失败时为 $null）。
+function Invoke-TestControl {
+  param(
+    [string]$Action, $Payload, [string]$Label,
+    [string]$ControlPipe = $ctlPipe1,
+    [int]$TimeoutMs = 30000
+  )
+  $payloadFile = Join-Path $WorkDir "$Label.payload.json"
+  $outFile = Join-Path $WorkDir "$Label.out.txt"
+  if (Test-Path -LiteralPath $outFile) { Remove-Item -LiteralPath $outFile }
+  $json = if ($Payload -is [string]) { $Payload } else { $Payload | ConvertTo-Json -Compress }
+  [System.IO.File]::WriteAllText($payloadFile, $json, (New-Object System.Text.UTF8Encoding($false)))
+  $proc = Start-Process -FilePath $testSettingsExe `
+    -ArgumentList @("--invoke-control", $ControlPipe, $Action, "--payload-file", "`"$payloadFile`"", "--result-file", "`"$outFile`"") `
+    -PassThru
+  try {
+    $null = $proc.Handle
+    if (-not $proc.WaitForExit($TimeoutMs)) {
+      try { $proc.Kill() } catch {}
+      throw "$Label ($Action) timed out on $ControlPipe"
+    }
+    $proc.Refresh()
+    $code = $proc.ExitCode
+  } finally {
+    $proc.Dispose()
+  }
+  $text = if (Test-Path -LiteralPath $outFile) { [System.IO.File]::ReadAllText($outFile) } else { "" }
+  $obj = $null
+  $brace = $text.IndexOf("{")
+  if ($brace -ge 0) { try { $obj = $text.Substring($brace) | ConvertFrom-Json } catch {} }
+  return @{ Exit = $code; Text = $text; Json = $obj }
+}
+
+# 管道就绪时 Rime 可能仍在后台部署。销毁核心会等待维护线程，不能把这段时间算入空闲连接的退出耗时。
+function Wait-RimeMaintenanceDone([string]$Label, [string]$ControlPipe, [int]$TimeoutMs = 15000) {
+  $pollSw = [System.Diagnostics.Stopwatch]::StartNew()
+  $reportedBusy = $false
+  $lastStatus = ""
+  while ($true) {
+    $remaining = $TimeoutMs - [int]$pollSw.ElapsedMilliseconds
+    if ($remaining -le 0) { break }
+    $reply = Invoke-TestControl "status.get" "{}" "$Label-status" -ControlPipe $ControlPipe -TimeoutMs $remaining
+    $lastStatus = $reply.Text
+    if ($reply.Exit -eq 0) {
+      $state = $reply.Json
+      if ($state.core_ready -ne $true -or $state.maintenance -isnot [bool] -or $state.deploy_state -notin 0, 1, 2) {
+        throw "$Label invalid core status: $lastStatus"
+      }
+      if ($state.deploy_state -eq 2) { throw "$Label Rime deployment failed: $lastStatus" }
+      if (-not $state.maintenance -and $state.deploy_state -eq 0) {
+        Write-Host "   $Label Rime idle after $($pollSw.ElapsedMilliseconds)ms (instance=$($state.instance_id))."
+        return
+      }
+      if (-not $reportedBusy) {
+        Write-Host "   $Label waiting for Rime (deploy_state=$($state.deploy_state), maintenance=$($state.maintenance))."
+        $reportedBusy = $true
+      }
+    }
+    Start-Sleep -Milliseconds 200
+  }
+  throw "$Label Rime did not become idle within ${TimeoutMs}ms: $lastStatus"
 }
 
 $srv1 = $null
@@ -218,25 +283,6 @@ try {
     Write-Host "   Invalid appearance.write correctly rejected (exit=$($badProc.ExitCode))"
 
     Write-Host "4a2. Appearance gallery: decoration keys round-trip, skin.import / skin.slices / skin.remove..."
-    # 用设置程序的 --invoke-control 调控制动作；返回 @{ Exit; Json }，Json 为结果里的 JSON 对象（解析失败时为 $null）。
-    function Invoke-TestControl([string]$Action, $Payload, [string]$Label) {
-      $payloadFile = Join-Path $WorkDir "$Label.payload.json"
-      $outFile = Join-Path $WorkDir "$Label.out.txt"
-      $json = if ($Payload -is [string]) { $Payload } else { $Payload | ConvertTo-Json -Compress }
-      [System.IO.File]::WriteAllText($payloadFile, $json, (New-Object System.Text.UTF8Encoding($false)))
-      $proc = Start-Process -FilePath $testSettingsExe `
-        -ArgumentList @("--invoke-control", $ctlPipe1, $Action, "--payload-file", $payloadFile, "--result-file", $outFile) `
-        -PassThru
-      $null = $proc.Handle
-      if (-not $proc.WaitForExit(30000)) { try { $proc.Kill() } catch {}; throw "$Label timed out" }
-      $proc.Refresh()
-      $text = if (Test-Path $outFile) { Get-Content $outFile -Raw } else { "" }
-      $obj = $null
-      $brace = $text.IndexOf("{")
-      if ($brace -ge 0) { try { $obj = $text.Substring($brace) | ConvertFrom-Json } catch {} }
-      return @{ Exit = $proc.ExitCode; Text = $text; Json = $obj }
-    }
-
     # 全新用户打开同步页、查状态都不能隐式启动服务。
     foreach ($action in @("sync.discover", "sync.state")) {
       $sync = Invoke-TestControl $action "{}" $action
@@ -326,6 +372,10 @@ try {
     Write-Host "   Rogue copy correctly rejected (exit=$($rogueProc.ExitCode))"
   }
 
+  if ($testSettingsExe -and $hasStagedCore) {
+    Wait-RimeMaintenanceDone "Primary" $ctlPipe1 -TimeoutMs 120000
+  }
+
   Write-Host "5. Starting second-session server on same dataDir (must enter readonly mode)..."
   $srv2 = Start-TestServer -InputPipe $inPipe2 -ControlPipe $ctlPipe2 -MutexName $mutex2 -DataDir $dataDir `
     -ReadyEventName "Local\SuzuReady.$tag.2" -StopEventName "Local\SuzuStop.$tag.2" `
@@ -333,6 +383,9 @@ try {
   $log2 = Get-Content $srv2.Log -Raw
   if ($log2 -notmatch "role=readonly") { throw "Second server should be readonly:`n$log2" }
   if ($log2 -notmatch "userdb=isolated") { throw "Read-only server must not open the shared userdb:`n$log2" }
+  if ($testSettingsExe -and $hasStagedCore) {
+    Wait-RimeMaintenanceDone "Read-only" $ctlPipe2 -TimeoutMs 120000
+  }
 
   Write-Host "6. Verifying server stops promptly while an idle client is connected..."
   $idleConnEvName = "Local\SuzuIdleConn.$tag"
@@ -395,12 +448,12 @@ try {
     Stop-TestServer $srvStall; $srvStall = $null
   }
 
-  # 只读服务启动时在隔离目录里部署一份方案，退出要等部署线程结束，忙时 4 秒多。
-  # 退出慢本身记在 ime-134（服务端退出治理），这里不按 3 秒判失败。
+  if ($testSettingsExe -and $hasStagedCore) {
+    Wait-RimeMaintenanceDone "Restarted primary" $ctlPipe1 -TimeoutMs 120000
+  }
   Stop-TestServer $srv2 -TimeoutMs 15000; $srv2 = $null
   Stop-TestServer $srv3; $srv3 = $null
 
-  $hasStagedCore = $StageDir -and (Test-Path (Join-Path $StageDir "rime_llm.dll"))
   if ($hasStagedCore -or ($CoreDir -and (Test-Path (Join-Path $CoreDir "rime_llm.dll")))) {
     Write-Host "9. Running Desktop Input E2E + Unicode C# JSON Migration + Non-blocking Keystroke E2E..."
     $e2eShared = Join-Path $WorkDir "e2e_shared"
@@ -468,7 +521,11 @@ translator:
       $deadline = (Get-Date).AddSeconds(60)
       while (-not (Test-Path $prism) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
       if (-not (Test-Path $prism)) { throw "E2E schema 'mini' was not deployed within 60s" }
-      Start-Sleep -Milliseconds 1500
+      if ($testSettingsExe) {
+        Wait-RimeMaintenanceDone "Desktop input" $ctlPipeE2E -TimeoutMs 60000
+      } else {
+        Start-Sleep -Milliseconds 1500
+      }
       & $clientX64 $inPipeE2E --desktop-input
       if ($LASTEXITCODE -ne 0) { throw "x64 desktop-input E2E failed with $LASTEXITCODE" }
       & $clientX86 $inPipeE2E --desktop-input
@@ -513,32 +570,7 @@ translator:
         # migration.execute triggers sync_user_data, which puts Rime into maintenance (no
         # candidates) without changing deploy_state. Wait until status.get reports
         # maintenance=false, or fail.
-        function Wait-RimeMaintenanceDone([string]$Label) {
-          $statusPollOut = Join-Path $WorkDir "status_poll.txt"
-          $pollSw = [System.Diagnostics.Stopwatch]::StartNew()
-          $sawMaintenance = $false
-          $lastStatus = ""
-          while ($pollSw.ElapsedMilliseconds -lt 15000) {
-            Remove-Item $statusPollOut -ErrorAction SilentlyContinue
-            $sp = Start-Process -FilePath $testSettingsExe -ArgumentList @("--invoke-control", $ctlPipeE2E, "status.get", "--result-file", "`"$statusPollOut`"") -PassThru
-            $null = $sp.Handle; $sp.WaitForExit(5000) | Out-Null; $sp.Refresh()
-            if ($sp.ExitCode -eq 0 -and (Test-Path $statusPollOut)) {
-              $lastStatus = Get-Content $statusPollOut -Raw
-              if ($lastStatus -notmatch '"maintenance":(true|false)') {
-                throw "status.get does not report maintenance: $lastStatus"
-              }
-              if ($lastStatus -match '"maintenance":true') {
-                $sawMaintenance = $true
-              } elseif ($lastStatus -match '"deploy_state":0') {
-                Write-Host "   $Label maintenance finished after $($pollSw.ElapsedMilliseconds)ms (observed maintenance=$sawMaintenance)."
-                return
-              }
-            }
-            Start-Sleep -Milliseconds 50
-          }
-          throw "$Label maintenance did not finish within 15s: $lastStatus"
-        }
-        Wait-RimeMaintenanceDone "Post-9a"
+        Wait-RimeMaintenanceDone "Post-9a" $ctlPipeE2E
 
         # 9b. Concurrency test: keystroke E2E stays responsive while large migration runs off-queue
         $bigWeasel = Join-Path $WorkDir "中文 用户\big_weasel"
@@ -569,7 +601,7 @@ translator:
         $migJob.Refresh()
         if ($migJob.ExitCode -ne 0) { throw "Concurrent migration failed: $(Get-Content $bigOut -Raw)" }
         Write-Host "   Non-blocking concurrency test passed (desktop-input E2E completed in $($sw.ElapsedMilliseconds)ms while a 512MB migration was still running)."
-        Wait-RimeMaintenanceDone "Post-9b"
+        Wait-RimeMaintenanceDone "Post-9b" $ctlPipeE2E
         Remove-Item -Recurse -Force $bigWeasel -ErrorAction SilentlyContinue
         Remove-Item -Force (Join-Path $e2eData "rime\sync\weasel_import_pc01\large_dict.userdb.txt") -ErrorAction SilentlyContinue
       }
