@@ -182,16 +182,12 @@ struct FrontendChecks {
         try check(!CaretTracker.swappable(Array("你好，".unicodeScalars), cursor: 2), "No swap before punctuation")
         try check(CaretTracker.swappable(Array("你好".unicodeScalars), cursor: 1), "Swap inside Han text")
 
-        let queue = DispatchQueue(label: "suzu.test.caret")
-        let clock = OSAllocatedUnfairLock(initialState: UInt64(10_000))
+        let executor = TestCaretExecutor()
         let moves = OSAllocatedUnfairLock(initialState: [Int]())
         let results = OSAllocatedUnfairLock(initialState: [String]())
-        func advance(_ ms: UInt64) { clock.withLock { $0 += ms } }
-        // 处理一个通知可能再投递一轮工作，多等几轮
-        func drain() { for _ in 0..<4 { queue.sync {} } }
-        func settle(_ ms: Int = 120) {
-            Thread.sleep(forTimeInterval: Double(ms) / 1000)
-            drain()
+        func drain(after ms: UInt64 = 0) {
+            if ms > 0 { executor.advance(ms) }
+            executor.drain()
         }
         @Sendable func record(_ result: CaretTracker.ContextResult) {
             let line: String
@@ -203,11 +199,11 @@ struct FrontendChecks {
             results.withLock { $0.append(line) }
         }
         func make(_ source: FakeCaretSource) -> CaretTracker {
-            CaretTracker(source: source, executor: QueueExecutor(queue: queue), inputWindowMs: 40,
-                         now: { clock.withLock { $0 } }, moved: { caret in moves.withLock { $0.append(caret) } })
+            CaretTracker(source: source, executor: executor, inputWindowMs: 40,
+                         now: { executor.now }, moved: { caret in moves.withLock { $0.append(caret) } })
         }
         func emit(_ source: FakeCaretSource, _ events: [CaretEvent]) {
-            queue.async { for e in events { source.onEvent?(e) } }
+            executor.run { for e in events { source.onEvent?(e) } }
             drain()
         }
 
@@ -216,7 +212,7 @@ struct FrontendChecks {
         source.set(text, caret: 5)
         let tracker = make(source)
         tracker.start()
-        settle()
+        drain()
         try check(tracker.stats.queries > 0 && moves.withLock { $0 }.isEmpty, "Focus pass reads a baseline off the caller")
 
         // 正常宿主：鼠标把光标移到句中，文字没变 → 触发换词
@@ -234,7 +230,7 @@ struct FrontendChecks {
             caret += 1
             source.set(typed, caret: caret)
             emit(source, [.selectionChanged])
-            advance(10)
+            drain(after: 10)
         }
         var stats = tracker.stats
         try check(stats.queries == beforeTyping.queries, "Typing does not query the host")
@@ -242,8 +238,7 @@ struct FrontendChecks {
                   "Self-caused caret changes are skipped before any read")
         try check(moves.withLock { $0 } == [2], "Typing never triggers a swap")
         // 停手之后只补读一次基准
-        advance(100)
-        settle()
+        drain(after: 100)
         stats = tracker.stats
         try check(stats.queries > beforeTyping.queries && stats.queries <= beforeTyping.queries + 3,
                   "One baseline refresh after the typing burst")
@@ -255,8 +250,7 @@ struct FrontendChecks {
         tracker.noteInput()
         source.set(typed, caret: 4)
         emit(source, [.selectionChanged])
-        advance(100)
-        settle()
+        drain(after: 100)
         try check(moves.withLock { $0 } == [2], "A mouse move right after typing is skipped on purpose, with no late trigger")
 
         // 打字之后再用鼠标移动光标：照常触发
@@ -294,7 +288,7 @@ struct FrontendChecks {
         let spentMs = (DispatchTime.now().uptimeNanoseconds - begin) / 1_000_000
         try check(spentMs < 50, "Key handling never waits for a slow host")
         source.release()
-        settle()
+        drain()
         try check(results.withLock { $0 } == ["ctx:6", "skip", "ctx:6"], "One read in flight and only the newest pending")
         try check(tracker.stats.contextReads == 3, "Count swap read requests")
 
@@ -304,7 +298,6 @@ struct FrontendChecks {
         drain()
         let oldEpoch = tracker.currentEpoch
         emit(source, [.focusChanged])
-        settle()
         let placed = OSAllocatedUnfairLock(initialState: [String]())
         tracker.place(epoch: oldEpoch, caret: 6) { p in
             placed.withLock { if case .placed = p { $0.append("placed") } else { $0.append("moved") } }
@@ -339,7 +332,7 @@ struct FrontendChecks {
         // 先让执行器停住，在它处理替换之前做 between
         func blocked(_ between: () -> Void) {
             let gate = DispatchSemaphore(value: 0)
-            queue.async { gate.wait() }
+            executor.run { gate.wait() }
             between()
             gate.signal()
             drain()
@@ -356,14 +349,13 @@ struct FrontendChecks {
         try check(written.withLock { $0 } == ["skipped"], "A key press after choosing stops the write")
         blocked {
             tracker.replace(epoch: epoch, caret: 6, range: swapRange, original: swapOriginal, with: "工员", done: noteWrite)
-            advance(UInt64(CaretTracker.replaceWindowMs) + 1)
+            executor.advance(UInt64(CaretTracker.replaceWindowMs) + 1)
         }
         try check(written.withLock { $0 } == ["skipped", "skipped"], "An expired deadline stops the write")
         blocked {
-            queue.async { source.onEvent?(.focusChanged) }
+            executor.run { source.onEvent?(.focusChanged) }
             tracker.replace(epoch: epoch, caret: 6, range: swapRange, original: swapOriginal, with: "工员", done: noteWrite)
         }
-        settle()
         try check(written.withLock { $0 } == ["skipped", "skipped", "skipped"], "A pending focus change stops the write")
         try check(source.string == unchanged && source.selects == selectsBefore, "Abandoned writes never touch the host")
 
@@ -456,11 +448,11 @@ struct FrontendChecks {
         let focusCount = OSAllocatedUnfairLock(initialState: 0)
         let focusSource = FakeCaretSource()
         focusSource.set(text, caret: 3)
-        let focusTracker = CaretTracker(source: focusSource, executor: QueueExecutor(queue: queue), inputWindowMs: 40,
-                                        now: { clock.withLock { $0 } }, moved: { _ in },
+        let focusTracker = CaretTracker(source: focusSource, executor: executor, inputWindowMs: 40,
+                                        now: { executor.now }, moved: { _ in },
                                         focusChanged: { focusCount.withLock { $0 += 1 } })
         focusTracker.start()
-        settle()
+        drain()
         try check(focusCount.withLock { $0 } == 0, "The first focus subscription is not a focus change")
         emit(focusSource, [.focusChanged])
         try check(focusCount.withLock { $0 } == 1, "A focus change inside the app is reported")
@@ -474,7 +466,7 @@ struct FrontendChecks {
         try check(source.entered.wait(timeout: .now() + 2) == .success, "The read before stop started")
         tracker.stop()
         source.release()
-        settle()
+        drain()
         try check(results.withLock { $0 } == ["skip"] && tracker.stats.discarded >= 1, "A late result after stop is discarded")
         let afterStop = tracker.stats
         emit(source, [.selectionChanged, .focusChanged])
@@ -485,9 +477,9 @@ struct FrontendChecks {
         slow.set(text, caret: 3)
         let paused = make(slow)
         paused.start()
-        settle()
+        drain()
         moves.withLock { $0.removeAll() }
-        advance(1_000)
+        drain(after: 1_000)
         slow.setFailing(true)
         for _ in 0..<CaretTracker.failureLimit { emit(slow, [.selectionChanged]) }
         stats = paused.stats
@@ -500,7 +492,6 @@ struct FrontendChecks {
                   "A suspended session stops asking the host")
         slow.setFailing(false)
         emit(slow, [.focusChanged])
-        settle()
         slow.set(text, caret: 1)
         emit(slow, [.selectionChanged])
         try check(moves.withLock { $0 } == [1], "A focus change resumes caret reads")
@@ -525,20 +516,24 @@ struct FrontendChecks {
         }
         let late = tracked(start: [.failed])
         try check(contextOf(late) == "skip", "A field still registering skips the swap")
-        settle(400)
+        drain(after: 299)
+        try check(late.stats.queries == 1, "Registration does not retry before its deadline")
+        drain(after: 1)
         try check(contextOf(late) == "ctx:3", "A retried registration enables swaps")
         let deaf = tracked(start: [.failed, .failed])
-        settle(400)
-        try check(contextOf(deaf) == "skip", "A registration that timed out skips instead of using IMK")
+        drain(after: 300)
+        try check(deaf.stats.failures == 2 && contextOf(deaf) == "skip",
+                  "A registration that timed out skips instead of using IMK")
         let plain = tracked(start: [.none])
         try check(contextOf(plain) == "nofield", "Only a host that answers without an accessible field uses IMK")
         let lagging = tracked(refocus: [.failed])
         try check(contextOf(lagging) == "skip", "A focus subscription that timed out skips the swap")
-        settle(400)
+        drain(after: 300)
         try check(contextOf(lagging) == "ctx:3", "The focus subscription retries once after a timeout")
         let flaky = tracked(refocus: [.failed, .none])
-        settle(400)
-        try check(contextOf(flaky) == "skip", "A host that timed out never falls back to IMK")
+        drain(after: 300)
+        try check(flaky.currentEpoch == 2 && contextOf(flaky) == "skip",
+                  "A host that timed out never falls back to IMK")
         for t in [late, deaf, plain, lagging, flaky] { t.stop() }
         drain()
 
@@ -547,7 +542,7 @@ struct FrontendChecks {
         ending.set(text, caret: 6)
         let endingTracker = make(ending)
         endingTracker.start()
-        settle()
+        drain()
         let endingWord = String(decoding: Array(text.utf16)[4..<6], as: UTF16.self)
         written.withLock { $0.removeAll() }
         blocked {
@@ -563,7 +558,7 @@ struct FrontendChecks {
         edgy.set(text, caret: 3)
         let edgyTracker = make(edgy)
         edgyTracker.start()
-        settle()
+        drain()
         edgy.setFailBounds(true)
         for _ in 0..<2 {
             edgyTracker.place(epoch: edgyTracker.currentEpoch, caret: 3) { _ in }
@@ -577,9 +572,9 @@ struct FrontendChecks {
         budget.set(text, caret: 3)
         let budgetTracker = make(budget)
         budgetTracker.start()
-        settle()
+        drain()
         let late1 = budgetTracker.ticket(ms: 100)
-        advance(101)
+        drain(after: 101)
         var before = budgetTracker.stats
         try check(contextOf(budgetTracker, ticket: late1) == "skip" && budgetTracker.stats.queries == before.queries
                   && budgetTracker.stats.expired == before.expired + 1, "A read past its deadline never asks the host")
@@ -602,7 +597,7 @@ struct FrontendChecks {
         try check(places.withLock { $0 } == ["old:moved", "new:placed"]
                   && budgetTracker.stats.coalesced == before.coalesced + 1, "Only the newest placement is served")
         let stalePlace = budgetTracker.ticket(ms: 50)
-        advance(51)
+        drain(after: 51)
         before = budgetTracker.stats
         budgetTracker.place(ticket: stalePlace, epoch: budgetEpoch, caret: 3, done: notePlace("stale"))
         drain()
@@ -1204,4 +1199,44 @@ final class FakeCaretSource: CaretSource, @unchecked Sendable {
     }
 
     func stop() {}
+}
+
+/// 仍在串行队列上模拟慢宿主，只让定时任务跟随 CaretTracker 注入的测试时钟。
+private final class TestCaretExecutor: CaretExecutor {
+    private struct Clock {
+        var now: UInt64 = 10_000
+        var timers: [(deadline: UInt64, work: @Sendable () -> Void)] = []
+    }
+
+    private let clock = OSAllocatedUnfairLock(initialState: Clock())
+    private let queue = DispatchQueue(label: "suzu.test.caret")
+    private let pending = DispatchGroup()
+
+    var now: UInt64 { clock.withLock { $0.now } }
+
+    func run(_ work: @escaping @Sendable () -> Void) {
+        queue.async(group: pending, execute: work)
+    }
+
+    func run(afterMs ms: Int, _ work: @escaping @Sendable () -> Void) {
+        guard ms > 0 else { return run(work) }
+        clock.withLock { state in
+            state.timers.append((state.now + UInt64(ms), work))
+            state.timers.sort { $0.deadline < $1.deadline }
+        }
+    }
+
+    // 允许在模拟宿主阻塞期间推进时间，等调用方解除阻塞后再 drain。
+    func advance(_ ms: UInt64) {
+        let ready = clock.withLock { state in
+            state.now += ms
+            let due = state.timers.prefix { $0.deadline <= state.now }
+            state.timers.removeFirst(due.count)
+            return due
+        }
+        for timer in ready { run(timer.work) }
+    }
+
+    // 同一个组也包含任务执行时继续投递的工作。
+    func drain() { pending.wait() }
 }

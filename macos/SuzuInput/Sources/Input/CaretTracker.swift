@@ -55,16 +55,6 @@ protocol CaretExecutor: Sendable {
     func run(afterMs ms: Int, _ work: @escaping @Sendable () -> Void)
 }
 
-struct QueueExecutor: CaretExecutor {
-    let queue: DispatchQueue
-
-    func run(_ work: @escaping @Sendable () -> Void) { queue.async(execute: work) }
-
-    func run(afterMs ms: Int, _ work: @escaping @Sendable () -> Void) {
-        queue.asyncAfter(deadline: .now() + .milliseconds(ms), execute: work)
-    }
-}
-
 /// 计数，只有数字，不含任何文字
 struct CaretStats: Sendable, Equatable {
     /// 收到的选区通知

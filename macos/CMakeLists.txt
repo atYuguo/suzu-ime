@@ -323,7 +323,7 @@ if(SUZU_MAC_FRONTEND_TESTS)
   add_test(NAME suzu_settings_check
     COMMAND "$<TARGET_BUNDLE_CONTENT_DIR:SuzuInput>/Helpers/SuzuSettings.app/Contents/MacOS/SuzuSettings"
             --check-settings "${CMAKE_CURRENT_BINARY_DIR}/settings-test")
-  # 外观包样例不打进 App，自检从源码目录读
-  set_tests_properties(suzu_settings_check PROPERTIES TIMEOUT 20
+  # 外观包样例不打进 App，自检从源码目录读。共享 macOS 运行器上整套设置自检已接近 20 秒。
+  set_tests_properties(suzu_settings_check PROPERTIES TIMEOUT 45
     ENVIRONMENT "SUZU_THEME_FIXTURES=${_settings_res}")
 endif()
