@@ -205,7 +205,7 @@ final class OnlineGallery: ObservableObject {
     }
 
     private func fetch(_ url: URL, limit: Int) async throws -> Data {
-        try AuditedAccess.requireInternet(gallery: true)
+        try HardenedAccess.requireInternet(gallery: true)
         let target = url.absoluteURL
         guard target.scheme == "https", target.host != nil, target.host == catalogURL.host,
               target.port == catalogURL.port, target.user == nil, target.password == nil
@@ -215,7 +215,7 @@ final class OnlineGallery: ObservableObject {
 
     // 画廊不跟随重定向，接收时就执行大小上限，避免把超大的响应先读入内存。
     nonisolated private static func read(_ target: URL, session: URLSession, limit: Int) async throws -> Data {
-        let (bytes, response) = try await session.bytes(from: target, delegate: AuditedAccess.NoRedirect())
+        let (bytes, response) = try await session.bytes(from: target, delegate: HardenedAccess.NoRedirect())
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw OnlineGalleryError.badStatus((response as? HTTPURLResponse)?.statusCode ?? 0)
         }
@@ -223,7 +223,7 @@ final class OnlineGallery: ObservableObject {
         var data = Data()
         for try await byte in bytes {
             guard data.count < limit else { throw OnlineGalleryError.tooLarge }
-            if data.count % 65536 == 0 { try AuditedAccess.requireInternet(gallery: true) }
+            if data.count % 65536 == 0 { try HardenedAccess.requireInternet(gallery: true) }
             data.append(byte)
         }
         return data

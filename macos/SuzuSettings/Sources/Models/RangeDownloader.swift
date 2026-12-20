@@ -41,7 +41,7 @@ final class RangeDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendab
 
     /// 测试时传入带假 URLProtocol 的配置。
     init(url: URL, size: Int64, resumes: Bool = false, configuration: URLSessionConfiguration = .default,
-         authorize: @escaping @Sendable () throws -> Void = { try AuditedAccess.requireInternet() },
+         authorize: @escaping @Sendable () throws -> Void = { try HardenedAccess.requireInternet() },
          report: @escaping @Sendable (Int64) -> Void) {
         self.url = url
         self.size = size
@@ -243,7 +243,7 @@ final class RangeDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendab
     }
 
     private static func probe(_ url: URL) async -> Double {
-        guard AuditedAccess.internet else { return 0 }
+        guard HardenedAccess.internet else { return 0 }
         var request = URLRequest(url: url, timeoutInterval: 5)
         request.setValue("bytes=0-1048575", forHTTPHeaderField: "Range")
         let configuration = URLSessionConfiguration.ephemeral

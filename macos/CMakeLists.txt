@@ -43,7 +43,7 @@ set(SUZU_SHARED_SOURCES
   Shared/Sources/SkinImages.swift
   Shared/Sources/SkinBackground.swift
   Shared/Sources/SkinFrame.swift
-  Shared/Sources/AuditedAccess.swift
+  Shared/Sources/HardenedAccess.swift
   Shared/Sources/AppUpdater.swift
   Shared/Sources/MacInputFeatures.swift
   Shared/Sources/UserDictControlIPC.swift)

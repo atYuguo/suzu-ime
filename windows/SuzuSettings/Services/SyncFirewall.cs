@@ -16,7 +16,7 @@ internal static class SyncFirewall
             WindowStyle = ProcessWindowStyle.Hidden
         };
         foreach (string arg in new[] { "advfirewall", "firewall", enable ? "add" : "delete", "rule",
-            "name=Suzu Audited Device Sync", "dir=in", "program=" + server })
+            "name=Suzu Hardened Device Sync", "dir=in", "program=" + server })
             info.ArgumentList.Add(arg);
         if (enable)
             foreach (string arg in new[] { "action=allow", "protocol=TCP", "localport=47321",

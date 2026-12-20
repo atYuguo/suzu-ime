@@ -98,7 +98,7 @@ public sealed class DictPackStatus
     public bool Downloaded { get; init; }
 }
 
-/// <summary>Audited 分支名录里的词库包。下载前复核所有字段。</summary>
+/// <summary>Hardened 分支名录里的词库包。下载前复核所有字段。</summary>
 public sealed record DictRemotePack
 {
     public string Id { get; init; } = "";
@@ -312,7 +312,7 @@ public sealed class DictService : IDictService
 
     private static HttpClient CreateHttpClient()
     {
-        var client = new HttpClient(new AuditedAccess.Gate()) { Timeout = TimeSpan.FromMinutes(10) };
+        var client = new HttpClient(new HardenedAccess.Gate()) { Timeout = TimeSpan.FromMinutes(10) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("SuzuSettings/0.1");
         return client;
     }
@@ -357,7 +357,7 @@ public sealed class DictService : IDictService
         InvokeAsync("dicts.set_reading",
             new { scope, word, old_reading = oldReading, new_reading = newReading }, QuickTimeoutMs);
 
-    public const string CatalogUrl = "https://raw.githubusercontent.com/atYuguo/suzu-ime/Audited/dicts.json";
+    public const string CatalogUrl = "https://raw.githubusercontent.com/atYuguo/suzu-ime/Hardened/dicts.json";
 
     public Task<DictReply> PackStatusAsync() => InvokeAsync("dicts.pack_status", new { }, QuickTimeoutMs);
 

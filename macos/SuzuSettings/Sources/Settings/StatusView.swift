@@ -4,7 +4,7 @@ import SwiftUI
 // MARK: - 状态与诊断
 
 struct StatusView: View {
-    @AppStorage(AuditedAccess.internetKey, store: AuditedAccess.preferences) private var internet = false
+    @AppStorage(HardenedAccess.internetKey, store: HardenedAccess.preferences) private var internet = false
     @ObservedObject var store: SettingsStore
 
     private static let dateFormatter: DateFormatter = {

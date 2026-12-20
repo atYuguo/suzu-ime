@@ -13,7 +13,7 @@ public sealed class ModelDownloadService : IModelDownloadService
     public const string GrammarFileName = "wanxiang-lts-zh-hans.gram";
     public const string GrammarDirectUrl = "https://github.com/amzxyz/rime-wanxiang-data/releases/download/LTS/wanxiang-lts-zh-hans.gram";
 
-    private static readonly HttpClient Normal = CreateHttpClient(new AuditedAccess.Gate());
+    private static readonly HttpClient Normal = CreateHttpClient(new HardenedAccess.Gate());
     // 仅供安装器中用户主动勾选的这一次下载，不改变全局开关。
     private static readonly HttpClient ExplicitDownload = CreateHttpClient(new HttpClientHandler());
     private readonly HttpClient _http = Normal;
@@ -711,7 +711,7 @@ public sealed class ModelDownloadService : IModelDownloadService
 
     private void RequireNetworkAccess()
     {
-        if (_http == Normal) AuditedAccess.RequireInternet();
+        if (_http == Normal) HardenedAccess.RequireInternet();
     }
 
     /// <summary>读一块数据，StallTimeout 内没收到数据按断线处理（抛 IOException）。</summary>

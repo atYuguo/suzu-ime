@@ -18,12 +18,12 @@ Suzu 是基于 Rime 的开源本地 AI 拼音输入法，支持 Android、macOS 
 模型专为输入法场景设计，兼顾准确率、推理延迟与资源占用。所有 AI 推理均在设备本地完成，无需云端服务。
 
 <p align="center">
-  <b><a href="https://github.com/atYuguo/suzu-ime/releases/latest">下载 Audited 桌面版</a></b> · <a href="#快速开始">快速开始</a> · <a href="#功能详情">功能详情</a> · <a href="https://github.com/atYuguo/suzu-ime/releases">桌面版更新日志</a> · <a href="https://github.com/1zumiii/Suzu">模型与训练</a>
+  <b><a href="https://github.com/atYuguo/suzu-ime/releases/latest">下载 Hardened 桌面版</a></b> · <a href="#快速开始">快速开始</a> · <a href="#功能详情">功能详情</a> · <a href="https://github.com/atYuguo/suzu-ime/releases">桌面版更新日志</a> · <a href="https://github.com/1zumiii/Suzu">模型与训练</a>
 </p>
 
-> Audited 桌面版默认关闭互联网访问、局域网同步、在线画廊和未签名外观安装。需要联网时，在“状态与诊断”中开启“允许访问互联网”。词库仅在手动检查时查询新版本。
+> Hardened 桌面版默认关闭互联网访问、局域网同步、在线画廊和未签名外观安装。需要联网时，在“状态与诊断”中开启“允许访问互联网”。词库仅在手动检查时查询新版本。
 >
-> 开启联网后，macOS 和 Windows 客户端从 `atYuguo/suzu-ime` 的 `Audited-vX.Y.Z` 正式版检查和下载应用更新。从上游切换时请先手动安装一次。详见[桌面版发布与更新说明](docs/audited-release.md)。
+> 开启联网后，macOS 和 Windows 客户端从 `atYuguo/suzu-ime` 的 `Hardened-vX.Y.Z` 正式版检查和下载应用更新。从上游切换时请先手动安装一次。详见[桌面版发布与更新说明](docs/hardened-release.md)。
 
 ## 方寸绘境
 
@@ -103,7 +103,7 @@ AI 推理默认在应用内运行，手机重启后无需手动启动。也可�
 
 支持 Apple 芯片，macOS 15 及以上。
 
-1. 从 [Audited Releases](https://github.com/atYuguo/suzu-ime/releases/latest) 下载并双击 `suzu-macos-*.pkg` 完成安装（如遇系统拦截，见下方放行步骤）。安装包将输入法安装到当前用户目录，无需管理员密码。
+1. 从 [Hardened Releases](https://github.com/atYuguo/suzu-ime/releases/latest) 下载并双击 `suzu-macos-*.pkg` 完成安装（如遇系统拦截，见下方放行步骤）。安装包将输入法安装到当前用户目录，无需管理员密码。
 2. 首次安装完成后会自动打开 Suzu 设置的使用引导。按引导在“系统设置 → 键盘 → 输入法”中添加 Suzu，添加后自动切换到 Suzu。
 3. 按需授权辅助功能并选择推理模式。首次使用可跳过模型下载，稍后在“状态与诊断”中允许访问互联网，再到“模型”页下载。未授予辅助功能权限时仍可正常输入，AI 使用已上屏的文字作为上文。
 
@@ -121,7 +121,7 @@ xattr -d com.apple.quarantine ~/Downloads/suzu-macos-*.pkg
 
 支持 64 位 Windows（x64），需要 Windows 10 或 Windows 11。
 
-1. 从 [Audited Releases](https://github.com/atYuguo/suzu-ime/releases/latest) 下载并运行 `suzu-windows-*-x64.exe`。安装包尚未签名，运行时若触发 Windows SmartScreen 拦截，点按“更多信息 → 仍要运行”即可继续安装。
+1. 从 [Hardened Releases](https://github.com/atYuguo/suzu-ime/releases/latest) 下载并运行 `suzu-windows-*-x64.exe`。安装包尚未签名，运行时若触发 Windows SmartScreen 拦截，点按“更多信息 → 仍要运行”即可继续安装。
 2. 安装时默认不下载模型。勾选模型仅授权本次下载。也可稍后在“状态与诊断”中允许访问互联网，再到“模型”页下载。
 3. 安装后 Suzu 会自动加入系统输入法列表，不修改系统默认输入法。按 `Win + 空格` 或通过系统语言栏切换到 Suzu。
 

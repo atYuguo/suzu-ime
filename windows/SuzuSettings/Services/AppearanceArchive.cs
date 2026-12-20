@@ -158,7 +158,7 @@ public static class AppearanceArchive
         bool Valid(string signature) => ThemeVerification.VerifySignature(signature, contents.PackageDigest);
         if (listing?.Signature == null && contents.Signature == null)
         {
-            if (!AuditedAccess.AllowUnsigned) throw new InvalidArchiveException(AuditedAccess.UnsignedMessage);
+            if (!HardenedAccess.AllowUnsigned) throw new InvalidArchiveException(HardenedAccess.UnsignedMessage);
         }
         else if ((listing?.Signature is string catalog && !Valid(catalog)) ||
                  (contents.Signature is string embedded && !Valid(embedded)) ||

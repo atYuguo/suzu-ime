@@ -32,8 +32,8 @@ struct OnlineStatusLine: View {
 /// 方寸画廊页标题栏右侧：“在线”开关与下载源设置
 struct GalleryOnlineHeaderControls: View {
     @ObservedObject var online: OnlineGallery
-    @AppStorage(AuditedAccess.internetKey, store: AuditedAccess.preferences) private var internet = false
-    @AppStorage(AuditedAccess.galleryKey, store: AuditedAccess.preferences) private var onlineMode = false
+    @AppStorage(HardenedAccess.internetKey, store: HardenedAccess.preferences) private var internet = false
+    @AppStorage(HardenedAccess.galleryKey, store: HardenedAccess.preferences) private var onlineMode = false
     @State private var showSource = false
 
     var body: some View {

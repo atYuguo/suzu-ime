@@ -11,7 +11,7 @@ public sealed partial class StatusPage : Page
     public StatusPage()
     {
         InitializeComponent();
-        AccessSwitch.Bind(InternetSwitch, AuditedAccess.Feature.Internet);
+        AccessSwitch.Bind(InternetSwitch, HardenedAccess.Feature.Internet);
     }
 
     public StatusViewModel? ViewModel { get; private set; }

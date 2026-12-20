@@ -33,7 +33,7 @@ class UpdateCheckTimer {
   std::thread thread_;
 };
 
-// 从 update_state.audited.json 里取 lastNotifiedVersion 的值；取不到返回空串。只认这一个顶层字符串字段
+// 从 update_state.hardened.json 里取 lastNotifiedVersion 的值；取不到返回空串。只认这一个顶层字符串字段
 std::wstring ReadNotifiedVersion(const std::string& json);
 
 }  // namespace suzu::win::server

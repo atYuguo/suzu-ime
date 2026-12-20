@@ -40,8 +40,8 @@ public sealed partial class GalleryPage : Page
     public GalleryPage()
     {
         InitializeComponent();
-        AccessSwitch.Bind(OnlineSwitch, AuditedAccess.Feature.OnlineGallery, RefreshOnline);
-        AccessSwitch.Bind(UnsignedSwitch, AuditedAccess.Feature.UnsignedThemes);
+        AccessSwitch.Bind(OnlineSwitch, HardenedAccess.Feature.OnlineGallery, RefreshOnline);
+        AccessSwitch.Bind(UnsignedSwitch, HardenedAccess.Feature.UnsignedThemes);
         ActualThemeChanged += (_, _) => { if (_navigated) Render(); };
         // ItemsRepeater 只实例化视野附近的卡片：离已显示的末尾还有几张时就预先准备下一批（Mac 卡片的 onAppear）
         CardGrid.ElementPrepared += (_, e) =>
@@ -118,7 +118,7 @@ public sealed partial class GalleryPage : Page
 
     private void RefreshOnline()
     {
-        SourceButton.IsEnabled = AuditedAccess.Gallery;
+        SourceButton.IsEnabled = HardenedAccess.Gallery;
         if (ViewModel != null) _ = ViewModel.RefreshAccessAsync();
     }
 
@@ -127,9 +127,9 @@ public sealed partial class GalleryPage : Page
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
-        SourceButton.IsEnabled = AuditedAccess.Gallery;
-        OnlineSwitch.IsEnabled = AuditedAccess.Internet;
-        AccessHint.Text = (AuditedAccess.Internet ? "" : "请先在“状态与诊断”中允许访问互联网。") +
+        SourceButton.IsEnabled = HardenedAccess.Gallery;
+        OnlineSwitch.IsEnabled = HardenedAccess.Internet;
+        AccessHint.Text = (HardenedAccess.Internet ? "" : "请先在“状态与诊断”中允许访问互联网。") +
             "仅在信任来源时允许未签名外观。此选项也适用于导入本地外观包。";
         _navigated = true;
         SyzygyTheme.Changed += OnSyzygyChanged;
@@ -312,7 +312,7 @@ public sealed partial class GalleryPage : Page
 
     private void RenderOnlineStatus(GalleryViewModel vm)
     {
-        if (!AuditedAccess.Gallery)
+        if (!HardenedAccess.Gallery)
         {
             OnlineStatusRow.Visibility = Visibility.Collapsed;
             return;

@@ -50,7 +50,7 @@ public sealed record ReleaseInfo(
     string? AssetSha256);
 
 /// <summary>
-/// 更新状态，存在 %LOCALAPPDATA%\Suzu\state\update_state.audited.json。设置应用与 SuzuServer 的后台检查共用；
+/// 更新状态，存在 %LOCALAPPDATA%\Suzu\state\update_state.hardened.json。设置应用与 SuzuServer 的后台检查共用；
 /// SuzuServer 只读 lastNotifiedVersion。
 /// </summary>
 public sealed record UpdateState
@@ -116,7 +116,7 @@ public static class UpdateService
 
     public static string DefaultStatePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Suzu", "state",
-        DevReleasesApi() != null ? "update_state.dev.json" : "update_state.audited.json");
+        DevReleasesApi() != null ? "update_state.dev.json" : "update_state.hardened.json");
 
     public static string DownloadDir => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Suzu", "staging", "updates");
@@ -206,8 +206,8 @@ public static class UpdateService
                 var state = JsonSerializer.Deserialize<UpdateState>(File.ReadAllText(path), JsonOptions) ?? new UpdateState();
                 return state.CachedLatest is { } cached && !Accepts(cached) ? state with { CachedLatest = null } : state;
             }
-            // 首次使用 Audited 只继承原版的自动检查偏好，忽略原版已有的下载地址。
-            if (Path.GetFileName(path) == "update_state.audited.json")
+            // 首次使用 Hardened 只继承原版的自动检查偏好，忽略原版已有的下载地址。
+            if (Path.GetFileName(path) == "update_state.hardened.json")
             {
                 string legacy = Path.Combine(Path.GetDirectoryName(path) ?? "", "update_state.json");
                 if (File.Exists(legacy))
@@ -237,7 +237,7 @@ public static class UpdateService
 
     private static HttpClient CreateClient(SemVer? current)
     {
-        var http = new HttpClient(new AuditedAccess.Gate()) { Timeout = TimeSpan.FromSeconds(30) };
+        var http = new HttpClient(new HardenedAccess.Gate()) { Timeout = TimeSpan.FromSeconds(30) };
         http.DefaultRequestHeaders.UserAgent.ParseAdd($"Suzu-Windows/{current?.ToString() ?? "0.0.0"}");
         return http;
     }
@@ -302,7 +302,7 @@ public static class UpdateService
         const string prefix = ReleasesPage + "/tag/";
         if (url == null || !url.StartsWith(prefix, StringComparison.Ordinal)) return null;
         string tag = url[prefix.Length..];
-        return SemVer.Parse(tag) is { } version && tag == $"Audited-v{version}" ? tag : null;
+        return SemVer.Parse(tag) is { } version && tag == $"Hardened-v{version}" ? tag : null;
     }
 
     /// <summary>.sha256 文件（“哈希  文件名”）里的哈希。</summary>
@@ -331,7 +331,7 @@ public static class UpdateService
     /// <summary>releases/latest 跳转（不跟过去）里的 tag。发布页本身跳过草稿与预发布，也不计入 API 次数。</summary>
     public static async Task<(string Tag, string Url)?> LatestTagFromReleasePageAsync(SemVer? current, CancellationToken ct)
     {
-        using var noRedirect = new HttpClient(new AuditedAccess.Gate(redirect: false)) { Timeout = TimeSpan.FromSeconds(30) };
+        using var noRedirect = new HttpClient(new HardenedAccess.Gate(redirect: false)) { Timeout = TimeSpan.FromSeconds(30) };
         noRedirect.DefaultRequestHeaders.UserAgent.ParseAdd($"Suzu-Windows/{current?.ToString() ?? "0.0.0"}");
         using var head = new HttpRequestMessage(HttpMethod.Head, $"{RepoWeb}/releases/latest");
         using HttpResponseMessage resp = await noRedirect.SendAsync(head, ct);
@@ -473,7 +473,7 @@ public static class UpdateService
     {
         if (current is not { } cur) return 0;
         UpdateState state = LoadState(statePath);
-        if (!AuditedAccess.Internet || !ShouldAutoCheck(state, now)) return 0;
+        if (!HardenedAccess.Internet || !ShouldAutoCheck(state, now)) return 0;
         ReleaseInfo? latest;
         try
         {

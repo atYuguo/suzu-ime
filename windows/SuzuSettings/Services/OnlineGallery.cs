@@ -79,7 +79,7 @@ public sealed class OnlineGallery
 
     public static HttpClient CreateClient(SemVer? version)
     {
-        var http = new HttpClient(new AuditedAccess.Gate(gallery: true, redirect: false)) { Timeout = TimeSpan.FromSeconds(30) };
+        var http = new HttpClient(new HardenedAccess.Gate(gallery: true, redirect: false)) { Timeout = TimeSpan.FromSeconds(30) };
         http.DefaultRequestHeaders.UserAgent.ParseAdd($"Suzu-Windows/{version?.ToString() ?? "0.0.0"}");
         http.DefaultRequestHeaders.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
         return http;

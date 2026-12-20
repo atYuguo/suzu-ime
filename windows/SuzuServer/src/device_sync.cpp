@@ -126,7 +126,7 @@ DeviceSync::~DeviceSync() {
 
 void DeviceSync::StartIfEnabled() {
   std::lock_guard<std::mutex> guard(lifecycle_);
-  std::ifstream in(std::filesystem::u8path(user_dir_) / "suzu_sync" / "enabled.audited", std::ios::binary);
+  std::ifstream in(std::filesystem::u8path(user_dir_) / "suzu_sync" / "enabled.hardened", std::ios::binary);
   if (in.get() == '1') EnsureStarted();
 }
 
@@ -244,7 +244,7 @@ void DeviceSync::Handle(const std::string& action, const JsonKVList& kv, uint32_
   out_status = SUZU_OK;
   std::lock_guard<std::mutex> guard(lifecycle_);
   if (action == "sync.enabled") {
-    const auto marker = std::filesystem::u8path(user_dir_) / "suzu_sync" / "enabled.audited";
+    const auto marker = std::filesystem::u8path(user_dir_) / "suzu_sync" / "enabled.hardened";
     std::error_code ec;
     if (BoolField(kv, "accept", false)) {
       if (!EnsureStarted()) {
@@ -420,11 +420,11 @@ std::string DeviceSync::StateJson() {
 
 bool DeviceSync::NearbyOn() const {
   std::error_code ec;
-  return std::filesystem::exists(std::filesystem::u8path(user_dir_) / "suzu_sync" / "nearby_on.audited", ec);
+  return std::filesystem::exists(std::filesystem::u8path(user_dir_) / "suzu_sync" / "nearby_on.hardened", ec);
 }
 
 void DeviceSync::SetNearby(bool on) {
-  const auto file = std::filesystem::u8path(user_dir_) / "suzu_sync" / "nearby_on.audited";
+  const auto file = std::filesystem::u8path(user_dir_) / "suzu_sync" / "nearby_on.hardened";
   std::error_code ec;
   if (on) {
     std::filesystem::create_directories(file.parent_path(), ec);

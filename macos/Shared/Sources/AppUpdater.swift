@@ -70,7 +70,7 @@ struct UpdateState: Codable, Equatable, Sendable {
     var cachedLatest: GitHubReleaseInfo?
 
     // 分开保存两个发布渠道的缓存，首次启动只继承原版的自动检查偏好。
-    static var fileName: String { AppUpdater.devReleasesAPI == nil ? "update_state.audited.json" : "update_state.dev.json" }
+    static var fileName: String { AppUpdater.devReleasesAPI == nil ? "update_state.hardened.json" : "update_state.dev.json" }
 
     static func load(from userDataDir: URL) -> UpdateState {
         let url = userDataDir.appendingPathComponent(fileName)
@@ -266,14 +266,14 @@ enum AppUpdater {
     /// 未登录的 API 每个地址每小时 60 次，共用出口的用户很快用完：API 返回 403、429 时按命名规则拼出安装包地址，哈希读同名 .sha256。
     /// 发布页读不到时退回只用 API。
     static func fetchLatestRelease(currentVersion: SemanticVersion = currentVersion) async throws -> GitHubReleaseInfo? {
-        try AuditedAccess.requireInternet()
+        try HardenedAccess.requireInternet()
         let page = devReleasesAPI == nil ? try? await latestTagFromReleasePage(currentVersion: currentVersion) : nil
         if let page, let probe = fallbackRelease(tag: page.tag, pageURL: page.url, sha256: nil, size: 0),
            probe.version <= currentVersion {
             return probe
         }
 
-        try AuditedAccess.requireInternet()
+        try HardenedAccess.requireInternet()
         var req = URLRequest(url: releasesAPI)
         req.timeoutInterval = 15
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -295,7 +295,7 @@ enum AppUpdater {
     /// 发布页 releases/latest 跳转地址里的 tag；不是本仓库的发布页时返回 nil。
     static func tagOfReleaseURL(_ url: URL) -> String? {
         let tag = url.lastPathComponent
-        guard let version = SemanticVersion.parse(tag), tag == "Audited-v\(version)",
+        guard let version = SemanticVersion.parse(tag), tag == "Hardened-v\(version)",
               url.absoluteString == "\(repoWebURL)/releases/tag/\(tag)" else { return nil }
         return tag
     }
@@ -327,12 +327,12 @@ enum AppUpdater {
 
     /// releases/latest 跳转（不跟过去）里的 tag。发布页本身跳过草稿与预发布，也不计入 API 次数。
     static func latestTagFromReleasePage(currentVersion: SemanticVersion) async throws -> (tag: String, url: URL)? {
-        try AuditedAccess.requireInternet()
+        try HardenedAccess.requireInternet()
         var head = URLRequest(url: URL(string: "\(repoWebURL)/releases/latest")!)
         head.httpMethod = "HEAD"
         head.timeoutInterval = 15
         head.setValue("Suzu-macOS/\(currentVersion.description)", forHTTPHeaderField: "User-Agent")
-        let (_, resp) = try await URLSession.shared.data(for: head, delegate: AuditedAccess.NoRedirect())
+        let (_, resp) = try await URLSession.shared.data(for: head, delegate: HardenedAccess.NoRedirect())
         guard let http = resp as? HTTPURLResponse, (300...399).contains(http.statusCode),
               let loc = http.value(forHTTPHeaderField: "Location"), let url = URL(string: loc),
               let tag = tagOfReleaseURL(url) else { return nil }
@@ -343,7 +343,7 @@ enum AppUpdater {
     static func releaseFromAssetNames(tag: String, pageURL: URL, currentVersion: SemanticVersion) async throws -> GitHubReleaseInfo? {
         guard let probe = fallbackRelease(tag: tag, pageURL: pageURL, sha256: nil, size: 0) else { return nil }
         let ua = "Suzu-macOS/\(currentVersion.description)"
-        try AuditedAccess.requireInternet()
+        try HardenedAccess.requireInternet()
         var shaReq = URLRequest(url: probe.assetURL.appendingPathExtension("sha256"))
         shaReq.timeoutInterval = 15
         shaReq.setValue(ua, forHTTPHeaderField: "User-Agent")
@@ -351,7 +351,7 @@ enum AppUpdater {
         guard let shaHTTP = shaResp as? HTTPURLResponse, shaHTTP.statusCode == 200,
               let sha = sha256FromChecksumFile(String(decoding: shaData, as: UTF8.self)) else { return nil }
 
-        try AuditedAccess.requireInternet()
+        try HardenedAccess.requireInternet()
         var sizeReq = URLRequest(url: probe.assetURL)
         sizeReq.httpMethod = "HEAD"
         sizeReq.timeoutInterval = 15
@@ -366,7 +366,7 @@ enum AppUpdater {
         progress: @escaping @Sendable (Int64, Int64) -> Void
     ) async throws -> URL {
         guard accepts(release) else { throw AppUpdaterError.integrityMismatch }
-        try AuditedAccess.requireInternet()
+        try HardenedAccess.requireInternet()
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("izumiii.suzu.settings/updates", isDirectory: true)
         try FileManager.default.createDirectory(at: caches, withIntermediateDirectories: true)

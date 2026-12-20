@@ -564,7 +564,7 @@ func checkRangeDownloader(in parent: URL) throws {
         let done = DispatchSemaphore(value: 0)
         let downloader = RangeDownloader(url: URL(string: "https://range.test/model.gguf")!, size: Int64(size),
                                          configuration: configuration, authorize: {
-            if !online { throw AuditedAccess.Denied.offline }
+            if !online { throw HardenedAccess.Denied.offline }
         }) { box.lastReport = max(box.lastReport, $0) }
         Task.detached {
             do { box.result = .success(try await downloader.run(to: destination)) } catch { box.result = .failure(error) }
@@ -577,7 +577,7 @@ func checkRangeDownloader(in parent: URL) throws {
     guard RangeDownloader.shouldSegment(size: Int64(size)) else { throw CheckFailure(message: "20 MB file not segmented") }
     let per = Int64(size) / 5
     let blocked = run(supportsRange: true, dropOnce: [], online: false)
-    guard case .failure(AuditedAccess.Denied.offline) = blocked.result,
+    guard case .failure(HardenedAccess.Denied.offline) = blocked.result,
           FakeRangeServer.lock.withLock({ FakeRangeServer.requests }) == 0 else {
         throw CheckFailure(message: "offline mode allowed a request")
     }

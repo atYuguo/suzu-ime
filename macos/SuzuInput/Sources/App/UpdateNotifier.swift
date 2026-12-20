@@ -48,7 +48,7 @@ final class UpdateNotifier {
         guard let dir = userDataDir else { return }
         let state = UpdateState.load(from: dir)
         let now = Date()
-        guard AuditedAccess.internet, AppUpdater.shouldAutoCheck(state: state, now: now) else { return }
+        guard HardenedAccess.internet, AppUpdater.shouldAutoCheck(state: state, now: now) else { return }
 
         let current = AppUpdater.currentVersion
         Task.detached(priority: .utility) { [weak self] in

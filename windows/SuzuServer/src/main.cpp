@@ -1018,7 +1018,7 @@ int RunServerMain(int argc, wchar_t** argv) {
     tray_icon.Start(std::move(tc));
     // 低频更新提醒：只由持有用户数据的实例做，另一个登录会话的只读实例不重复提醒
     if (is_writer) {
-      update_timer.Start(settings_exe, dirs.state + L"\\update_state.audited.json",
+      update_timer.Start(settings_exe, dirs.state + L"\\update_state.hardened.json",
                          [&tray_icon](const std::wstring& version) {
                            tray_icon.ShowNotification(
                                L"Suzu 有新版本 " + version,

@@ -103,7 +103,7 @@ struct ModelLibrary: Sendable {
     }
 
     func prepareGrammar(progress: @escaping @Sendable (Double) -> Void) async throws {
-        try AuditedAccess.requireInternet()
+        try HardenedAccess.requireInternet()
         let fm = FileManager.default
         let staging = root.appendingPathComponent(".download-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
@@ -320,7 +320,7 @@ struct ModelLibrary: Sendable {
     ) async throws {
         // 小文件和不支持分段的服务器走单连接。
         // async 的 download(from:) 不发 didWriteData，进度和大小上限都收不到，所以用 downloadTask 加会话代理。
-        try AuditedAccess.requireInternet()
+        try HardenedAccess.requireInternet()
         let transfer = ModelDownload(destination: destination, maxSize: maxSize, report: progress)
         let session = URLSession(configuration: .default, delegate: transfer, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
@@ -395,7 +395,7 @@ private final class ModelDownload: NSObject, URLSessionDownloadDelegate, @unchec
         _ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
         totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64
     ) {
-        if !AuditedAccess.internet {
+        if !HardenedAccess.internet {
             downloadTask.cancel()
         } else if totalBytesWritten > maxSize {
             lock.withLock { oversized = true }

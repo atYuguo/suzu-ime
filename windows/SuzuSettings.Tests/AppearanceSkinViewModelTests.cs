@@ -292,8 +292,8 @@ public class AppearanceSkinViewModelTests
             _service.Status = (ControlStatus.Ok, FakeSettingsService.Info("writer") with { UserDir = dir });
             AppearanceViewModel vm = await LoadAsync("""{"layout":"vertical","page_size":7,"theme":"dark"}""");
             Assert.False(vm.CanRestorePrevious);
-            AuditedAccess.TestRoot.Value = dir;
-            AuditedAccess.Set(AuditedAccess.Feature.UnsignedThemes, true);
+            HardenedAccess.TestRoot.Value = dir;
+            HardenedAccess.Set(HardenedAccess.Feature.UnsignedThemes, true);
 
             await vm.ImportThemeAsync(preset);
 

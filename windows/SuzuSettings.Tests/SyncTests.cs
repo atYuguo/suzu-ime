@@ -76,7 +76,7 @@ public sealed class SyncTests
         const string exe = @"C:\Program Files\Suzu\SuzuServer.exe";
         var grant = SyncFirewall.Command(true, exe);
         Assert.Equal("runas", grant.Verb);
-        Assert.Equal(new[] { "advfirewall", "firewall", "add", "rule", "name=Suzu Audited Device Sync",
+        Assert.Equal(new[] { "advfirewall", "firewall", "add", "rule", "name=Suzu Hardened Device Sync",
             "dir=in", "program=" + exe, "action=allow", "protocol=TCP", "localport=47321",
             "remoteip=localsubnet", "profile=private,domain", "enable=yes" }, grant.ArgumentList);
         var revoke = SyncFirewall.Command(false, exe);

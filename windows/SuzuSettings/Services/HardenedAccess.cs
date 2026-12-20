@@ -3,7 +3,7 @@ using System.Net.Http;
 namespace SuzuSettings.Services;
 
 // 设置窗口、后台检查和命令行共用。本机的显式授权不通过配置备份或设备同步传播。
-internal static class AuditedAccess
+internal static class HardenedAccess
 {
     internal enum Feature { Internet, OnlineGallery, UnsignedThemes }
 
@@ -14,7 +14,7 @@ internal static class AuditedAccess
     private static string StateDir => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Suzu", "state");
 #endif
-    private static string FileFor(Feature feature) => Path.Combine(StateDir, $"audited.{feature}.enabled");
+    private static string FileFor(Feature feature) => Path.Combine(StateDir, $"hardened.{feature}.enabled");
 
     public static bool Enabled(Feature feature)
     {

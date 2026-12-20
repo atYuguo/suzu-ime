@@ -108,7 +108,7 @@ func checkThemeArchive(in parent: URL) throws {
     do {
         _ = try ThemeArchive.readForInstall(archive, allowUnsigned: false)
         throw failure("未授权时接受了未签名外观")
-    } catch AuditedAccess.Denied.unsigned {}
+    } catch HardenedAccess.Denied.unsigned {}
     let copy = try ThemeArchive.readForInstall(archive, allowUnsigned: true)
     let target = root.appendingPathComponent("copy")
     try copy.install(in: target)

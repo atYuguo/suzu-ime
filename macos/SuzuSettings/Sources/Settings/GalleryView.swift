@@ -20,9 +20,9 @@ struct GalleryView: View {
     @ObservedObject var online: OnlineGallery
 
     @Environment(\.syzygyActive) private var syzygyActive
-    @AppStorage(AuditedAccess.internetKey, store: AuditedAccess.preferences) private var internet = false
-    @AppStorage(AuditedAccess.galleryKey, store: AuditedAccess.preferences) private var onlineAllowed = false
-    @AppStorage(AuditedAccess.unsignedKey, store: AuditedAccess.preferences) private var allowUnsigned = false
+    @AppStorage(HardenedAccess.internetKey, store: HardenedAccess.preferences) private var internet = false
+    @AppStorage(HardenedAccess.galleryKey, store: HardenedAccess.preferences) private var onlineAllowed = false
+    @AppStorage(HardenedAccess.unsignedKey, store: HardenedAccess.preferences) private var allowUnsigned = false
     private var onlineMode: Bool { internet && onlineAllowed }
     @State private var filter: GalleryFilter = .all
     @State private var showSaveSheet = false

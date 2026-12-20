@@ -1,15 +1,15 @@
-name: Audited desktop release
+name: Hardened desktop release
 
 on:
   push:
     tags:
-      - 'Audited-v*'
+      - 'Hardened-v*'
 
 permissions:
   contents: read
 
 concurrency:
-  group: audited-release-${{ github.ref }}
+  group: hardened-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -26,15 +26,18 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - id: check
-        name: Verify source, Audited tip and both installer versions
+        name: Verify source, Hardened tip and both installer versions
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF_NAME" =~ ^Audited-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          version="${GITHUB_REF_NAME#Audited-v}"
+          if [[ ! "$GITHUB_REF_NAME" =~ ^Hardened-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo 'Expected a stable Hardened-vX.Y.Z release tag' >&2
+            exit 1
+          fi
+          version="${GITHUB_REF_NAME#Hardened-v}"
           commit="$(git rev-parse HEAD)"
           test "$commit" = "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")"
-          test "$commit" = "$(git rev-parse refs/remotes/origin/Audited)"
+          test "$commit" = "$(git rev-parse refs/remotes/origin/Hardened)"
           base="$(git rev-parse "refs/tags/Suzu-ime-v$version^{commit}")"
           git merge-base --is-ancestor "$base" "$commit"
           test "$version" = "$(tr -d '[:space:]' < windows/Installer/version.txt)"
@@ -137,16 +140,16 @@ jobs:
         run: |
           set -euo pipefail
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$COMMIT"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/Audited" --jq .sha)" = "$COMMIT"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/Hardened" --jq .sha)" = "$COMMIT"
           win="suzu-windows-v$VERSION-x64.exe"
           mac="suzu-macos-v$VERSION.pkg"
           cat > notes.md <<EOF
-          基于 [Suzu IME v$VERSION](https://github.com/1zumiii/suzu-ime/commit/$BASE) 的独立桌面构建。此版本的应用更新来自 $GITHUB_REPOSITORY 的 Audited 发布。
+          基于 [Suzu IME v$VERSION](https://github.com/1zumiii/suzu-ime/commit/$BASE) 的独立桌面构建。此版本的应用更新来自 $GITHUB_REPOSITORY 的 Hardened 发布。
 
           [构建源码](https://github.com/$GITHUB_REPOSITORY/tree/$COMMIT) · [相对上游的改动](https://github.com/$GITHUB_REPOSITORY/compare/$BASE...$COMMIT) · [构建记录](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
 
           Windows x64 安装器未签名。macOS 适用于 Apple Silicon，应用使用临时签名，PKG 未签名且未公证。首次切换请手动安装并重新启动输入法。安装前可用同名 .sha256 文件核对完整性。
           EOF
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
-            --title "Suzu IME Audited v$VERSION" --notes-file notes.md \
+            --title "Suzu IME Hardened v$VERSION" --notes-file notes.md \
             "$win" "$win.sha256" "$mac" "$mac.sha256"

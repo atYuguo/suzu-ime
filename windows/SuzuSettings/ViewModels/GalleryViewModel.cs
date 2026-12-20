@@ -95,7 +95,7 @@ public sealed partial class GalleryViewModel : PageViewModelBase
         Rebuild();
         // 卡片（缩略图与官方标识）由画廊页按滚动位置分批准备，首批出来后再核对其余外观（StartVerification）
         // 在线索引只在第一次打开（或上次没读到）时读，之后切回画廊页直接用，要新的点“刷新”（同 Mac：phase == .idle 才 load）
-        if (AuditedAccess.Gallery && !_onlineLoaded) await LoadOnlineAsync(cancellationToken);
+        if (HardenedAccess.Gallery && !_onlineLoaded) await LoadOnlineAsync(cancellationToken);
     }
 
     /// <summary>外观库在后台准备好一批卡片（任意线程）。</summary>
@@ -127,17 +127,17 @@ public sealed partial class GalleryViewModel : PageViewModelBase
 
     private bool _onlineLoaded;
     public IReadOnlyList<GalleryCatalogTheme> OnlineThemes =>
-        AuditedAccess.Gallery ? _online.Themes : Array.Empty<GalleryCatalogTheme>();
+        HardenedAccess.Gallery ? _online.Themes : Array.Empty<GalleryCatalogTheme>();
 
     public Task RefreshAccessAsync()
     {
         Rebuild();
-        return AuditedAccess.Gallery && !OnlineLoading ? LoadOnlineAsync() : Task.CompletedTask;
+        return HardenedAccess.Gallery && !OnlineLoading ? LoadOnlineAsync() : Task.CompletedTask;
     }
 
     public async Task LoadOnlineAsync(CancellationToken ct = default)
     {
-        if (!AuditedAccess.Gallery) return;
+        if (!HardenedAccess.Gallery) return;
         OnlineLoading = true;
         try
         {

@@ -87,7 +87,7 @@ public sealed partial class ShellViewModel : ObservableObject, IFeedbackService,
     /// <summary>打开设置时到了检查时间就顺手查一次（每天最多一次），查到新版本只标出来，不弹通知。</summary>
     public async Task CheckUpdateIfDueAsync()
     {
-        if (!AuditedAccess.Internet || Updater?.InstalledVersion == null) return;
+        if (!HardenedAccess.Internet || Updater?.InstalledVersion == null) return;
         UpdateState state = Updater.LoadState();
         if (!UpdateService.ShouldAutoCheck(state, DateTimeOffset.Now)) return;
         try

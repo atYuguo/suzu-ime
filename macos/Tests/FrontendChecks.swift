@@ -895,10 +895,10 @@ struct FrontendChecks {
             ]
           },
           {
-            "tag_name": "Audited-v0.3.0",
+            "tag_name": "Hardened-v0.3.0",
             "name": "Suzu macOS v0.3.0",
             "body": "修复若干问题",
-            "html_url": "https://github.com/atYuguo/suzu-ime/releases/tag/Audited-v0.3.0",
+            "html_url": "https://github.com/atYuguo/suzu-ime/releases/tag/Hardened-v0.3.0",
             "draft": false,
             "prerelease": false,
             "assets": [
@@ -906,7 +906,7 @@ struct FrontendChecks {
                 "name": "suzu-macos-v0.3.0.pkg",
                 "size": 12345678,
                 "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-                "browser_download_url": "https://github.com/atYuguo/suzu-ime/releases/download/Audited-v0.3.0/suzu-macos-v0.3.0.pkg"
+                "browser_download_url": "https://github.com/atYuguo/suzu-ime/releases/download/Hardened-v0.3.0/suzu-macos-v0.3.0.pkg"
               }
             ]
           }
@@ -917,9 +917,10 @@ struct FrontendChecks {
         try check(picked?.assetName == "suzu-macos-v0.3.0.pkg", "Pick macOS pkg asset")
         try check(picked?.assetSHA256?.count == 64, "Extract sha256 digest")
 
-        try check(AppUpdater.githubReleasesAPI.absoluteString == "https://api.github.com/repos/atYuguo/suzu-ime/releases?per_page=20", "Audited API")
+        try check(AppUpdater.githubReleasesAPI.absoluteString == "https://api.github.com/repos/atYuguo/suzu-ime/releases?per_page=20", "Hardened API")
         for invalid in [
-            json.replacingOccurrences(of: "Audited-v", with: "Suzu-ime-v"),
+            json.replacingOccurrences(of: "Hardened-v", with: "Audited-v"),
+            json.replacingOccurrences(of: "Hardened-v", with: "Suzu-ime-v"),
             json.replacingOccurrences(of: "atYuguo", with: "1zumiii"),
             json.replacingOccurrences(of: "atYuguo/suzu-ime/releases/download", with: "1zumiii/suzu-ime/releases/download"),
             json.replacingOccurrences(of: "suzu-macos-v0.3.0", with: "suzu-macos-v9.3.0"),
@@ -929,31 +930,31 @@ struct FrontendChecks {
             json.replacingOccurrences(of: "\"draft\": false", with: "\"draft\": true")
         ] {
             let selection = try AppUpdater.selectLatestMacRelease(from: Data(invalid.utf8))
-            try check(selection == nil, "Reject non-Audited or invalid releases")
+            try check(selection == nil, "Reject non-Hardened or invalid releases")
         }
         let mixed = json.dropLast() + "," + json.replacingOccurrences(of: "0.3.0", with: "9.9.9")
-            .replacingOccurrences(of: "Audited-v", with: "Suzu-ime-v").dropFirst()
+            .replacingOccurrences(of: "Hardened-v", with: "Suzu-ime-v").dropFirst()
         let selected = try AppUpdater.selectLatestMacRelease(from: Data(mixed.utf8))
-        try check(selected == picked, "Higher upstream version must not mask Audited release")
+        try check(selected == picked, "Higher upstream version must not mask Hardened release")
 
         // API 限流时的备用路径：从发布页跳转地址取 tag，按版本号拼出安装包地址，哈希读 .sha256 文件
-        let page = URL(string: "https://github.com/atYuguo/suzu-ime/releases/tag/Audited-v1.9.0")!
-        try check(AppUpdater.tagOfReleaseURL(page) == "Audited-v1.9.0", "Tag from latest-release redirect")
+        let page = URL(string: "https://github.com/atYuguo/suzu-ime/releases/tag/Hardened-v1.9.0")!
+        try check(AppUpdater.tagOfReleaseURL(page) == "Hardened-v1.9.0", "Tag from latest-release redirect")
         try check(AppUpdater.tagOfReleaseURL(URL(string: "https://github.com/other/repo/releases/tag/v9.0.0")!) == nil,
                   "Ignore other repositories")
         try check(AppUpdater.tagOfReleaseURL(URL(string: "https://github.com/atYuguo/suzu-ime/releases")!) == nil,
                   "Ignore release list page")
-        for tag in ["Suzu-ime-v1.9.0", "Audited-v1.9.0-beta", "Audited-v1.9", "Audited-v1.9.0/other"] {
+        for tag in ["Suzu-ime-v1.9.0", "Hardened-v1.9.0-beta", "Hardened-v1.9", "Hardened-v1.9.0/other"] {
             let other = URL(string: "https://github.com/atYuguo/suzu-ime/releases/tag/\(tag)")!
             try check(AppUpdater.tagOfReleaseURL(other) == nil, "Reject unrelated release redirect")
         }
         let hex = String(repeating: "ab", count: 32)
         try check(AppUpdater.sha256FromChecksumFile("\(hex.uppercased())  suzu-macos-v1.9.0.pkg\n") == hex, "Parse .sha256 file")
         try check(AppUpdater.sha256FromChecksumFile("not-a-hash  x.pkg") == nil, "Reject malformed .sha256 file")
-        let fb = AppUpdater.fallbackRelease(tag: "Audited-v1.9.0", pageURL: page, sha256: hex, size: 42)
+        let fb = AppUpdater.fallbackRelease(tag: "Hardened-v1.9.0", pageURL: page, sha256: hex, size: 42)
         try check(fb?.version == SemanticVersion(major: 1, minor: 9, patch: 0) && fb?.assetName == "suzu-macos-v1.9.0.pkg",
                   "Fallback release version and asset name")
-        try check(fb?.assetURL.absoluteString == "https://github.com/atYuguo/suzu-ime/releases/download/Audited-v1.9.0/suzu-macos-v1.9.0.pkg",
+        try check(fb?.assetURL.absoluteString == "https://github.com/atYuguo/suzu-ime/releases/download/Hardened-v1.9.0/suzu-macos-v1.9.0.pkg",
                   "Fallback asset download URL")
         try check(fb?.assetURL.appendingPathExtension("sha256").lastPathComponent == "suzu-macos-v1.9.0.pkg.sha256",
                   "Fallback checksum URL")
@@ -980,6 +981,7 @@ struct FrontendChecks {
         try check(AppUpdater.hasAvailableUpdate(state: st, current: cur) == nil, "Hide skipped version in-app")
 
         // 持久化读写
+        try check(UpdateState.fileName == "update_state.hardened.json", "Hardened update state")
         let dir = root.appendingPathComponent("updater-state", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try Data(#"{"autoCheckEnabled":false,"skippedVersion":"0.3.0"}"#.utf8)

@@ -210,7 +210,7 @@ final class DictStore: ObservableObject {
     /// 下载到临时目录并核对大小和 SHA-256，返回文件路径（调用方删掉所在目录）
     nonisolated static func download(_ addon: Addon) async throws -> URL {
         guard let url = URL(string: addon.url) else { throw DownloadFailure.integrity }
-        try AuditedAccess.requireInternet()
+        try HardenedAccess.requireInternet()
         let (tmp, response) = try await URLSession.shared.download(from: url)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             try? FileManager.default.removeItem(at: tmp)
@@ -269,7 +269,7 @@ final class DictStore: ObservableObject {
         let downloaded: Bool
     }
 
-    /// Audited 分支名录里的词库包。下载前复核所有字段。
+    /// Hardened 分支名录里的词库包。下载前复核所有字段。
     struct RemotePack: Decodable, Equatable {
         let id: String
         let repo: String
@@ -287,7 +287,7 @@ final class DictStore: ObservableObject {
         case idle, checking, upToDate, downloading, installing
     }
 
-    nonisolated static let catalogURL = URL(string: "https://raw.githubusercontent.com/atYuguo/suzu-ime/Audited/dicts.json")!
+    nonisolated static let catalogURL = URL(string: "https://raw.githubusercontent.com/atYuguo/suzu-ime/Hardened/dicts.json")!
 
     @Published private(set) var packStatus: PackStatus?
     /// 名录里有比正在用的更新的版本时不为空
@@ -331,7 +331,7 @@ final class DictStore: ObservableObject {
         var parts = URLComponents(url: catalogURL, resolvingAgainstBaseURL: false)!
         parts.queryItems = [URLQueryItem(name: "t", value: String(Int(Date().timeIntervalSince1970)))]
         let request = URLRequest(url: parts.url!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        try AuditedAccess.requireInternet()
+        try HardenedAccess.requireInternet()
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw URLError(.badServerResponse)
@@ -379,7 +379,7 @@ final class DictStore: ObservableObject {
         var request = URLRequest(url: URL(string: "https://api.github.com/repos/\(slug)/commits?sha=\(sha)&per_page=1")!,
                                  cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        try AuditedAccess.requireInternet()
+        try HardenedAccess.requireInternet()
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw URLError(.badServerResponse)
@@ -445,7 +445,7 @@ final class DictStore: ObservableObject {
         guard let url = URL(string: remote.url) else { throw DownloadFailure.integrity }
         let fm = FileManager.default
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
-        try AuditedAccess.requireInternet()
+        try HardenedAccess.requireInternet()
         let (tmp, response) = try await URLSession.shared.download(from: url)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             try? fm.removeItem(at: tmp)

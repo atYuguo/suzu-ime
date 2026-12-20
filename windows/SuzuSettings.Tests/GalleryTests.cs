@@ -23,8 +23,8 @@ public sealed class GalleryTests : IDisposable
 
     public GalleryTests()
     {
-        AuditedAccess.TestRoot.Value = Path.Combine(_dir, "permissions");
-        AuditedAccess.Set(AuditedAccess.Feature.UnsignedThemes, true);
+        HardenedAccess.TestRoot.Value = Path.Combine(_dir, "permissions");
+        HardenedAccess.Set(HardenedAccess.Feature.UnsignedThemes, true);
     }
 
     public void Dispose()
@@ -335,7 +335,7 @@ public sealed class GalleryTests : IDisposable
     [Fact]
     public async Task No_unsigned_import_or_online_install_without_explicit_consent()
     {
-        AuditedAccess.Set(AuditedAccess.Feature.UnsignedThemes, false);
+        HardenedAccess.Set(HardenedAccess.Feature.UnsignedThemes, false);
         string zip = Res("WinOctopet.zip");
         var library = new ThemeLibrary(_dir);
         Assert.Throws<AppearanceArchive.InvalidArchiveException>(() => library.Import(zip));
@@ -345,7 +345,7 @@ public sealed class GalleryTests : IDisposable
         await Assert.ThrowsAsync<OnlineGalleryException>(() => online.InstallAsync(online.Themes.Single(), library));
         Assert.Empty(library.Items);
         Assert.NotNull(library.Import(Res("SakuraNap.zip")));
-        AuditedAccess.Set(AuditedAccess.Feature.UnsignedThemes, true);
+        HardenedAccess.Set(HardenedAccess.Feature.UnsignedThemes, true);
         Assert.NotNull(await online.InstallAsync(online.Themes.Single(), library));
         Assert.NotNull(library.Import(zip));
         string tampered = Path.Combine(_dir, "wrong.zip");
@@ -549,8 +549,8 @@ public sealed class GalleryViewModelTests : IDisposable
 
     public GalleryViewModelTests()
     {
-        AuditedAccess.TestRoot.Value = Path.Combine(_dir, "permissions");
-        AuditedAccess.Set(AuditedAccess.Feature.UnsignedThemes, true);
+        HardenedAccess.TestRoot.Value = Path.Combine(_dir, "permissions");
+        HardenedAccess.Set(HardenedAccess.Feature.UnsignedThemes, true);
     }
 
     public void Dispose()

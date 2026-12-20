@@ -1,11 +1,11 @@
 import Foundation
 
 /// 输入法与设置进程共享的本机偏好，不参与 Rime 同步或设置导入。
-enum AuditedAccess {
+enum HardenedAccess {
     static let internetKey = "internetEnabled"
     static let galleryKey = "onlineGalleryEnabled"
     static let unsignedKey = "allowUnsignedThemes"
-    static var preferences: UserDefaults { UserDefaults(suiteName: "izumiii.suzu.audited")! }
+    static var preferences: UserDefaults { UserDefaults(suiteName: "izumiii.suzu.hardened")! }
     static var internet: Bool { preferences.bool(forKey: internetKey) }
     static var allowUnsigned: Bool { preferences.bool(forKey: unsignedKey) }
 

@@ -274,11 +274,11 @@ enum ThemeArchive {
 
     /// 本地导入和在线安装共享检查。允许无签名时仍然拒绝错误的签名。
     static func readForInstall(_ url: URL, listing: GalleryCatalog.Theme? = nil,
-                               allowUnsigned: Bool = AuditedAccess.allowUnsigned) throws -> Contents {
+                               allowUnsigned: Bool = HardenedAccess.allowUnsigned) throws -> Contents {
         let contents = try read(url)
         let signatures = [listing?.signature, contents.signature].compactMap { $0 }
         if signatures.isEmpty {
-            guard allowUnsigned else { throw AuditedAccess.Denied.unsigned }
+            guard allowUnsigned else { throw HardenedAccess.Denied.unsigned }
         } else {
             guard let digest = contents.packageDigest,
                   listing?.packageDigest == nil || listing?.packageDigest == digest,

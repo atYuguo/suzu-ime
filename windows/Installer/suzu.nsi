@@ -322,8 +322,10 @@ Section "Install"
   DetailPrint "正在注册输入法…"
   !insertmacro SetupStep 'install "$INSTDIR"' "无法注册 Suzu 输入法。"
 
-  ; 升级时移除旧版放行所有网络配置的入站规则。只有在设置中开启同步才申请新规则。
+  ; 清理相同安装路径下的旧规则，包括更名前本地构建的规则。启用同步时再申请新规则。
   nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="${FW_RULE}" program="$INSTDIR\SuzuServer.exe"'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="Suzu Audited Device Sync" program="$INSTDIR\SuzuServer.exe"'
   Pop $0
 
   WriteRegStr HKLM "${RUN_KEY}" "SuzuServer" '"$INSTDIR\SuzuServer.exe"'
@@ -359,7 +361,7 @@ Section "Uninstall"
   ExecWait '"$INSTDIR\SuzuSetup.exe" uninstall "$INSTDIR"'
   nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="${FW_RULE}" program="$INSTDIR\SuzuServer.exe"'
   Pop $0
-  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="Suzu Audited Device Sync" program="$INSTDIR\SuzuServer.exe"'
+  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="Suzu Hardened Device Sync" program="$INSTDIR\SuzuServer.exe"'
   Pop $0
   DeleteRegValue HKLM "${RUN_KEY}" "SuzuServer"
   Delete "$SMPROGRAMS\Suzu\Suzu 输入法设置.lnk"

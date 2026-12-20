@@ -25,7 +25,7 @@ extension SuzuApp {
 /// - 本机显式开启后才监听。读状态、打开设置页面或保留旧配对都不会开启同步。
 /// - 另行允许发现后用 Bonjour 广播 `_suzu-sync._tcp`（TXT 带设备 id 和平台），已配对的设备随时可以发起同步。
 /// - 查找附近设备由同步页发起（sync.discover），每次查 30 秒就停；查到的地址留着，供“立即同步”用。
-/// - “发现附近的设备”开关默认关（打开后用户目录里有 suzu_sync/nearby_on.audited），关着时既不广播也不查找；
+/// - “发现附近的设备”开关默认关（打开后用户目录里有 suzu_sync/nearby_on.hardened），关着时既不广播也不查找；
 ///   已配对的设备用核心记下的上次连通地址同步。
 /// - 换核心（CoreSwap）前先 [stop]，装好新核心后再 [attach]。
 final class DeviceSync: @unchecked Sendable {
@@ -55,7 +55,7 @@ final class DeviceSync: @unchecked Sendable {
     private var userDataDir: URL?
     private var pendingCore: CoreHandle?                  // 已装好、还没启动服务的核心
     private let lifecycle = NSLock()  // 串行化控制请求、启停和换核心
-    private static let enabledKey = "audited.lanSyncEnabled"
+    private static let enabledKey = "hardened.lanSyncEnabled"
     private var nearby: [String: Nearby] = [:]           // 按 Bonjour 服务名
     private var resolving: [String: ResolveBox] = [:]
 
@@ -67,7 +67,7 @@ final class DeviceSync: @unchecked Sendable {
 
     private var api: UnsafePointer<SuzuCoreApi>? { core?.library.api }
 
-    private var nearbyOnURL: URL? { userDataDir?.appendingPathComponent("suzu_sync/nearby_on.audited") }
+    private var nearbyOnURL: URL? { userDataDir?.appendingPathComponent("suzu_sync/nearby_on.hardened") }
     private var nearbyOn: Bool { nearbyOnURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
 
     /// 开：广播本机并查找 30 秒；关：停止广播和查找
