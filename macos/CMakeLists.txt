@@ -10,7 +10,7 @@
 cmake_minimum_required(VERSION 3.20)
 set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "")
 set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING "")
-project(SuzuInput VERSION 2.1.0.1 LANGUAGES C CXX Swift)
+project(SuzuInput VERSION 2.1.0.2 LANGUAGES C CXX Swift)
 
 # macOS 系统版本字段使用三段。构建号将补丁号与 Hardened 修订号各占 16 位，
 # 设置页、安装包与更新检查则从 SuzuReleaseVersion 读取完整版本。

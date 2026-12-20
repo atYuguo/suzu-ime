@@ -706,11 +706,21 @@ struct FrontendChecks {
         let fm = FileManager.default
         let app = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
             .appendingPathComponent("Suzu.app")
-        try check(Bundle(url: app)?.object(forInfoDictionaryKey: "TICapsLockLanguageSwitchCapable") as? Bool == true,
+        guard let bundle = Bundle(url: app), let id = bundle.bundleIdentifier else {
+            throw Failure(detail: "Read the Suzu.app input source identifier")
+        }
+        try check(bundle.object(forInfoDictionaryKey: "TICapsLockLanguageSwitchCapable") as? Bool == true,
                   "Suzu.app opts into macOS Caps Lock input source switching")
+        let modes = bundle.object(forInfoDictionaryKey: "ComponentInputModeDict") as? [String: Any]
+        let list = modes?["tsInputModeListKey"] as? [String: [String: Any]]
+        let hans = list?[id + ".Hans"]
+        try check(bundle.object(forInfoDictionaryKey: "tsInputMethodCharacterRepertoireKey") as? [String] == ["Hans"],
+                  "Caps Lock needs a non-Latin input method")
+        try check(hans?["tsInputModeCharacterRepertoireKey"] as? [String] == ["Hans"],
+                  "The visible Suzu mode declares its own non-Latin repertoire")
         guard let info = CoreRuntime.bundleInfo(at: app) else { throw Failure(detail: "Read SuzuCoreToken from Suzu.app") }
         try check(info.version.split(separator: ".").count == 4 &&
-                  info.version == Bundle(url: app)?.object(forInfoDictionaryKey: "SuzuReleaseVersion") as? String,
+                  info.version == bundle.object(forInfoDictionaryKey: "SuzuReleaseVersion") as? String,
                   "Core swaps preserve the full Hardened version")
         try check(info.frontendABI >= 1 && CoreRuntime.isValidToken(info.token), "Bundle carries a token and frontend ABI")
         try check(info.token.hasPrefix("c") && info.token != info.version.replacingOccurrences(of: ".", with: "_"),

@@ -58,10 +58,10 @@
 	<string>zh-Hans</string>
 	<key>tsInputMethodIconFileKey</key>
 	<string>SuzuMenuBarIcon.pdf</string>
+	<!-- Caps Lock 在中文输入源与拉丁文输入源之间切换。英文直通不需要声明 Latn。 -->
 	<key>tsInputMethodCharacterRepertoireKey</key>
 	<array>
 		<string>Hans</string>
-		<string>Latn</string>
 	</array>
 	<key>ComponentInputModeDict</key>
 	<dict>
@@ -73,6 +73,10 @@
 				<string>${MACOSX_BUNDLE_GUI_IDENTIFIER}.Hans</string>
 				<key>TISIntendedLanguage</key>
 				<string>zh-Hans</string>
+				<key>tsInputModeCharacterRepertoireKey</key>
+				<array>
+					<string>Hans</string>
+				</array>
 				<key>tsInputModeScriptKey</key>
 				<string>smUnicodeScript</string>
 				<key>tsInputModePrimaryInScriptKey</key>
