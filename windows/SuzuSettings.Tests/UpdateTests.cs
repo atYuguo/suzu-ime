@@ -33,10 +33,24 @@ public class UpdateServiceTests
     [Theory]
     [InlineData("suzu-windows-v0.1.22-preview-x64.msi", "0.1.22")]
     [InlineData("0.1.22.0", "0.1.22")]
+    [InlineData("suzu-windows-v2.1.0.1-x64.exe", "2.1.0.1")]
     [InlineData("Suzu-ime-v1.2", "1.2.0")]
     public void SemVer_parses_first_version(string raw, string expected)
     {
         Assert.Equal(expected, SemVer.Parse(raw)?.ToString());
+    }
+
+    [Fact]
+    public void Compares_hardened_revisions_and_matches_the_full_asset_version()
+    {
+        Assert.True(new SemVer(2, 1, 0) < new SemVer(2, 1, 0, 1));
+        Assert.True(new SemVer(2, 1, 0, 10) < new SemVer(2, 1, 1));
+        string r2 = ReleasesJson.Replace("1.2.1", "2.1.0.2");
+        string r10 = ReleasesJson.Replace("1.2.1", "2.1.0.10");
+        var latest = UpdateService.SelectLatestWindowsRelease(r2[..^1] + "," + r10[1..]);
+        Assert.Equal("2.1.0.10", latest?.Version);
+        Assert.Equal("suzu-windows-v2.1.0.10-x64.exe", latest?.AssetName);
+        Assert.Null(UpdateService.SelectLatestWindowsRelease(r10.Replace("2.1.0.10-x64", "2.1.0.2-x64")));
     }
 
     [Fact]
@@ -55,6 +69,9 @@ public class UpdateServiceTests
 
     [Theory]
     [InlineData("https://github.com/atYuguo/suzu-ime/releases/tag/Hardened-v1.9.0", "Hardened-v1.9.0")]
+    [InlineData("https://github.com/atYuguo/suzu-ime/releases/tag/Hardened-v2.1.0.1", "Hardened-v2.1.0.1")]
+    [InlineData("https://github.com/atYuguo/suzu-ime/releases/tag/Hardened-v2.1.0.01", null)]
+    [InlineData("https://github.com/atYuguo/suzu-ime/releases/tag/Hardened-v2.1.0.1.2", null)]
     [InlineData("https://github.com/atYuguo/suzu-ime/releases/tag/Suzu-ime-v1.9.0", null)]
     [InlineData("https://github.com/1zumiii/suzu-ime/releases/tag/Hardened-v1.9.0", null)]
     [InlineData("https://github.com/atYuguo/suzu-ime/releases/tag/Hardened-v1.9.0-beta", null)]

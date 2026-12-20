@@ -30,15 +30,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ ! "$GITHUB_REF_NAME" =~ ^Hardened-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo 'Expected a stable Hardened-vX.Y.Z release tag' >&2
+          if [[ ! "$GITHUB_REF_NAME" =~ ^Hardened-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.[1-9][0-9]*$ ]]; then
+            echo 'Expected a stable Hardened-vX.Y.Z.N release tag with a positive revision' >&2
             exit 1
           fi
           version="${GITHUB_REF_NAME#Hardened-v}"
+          upstream="${version%.*}"
           commit="$(git rev-parse HEAD)"
           test "$commit" = "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")"
           test "$commit" = "$(git rev-parse refs/remotes/origin/Hardened)"
-          base="$(git rev-parse "refs/tags/Suzu-ime-v$version^{commit}")"
+          base="$(git rev-parse "refs/tags/Suzu-ime-v$upstream^{commit}")"
           git merge-base --is-ancestor "$base" "$commit"
           test "$version" = "$(tr -d '[:space:]' < windows/Installer/version.txt)"
           grep -Fxq "project(SuzuInput VERSION $version LANGUAGES C CXX Swift)" macos/CMakeLists.txt
@@ -85,7 +86,10 @@ jobs:
           cmake --build tmp/build-macos --parallel 3
           ctest --test-dir tmp/build-macos --output-on-failure
           app=tmp/build-macos/Suzu.app/Contents
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = "$VERSION"
+          for plist in "$app/Info.plist" "$app/Helpers/SuzuSettings.app/Contents/Info.plist"; do
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")" = "${VERSION%.*}"
+            test "$(/usr/libexec/PlistBuddy -c 'Print :SuzuReleaseVersion' "$plist")" = "$VERSION"
+          done
           for item in rime_ice.schema.yaml rime_ice.dict.yaml dict_pack.lock; do
             test -s "$app/SharedSupport/$item"
           done
@@ -144,9 +148,9 @@ jobs:
           win="suzu-windows-v$VERSION-x64.exe"
           mac="suzu-macos-v$VERSION.pkg"
           cat > notes.md <<EOF
-          基于 [Suzu IME v$VERSION](https://github.com/1zumiii/suzu-ime/commit/$BASE) 的独立桌面构建。此版本的应用更新来自 $GITHUB_REPOSITORY 的 Hardened 发布。
+          基于 [Suzu IME v${VERSION%.*}](https://github.com/1zumiii/suzu-ime/commit/$BASE) 的独立桌面构建。最后一段是 Hardened 修订号。使用三段版本号的旧客户端请手动下载安装包升级。
 
-          [构建源码](https://github.com/$GITHUB_REPOSITORY/tree/$COMMIT) · [相对上游的改动](https://github.com/$GITHUB_REPOSITORY/compare/$BASE...$COMMIT) · [构建记录](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
+          [版本说明](https://github.com/$GITHUB_REPOSITORY/blob/$COMMIT/docs/hardened-release.md) · [构建源码](https://github.com/$GITHUB_REPOSITORY/tree/$COMMIT) · [相对上游的改动](https://github.com/$GITHUB_REPOSITORY/compare/$BASE...$COMMIT) · [构建记录](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
 
           Windows x64 安装器未签名。macOS 适用于 Apple Silicon，应用使用临时签名，PKG 未签名且未公证。首次切换请手动安装并重新启动输入法。安装前可用同名 .sha256 文件核对完整性。
           EOF

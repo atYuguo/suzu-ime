@@ -708,7 +708,7 @@ enum SuzuApp {
     /// 核心运行所在的版本目录；为 nil 时直接用应用包里的文件，不能在进程内换核心。
     static var runtime: CoreRuntime?
     /// 当前核心的版本。换核心后与前端（Info.plist）的版本不同。
-    static var runningVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
+    static var runningVersion = AppUpdater.currentVersion.description
     static weak var active: SuzuInputController?
     static let panel = CandidatePanel()
     private static var cursorSwapSetting: Bool?

@@ -41,13 +41,13 @@ done
 
 SRC_APP="${SUZU_BUILD_APP:-$REPO_ROOT/tmp/build-macos/Suzu.app}"
 OUT_DIR="${SUZU_OUT_DIR:-$REPO_ROOT/tmp/release-macos}"
-VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$SRC_APP/Contents/Info.plist" 2>/dev/null || echo "0.1.0")"
 
 if [[ ! -d "$SRC_APP" ]]; then
   echo "错误：未找到源应用包 $SRC_APP" >&2
   exit 1
 fi
 
+VERSION="$(/usr/libexec/PlistBuddy -c 'Print :SuzuReleaseVersion' "$SRC_APP/Contents/Info.plist")"
 SIGN_ID="${SUZU_SIGN_IDENTITY:-}"
 if [[ "$MODE" == "local" ]]; then
   SIGN_ID="${SIGN_ID:-Suzu Local Dev Signing}"

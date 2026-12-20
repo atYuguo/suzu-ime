@@ -1,24 +1,38 @@
 import CryptoKit
 import Foundation
 
-// MARK: - 语义化版本号
+// MARK: - 上游版本号与可选的 Hardened 修订号
 
 struct SemanticVersion: Comparable, Codable, Sendable, Hashable, CustomStringConvertible {
     let major: Int
     let minor: Int
     let patch: Int
+    let revision: Int
 
-    var description: String { "\(major).\(minor).\(patch)" }
+    var description: String {
+        let base = "\(major).\(minor).\(patch)"
+        return revision == 0 ? base : "\(base).\(revision)"
+    }
 
-    init(major: Int, minor: Int, patch: Int = 0) {
+    init(major: Int, minor: Int, patch: Int = 0, revision: Int = 0) {
         self.major = major
         self.minor = minor
         self.patch = patch
+        self.revision = revision
+    }
+
+    // 三段版本的更新缓存不含 revision，升级后保留原有检查偏好。
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        major = try values.decode(Int.self, forKey: .major)
+        minor = try values.decode(Int.self, forKey: .minor)
+        patch = try values.decode(Int.self, forKey: .patch)
+        revision = try values.decodeIfPresent(Int.self, forKey: .revision) ?? 0
     }
 
     /// 从版本串、tag 名或安装包名中提取第一组语义化版本号（如 "0.2.1"、"macos-v0.3.0"、"suzu-macos-0.3.1.pkg"）。
     /// 画廊每张卡片都要比版本，正则只编译一次
-    private static let versionRegex = try? NSRegularExpression(pattern: #"(?:^|[^0-9])v?(\d+)\.(\d+)(?:\.(\d+))?(?:$|[^0-9])"#)
+    private static let versionRegex = try? NSRegularExpression(pattern: #"(?:^|[^0-9])v?(\d+)\.(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:$|[^0-9])"#)
 
     static func parse(_ raw: String) -> SemanticVersion? {
         guard let regex = versionRegex,
@@ -28,21 +42,20 @@ struct SemanticVersion: Comparable, Codable, Sendable, Hashable, CustomStringCon
               let major = Int(raw[r1]),
               let minor = Int(raw[r2])
         else { return nil }
-        let patch: Int
-        if match.range(at: 3).location != NSNotFound,
-           let r3 = Range(match.range(at: 3), in: raw),
-           let p = Int(raw[r3]) {
-            patch = p
-        } else {
-            patch = 0
+        func component(_ index: Int) -> Int? {
+            let range = match.range(at: index)
+            if range.location == NSNotFound { return 0 }
+            return Range(range, in: raw).flatMap { Int(raw[$0]) }
         }
-        return SemanticVersion(major: major, minor: minor, patch: patch)
+        guard let patch = component(3), let revision = component(4) else { return nil }
+        return SemanticVersion(major: major, minor: minor, patch: patch, revision: revision)
     }
 
     static func < (lhs: SemanticVersion, rhs: SemanticVersion) -> Bool {
         if lhs.major != rhs.major { return lhs.major < rhs.major }
         if lhs.minor != rhs.minor { return lhs.minor < rhs.minor }
-        return lhs.patch < rhs.patch
+        if lhs.patch != rhs.patch { return lhs.patch < rhs.patch }
+        return lhs.revision < rhs.revision
     }
 }
 
@@ -154,9 +167,12 @@ enum AppUpdater {
     /// 输入法进程换上新版核心后，以新版本为准（Info.plist 是启动时的缓存）。
     nonisolated(unsafe) static var runningVersionOverride: String?
 
+    static func bundleVersion(from info: [String: Any]) -> String? {
+        info["SuzuReleaseVersion"] as? String ?? info["CFBundleShortVersionString"] as? String
+    }
+
     static var currentVersion: SemanticVersion {
-        let raw = runningVersionOverride
-            ?? Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
+        let raw = runningVersionOverride ?? bundleVersion(from: Bundle.main.infoDictionary ?? [:]) ?? "0.0.0"
         return SemanticVersion.parse(raw) ?? SemanticVersion(major: 0, minor: 0, patch: 0)
     }
 

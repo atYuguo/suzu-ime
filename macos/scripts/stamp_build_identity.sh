@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 构建的最后一步：给 Suzu.app 写上构建身份，并按它放好带令牌的动态库。
 #
-# 发布版本号（CFBundleShortVersionString）只给用户看，不用来区分构建产物。区分靠下面两项内容摘要：
+# 发布版本号（SuzuReleaseVersion）用于显示和升级检查。区分构建产物靠下面两项内容摘要：
 #   SuzuCoreToken     核心、librime 与方案数据（SharedSupport）的摘要。版本目录按它命名，
 #                     librime 的 install name 也带上它；内容不变就不换核心，变了就在进程内换。
 #   SuzuFrontendHash  输入法前端主程序的摘要。前端只能随进程重启生效，与运行中的不同时，换核心改为重启。

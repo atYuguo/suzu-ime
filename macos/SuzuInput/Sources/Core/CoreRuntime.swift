@@ -35,7 +35,7 @@ struct CoreRuntime: Sendable, Equatable {
 
     static func bundleInfo(from dict: [String: Any]) -> BundleInfo? {
         guard let token = dict["SuzuCoreToken"] as? String, isValidToken(token),
-              let version = dict["CFBundleShortVersionString"] as? String else { return nil }
+              let version = AppUpdater.bundleVersion(from: dict) else { return nil }
         let abi = (dict["SuzuFrontendABI"] as? Int) ?? Int(dict["SuzuFrontendABI"] as? String ?? "") ?? 0
         let frontend = (dict["SuzuFrontendHash"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         return BundleInfo(version: version, token: token, frontendABI: abi, frontendHash: frontend)

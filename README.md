@@ -291,7 +291,7 @@ Suzu for Windows 是基于 TSF 框架开发的原生输入法，内置 Rime 输�
 
 ### 应用更新与发布
 
-允许联网后，客户端仅接受 [`atYuguo/suzu-ime` 的正式发布](https://github.com/atYuguo/suzu-ime/releases)，要求标签符合 `Hardened-vX.Y.Z`，并核对版本、安装包文件名、下载地址与 SHA-256。更新缓存与上游版本分开保存。“自动检查更新”可在“状态与诊断”中单独关闭。
+允许联网后，客户端仅接受 [`atYuguo/suzu-ime` 的正式发布](https://github.com/atYuguo/suzu-ime/releases)，并核对标签、版本、安装包文件名、下载地址与 SHA-256。自 `Hardened-v2.1.0.1` 起，前三段沿用上游版本，第四段为 Hardened 修订号。**使用三段版本号的旧客户端需要手动升级一次。** 更新缓存与上游版本分开保存。“自动检查更新”可在“状态与诊断”中单独关闭。
 
 [发布工作流](.github/workflows/hardened-release.yml)核对标签与 `Hardened` 分支顶端是否指向同一提交，并检查上游基线和两端版本号。构建时固定所用 GitHub Actions 和 llama.cpp 的提交，Windows 构建还会核对 Vulkan SDK 安装程序的 SHA-256。两端测试、打包和校验通过后，工作流一起发布安装包和对应的 `.sha256` 文件。
 

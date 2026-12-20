@@ -8,7 +8,10 @@ param(
 $ErrorActionPreference = "Stop"
 $here = $PSScriptRoot
 $version = (Get-Content (Join-Path $here "version.txt") -Raw).Trim()
-if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "version.txt 格式不对：$version" }
+if ($version -notmatch '^(?:(?:0|[1-9][0-9]*)\.){3}[1-9][0-9]*$') { throw "version.txt 应为 X.Y.Z.N：$version" }
+foreach ($part in $version.Split('.')) {
+  if ([int]$part -gt 65535) { throw "安装包版本号每段不能超过 65535：$version" }
+}
 
 if (-not $Makensis) {
   $cmd = Get-Command makensis.exe -ErrorAction SilentlyContinue

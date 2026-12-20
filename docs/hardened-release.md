@@ -2,12 +2,16 @@
 
 ## 安装和切换
 
-从 [atYuguo/suzu-ime 的 Releases](https://github.com/atYuguo/suzu-ime/releases) 选择 `Hardened-vX.Y.Z` 正式版。首次从上游切换时，手动安装对应平台的安装包并重启输入法及设置程序。上游客户端仍使用原更新源，同为 2.1.0 时也不会出现升级提示。
+从 [atYuguo/suzu-ime 的 Releases](https://github.com/atYuguo/suzu-ime/releases) 选择 `Hardened-vX.Y.Z.N` 正式版。前三段沿用上游版本，第四段是 Hardened 修订号。从上游切换或从 Hardened v2.1.0 升级时，请手动安装对应平台的安装包并重启输入法及设置程序。新版客户端可以识别后续四段版本。
 
-| 平台 | v2.1.0 安装包 | 签名状态 |
+Hardened v2.1.0.1 基于上游 v2.1.0。macOS 版支持[使用 Caps Lock 切换输入法](../macos/README.md#切换输入法)，单按 Shift 不再切换中英文。Windows 的快捷键保持不变。
+
+| 平台 | v2.1.0.1 安装包 | 签名状态 |
 |---|---|---|
-| Windows x64 | `suzu-windows-v2.1.0-x64.exe` | EXE 未签名 |
-| macOS Apple Silicon | `suzu-macos-v2.1.0.pkg` | 应用使用 ad hoc 签名，PKG 未签名、未公证 |
+| Windows x64 | `suzu-windows-v2.1.0.1-x64.exe` | EXE 未签名 |
+| macOS Apple Silicon | `suzu-macos-v2.1.0.1.pkg` | 应用使用 ad hoc 签名，PKG 未签名、未公证 |
+
+macOS 的系统短版本号显示上游版本。要查看包含 Hardened 修订号的完整版本，请打开 Suzu 设置里的“状态与诊断”。
 
 每个安装包附带同名 `.sha256` 文件。管理员可在发布页核对源码、相对上游的改动和构建记录。哈希值能检查文件完整性，无法单独证明发布者身份。
 
@@ -40,30 +44,26 @@ git remote get-url origin
 git push --no-follow-tags -u origin Hardened
 ```
 
-## 首次发布 v2.1.0
+## 发布 Hardened 修订版
 
-1. 在 [Actions](https://github.com/atYuguo/suzu-ime/actions) 确认已为此 fork 启用工作流，允许发布任务用 `GITHUB_TOKEN` 写入仓库内容。工作流使用 GitHub 自动提供的令牌。
-2. 确认远端保留上游基线标签 `Suzu-ime-v2.1.0`（`3d5b656`），并审核 `Hardened` 的改动。准备发布时，在分支顶端创建新标签。若同名标签已存在，先核对其指向，不要覆盖。
+1. 在 [Actions](https://github.com/atYuguo/suzu-ime/actions) 确认已为此 fork 启用工作流，允许发布任务用 `GITHUB_TOKEN` 写入仓库内容。
+2. 核对 fork 中的上游标签 `Suzu-ime-vX.Y.Z` 指向已审查、已合入 `Hardened` 的上游提交。工作流从发布版本的前三段查找该标签并验证提交历史。
+3. 将 `macos/CMakeLists.txt` 和 `windows/Installer/version.txt` 设为相同的 `X.Y.Z.N` 后提交。同一上游基线的修订号 `N` 从 1 开始递增。以下以 `2.1.0.1` 为例，已创建标签时跳过 `git tag`。
 
    ```sh
    git diff --stat Suzu-ime-v2.1.0 Hardened
-   git tag -a Hardened-v2.1.0 Hardened -m "Suzu IME Hardened v2.1.0"
+   git tag -a Hardened-v2.1.0.1 Hardened -m "Suzu IME Hardened v2.1.0.1"
    ```
 
-3. 核对发布标签和远端分支指向同一提交后，单独推送该标签。此步骤会触发公开发布。
+4. 先推送分支，再核对远端分支顶端并单独推送该标签。新标签触发公开发布。
 
    ```sh
-   git fetch --no-tags origin Hardened &&
-     test "$(git rev-parse 'refs/tags/Hardened-v2.1.0^{commit}')" = "$(git rev-parse FETCH_HEAD)" &&
-     git push --no-follow-tags origin refs/tags/Hardened-v2.1.0
+   git push --no-follow-tags origin Hardened &&
+     git fetch --no-tags origin Hardened &&
+     test "$(git rev-parse 'refs/tags/Hardened-v2.1.0.1^{commit}')" = "$(git rev-parse FETCH_HEAD)" &&
+     git push --no-follow-tags origin refs/tags/Hardened-v2.1.0.1
    ```
 
-4. 在 Actions 查看 [Hardened desktop release](../.github/workflows/hardened-release.yml) 的运行记录。两个平台均通过测试和打包后，工作流创建一个包含四个附件的 Release，并标记为 Latest。请勿提前手动创建同名 Release。
-
-## 后续版本
-
-1. 审查新的上游版本并核对 `Suzu-ime-vX.Y.Z` 对应的提交。确保该上游标签在 fork 中存在，保留原始指向。将审查过的提交合入 `Hardened`，保留更新源和发布流程，并复核相对上游的差异。
-2. 确认 `macos/CMakeLists.txt` 和 `windows/Installer/version.txt` 的版本号均为 `X.Y.Z`，且高于已发布版本。工作流检查基线提交在构建历史中，代码审查由维护者完成。
-3. 在 `Hardened` 的目标提交上执行 `git tag -a Hardened-vX.Y.Z -m "Suzu IME Hardened vX.Y.Z"`，将示例里的 `X.Y.Z` 换成实际版本。依次推送分支和该标签。发布完成前保持远端 `Hardened` 和标签指向同一提交。
+5. 在 [Hardened desktop release](https://github.com/atYuguo/suzu-ime/actions/workflows/hardened-release.yml) 查看构建。完成前保持远端 `Hardened` 和标签指向同一提交。两端测试、打包和校验通过后，工作流创建一个包含四个附件的 Release 并标记为 Latest。请勿提前手动创建同名 Release。
 
 临时网络错误可在 Actions 重跑失败的任务。发布阶段若留下草稿，先核对草稿及附件再处理。请勿覆盖已发布的标签或替换同版本安装包，客户端按版本号判断是否升级。

@@ -9,10 +9,10 @@ using System.Text.RegularExpressions;
 
 namespace SuzuSettings.Services;
 
-/// <summary>语义化版本号（主.次.修订）。</summary>
-public readonly record struct SemVer(int Major, int Minor, int Patch) : IComparable<SemVer>
+/// <summary>上游版本号与可选的 Hardened 修订号。</summary>
+public readonly record struct SemVer(int Major, int Minor, int Patch, int Revision = 0) : IComparable<SemVer>
 {
-    private static readonly Regex Pattern = new(@"(?:^|[^0-9])v?(\d+)\.(\d+)(?:\.(\d+))?(?:$|[^0-9])");
+    private static readonly Regex Pattern = new(@"(?:^|[^0-9])v?(\d+)\.(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:$|[^0-9])");
 
     /// <summary>从版本串、tag 或安装包名里取第一组版本号，例如 suzu-windows-v0.1.22-preview-x64.msi 取 0.1.22。</summary>
     public static SemVer? Parse(string? raw)
@@ -20,21 +20,24 @@ public readonly record struct SemVer(int Major, int Minor, int Patch) : ICompara
         if (string.IsNullOrEmpty(raw)) return null;
         Match m = Pattern.Match(raw);
         if (!m.Success) return null;
-        int patch = 0;
+        int patch = 0, revision = 0;
         if (!int.TryParse(m.Groups[1].Value, out int major) || !int.TryParse(m.Groups[2].Value, out int minor) ||
-            (m.Groups[3].Success && !int.TryParse(m.Groups[3].Value, out patch))) return null;
-        return new SemVer(major, minor, patch);
+            (m.Groups[3].Success && !int.TryParse(m.Groups[3].Value, out patch)) ||
+            (m.Groups[4].Success && !int.TryParse(m.Groups[4].Value, out revision))) return null;
+        return new SemVer(major, minor, patch, revision);
     }
 
     public int CompareTo(SemVer other) =>
         Major != other.Major ? Major.CompareTo(other.Major)
         : Minor != other.Minor ? Minor.CompareTo(other.Minor)
-        : Patch.CompareTo(other.Patch);
+        : Patch != other.Patch ? Patch.CompareTo(other.Patch)
+        : Revision.CompareTo(other.Revision);
 
     public static bool operator >(SemVer a, SemVer b) => a.CompareTo(b) > 0;
     public static bool operator <(SemVer a, SemVer b) => a.CompareTo(b) < 0;
 
-    public override string ToString() => $"{Major}.{Minor}.{Patch}";
+    public override string ToString() =>
+        Revision == 0 ? $"{Major}.{Minor}.{Patch}" : $"{Major}.{Minor}.{Patch}.{Revision}";
 }
 
 /// <summary>GitHub Release 里的一个 Windows 安装包。</summary>

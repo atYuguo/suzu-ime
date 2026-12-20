@@ -2,7 +2,7 @@
 ; 安装生命周期里的其余步骤交给 SuzuSetup.exe（停服务、迁移旧 MSI 版、替换被占用的 TIP、
 ; 加入输入法列表），见 windows/SuzuSetup/src/main.cpp。
 ;
-; 编译：makensis /DVERSION=0.1.29 /DSTAGE=<stage 目录> /DOUTFILE=<输出路径> windows\Installer\suzu.nsi
+; 编译：makensis /DVERSION=2.1.0.1 /DSTAGE=<stage 目录> /DOUTFILE=<输出路径> windows\Installer\suzu.nsi
 ;
 ; 约定：
 ; - 整个安装只有一个进度条。旧 MSI 版在后台静默卸载，不出第二个窗口。
@@ -19,7 +19,7 @@ RequestExecutionLevel admin
 ManifestDPIAware true
 
 !ifndef VERSION
-  !error "需要 /DVERSION=x.y.z"
+  !error "需要 /DVERSION=x.y.z.n"
 !endif
 !ifndef STAGE
   !error "需要 /DSTAGE=<stage 目录>"
@@ -49,7 +49,7 @@ BrandingText "Suzu ${VERSION}"
 ShowInstDetails nevershow
 ShowUninstDetails nevershow
 
-VIProductVersion "${VERSION}.0"
+VIProductVersion "${VERSION}"
 VIAddVersionKey /LANG=2052 "ProductName" "${PRODUCT}"
 VIAddVersionKey /LANG=2052 "ProductVersion" "${VERSION}"
 VIAddVersionKey /LANG=2052 "FileVersion" "${VERSION}"
