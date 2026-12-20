@@ -1,5 +1,6 @@
 #include "sync/channel.h"
 
+#include <chrono>
 #include <cstring>
 #include <mutex>
 
@@ -17,7 +18,6 @@ using sock_t = SOCKET;
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
-#include <sys/time.h>
 #include <unistd.h>
 #include <cerrno>
 using sock_t = int;
@@ -41,29 +41,23 @@ void net_init() {
 
 sock_t S(intptr_t v) { return static_cast<sock_t>(v); }
 
-void set_sock_timeout(sock_t s, int ms) {
+bool set_nonblock(sock_t s) {
 #if defined(_WIN32)
-    DWORD t = static_cast<DWORD>(ms);
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&t), sizeof t);
-    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char *>(&t), sizeof t);
+    u_long on = 1;
+    return ioctlsocket(s, FIONBIO, &on) == 0;
 #else
-    timeval tv{ms / 1000, (ms % 1000) * 1000};
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
-#endif
-#if defined(SO_NOSIGPIPE)
-    int one = 1;
-    setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+    const int flags = fcntl(s, F_GETFL, 0);
+    return flags >= 0 && fcntl(s, F_SETFL, flags | O_NONBLOCK) == 0;
 #endif
 }
 
-// 等待可读（accept）或可写（connect 完成）
-bool wait_sock(sock_t s, bool write, int ms) {
+// 正数表示有事件，0 为超时，负数为错误。
+int wait_sock(sock_t s, bool write, int ms) {
 #if defined(_WIN32)
     WSAPOLLFD p{};
     p.fd = s;
     p.events = write ? POLLOUT : POLLIN;
-    return WSAPoll(&p, 1, ms) > 0;
+    return WSAPoll(&p, 1, ms);
 #else
     pollfd p{};
     p.fd = s;
@@ -71,18 +65,34 @@ bool wait_sock(sock_t s, bool write, int ms) {
     int r;
     do r = ::poll(&p, 1, ms);
     while (r < 0 && errno == EINTR);
-    return r > 0;
+    return r;
 #endif
 }
 
-void set_nonblock(sock_t s, bool on) {
+using Clock = std::chrono::steady_clock;
+
+// Windows 上 shutdown 不一定能唤醒已经阻塞的 recv。只在读写会阻塞时分段等，
+// 每段都检查停用请求，整次操作共用同一截止时间。
+template <class Op>
+int socket_io(sock_t s, bool write, const std::atomic<bool> & interrupted, Clock::time_point deadline, Op op) {
+    while (!interrupted) {
+        const auto n = op(s);
+        if (n >= 0) return static_cast<int>(n);
 #if defined(_WIN32)
-    u_long m = on ? 1 : 0;
-    ioctlsocket(s, FIONBIO, &m);
+        if (WSAGetLastError() != WSAEWOULDBLOCK) return -1;
 #else
-    int f = fcntl(s, F_GETFL, 0);
-    fcntl(s, F_SETFL, on ? (f | O_NONBLOCK) : (f & ~O_NONBLOCK));
+        if (errno == EINTR) continue;
+        if (errno != EAGAIN && errno != EWOULDBLOCK) return -1;
 #endif
+        while (!interrupted) {
+            const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count();
+            if (left <= 0) return -1;
+            const int ready = wait_sock(s, write, left > 100 ? 100 : static_cast<int>(left));
+            if (ready < 0) return -1;
+            if (ready > 0) break;
+        }
+    }
+    return -1;
 }
 
 void put_u32(std::string & o, uint32_t v) {
@@ -193,25 +203,23 @@ bool confirm_keys(SecureChannel & ch, bool first) {
 
 // ---------------------------------------------------------------- TCP
 
-TcpStream::TcpStream(intptr_t sock) : sock_(sock) { set_timeout(30000); }
-TcpStream::~TcpStream() { close(); }
-
-void TcpStream::set_timeout(int ms) {
-    if (sock_ != intptr_t(SUZU_BAD_SOCK)) set_sock_timeout(S(sock_), ms);
+TcpStream::TcpStream(intptr_t sock) : sock_(sock) {
+#if defined(SO_NOSIGPIPE)
+    int one = 1;
+    setsockopt(S(sock_), SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
 }
+TcpStream::~TcpStream() { close(); }
 
 bool TcpStream::read_exact(void * buf, size_t n) {
     auto * p = static_cast<char *>(buf);
     while (n > 0) {
         if (sock_ == intptr_t(SUZU_BAD_SOCK)) return false;
         const int chunk = n > (1u << 20) ? (1 << 20) : static_cast<int>(n);
-        const auto r = ::recv(S(sock_), p, chunk, 0);
-        if (r <= 0) {
-#if !defined(_WIN32)
-            if (r < 0 && errno == EINTR) continue;
-#endif
-            return false;
-        }
+        const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms_);
+        const int r = socket_io(S(sock_), false, interrupted_, deadline,
+                                [&](sock_t s) { return ::recv(s, p, chunk, 0); });
+        if (r <= 0) return false;
         p += r;
         n -= static_cast<size_t>(r);
     }
@@ -228,13 +236,10 @@ bool TcpStream::write_all(const void * buf, size_t n) {
     while (n > 0) {
         if (sock_ == intptr_t(SUZU_BAD_SOCK)) return false;
         const int chunk = n > (1u << 20) ? (1 << 20) : static_cast<int>(n);
-        const auto r = ::send(S(sock_), p, chunk, flags);
-        if (r <= 0) {
-#if !defined(_WIN32)
-            if (r < 0 && errno == EINTR) continue;
-#endif
-            return false;
-        }
+        const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms_);
+        const int r = socket_io(S(sock_), true, interrupted_, deadline,
+                                [&](sock_t s) { return ::send(s, p, chunk, flags); });
+        if (r <= 0) return false;
         p += r;
         n -= static_cast<size_t>(r);
     }
@@ -248,27 +253,21 @@ void TcpStream::finish(int ms) {
 #else
     ::shutdown(S(sock_), SHUT_WR);
 #endif
-    set_timeout(ms);
+    const auto deadline = Clock::now() + std::chrono::milliseconds(ms);
     char buf[4096];
-    for (int i = 0; i < 4096; i++) {   // 最多读 16 MB，防止对方一直发
-        const auto r = ::recv(S(sock_), buf, sizeof buf, 0);
+    for (int i = 0; i < 4096 && Clock::now() < deadline; i++) {   // 最多读 16 MB，防止对方一直发
+        const int r = socket_io(S(sock_), false, interrupted_, deadline,
+                                [&](sock_t s) { return ::recv(s, buf, sizeof buf, 0); });
         if (r <= 0) break;
     }
     close();
 }
 
 void TcpStream::interrupt() {
-    std::lock_guard<std::mutex> lk(close_mu_);
-    if (sock_ == intptr_t(SUZU_BAD_SOCK)) return;
-#if defined(_WIN32)
-    ::shutdown(S(sock_), SD_BOTH);
-#else
-    ::shutdown(S(sock_), SHUT_RDWR);
-#endif
+    interrupted_ = true;
 }
 
 void TcpStream::close() {
-    std::lock_guard<std::mutex> lk(close_mu_);
     if (sock_ != intptr_t(SUZU_BAD_SOCK)) {
         SUZU_CLOSE(S(sock_));
         sock_ = intptr_t(SUZU_BAD_SOCK);
@@ -317,10 +316,13 @@ std::unique_ptr<TcpStream> tcp_connect(const std::string & host, int port, int t
     for (addrinfo * a = res; a && !out; a = a->ai_next) {
         sock_t s = ::socket(a->ai_family, a->ai_socktype, a->ai_protocol);
         if (s == SUZU_BAD_SOCK) continue;
-        set_nonblock(s, true);
+        if (!set_nonblock(s)) {
+            SUZU_CLOSE(s);
+            continue;
+        }
         const int r = ::connect(s, a->ai_addr, static_cast<int>(a->ai_addrlen));
         bool ok = r == 0;
-        if (!ok && wait_sock(s, true, timeout_ms)) {
+        if (!ok && wait_sock(s, true, timeout_ms) > 0) {
             int e = 0;
             socklen_t len = sizeof e;
             getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&e), &len);
@@ -330,7 +332,6 @@ std::unique_ptr<TcpStream> tcp_connect(const std::string & host, int port, int t
             SUZU_CLOSE(s);
             continue;
         }
-        set_nonblock(s, false);
         int one = 1;
         setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&one), sizeof one);
         out = std::make_unique<TcpStream>(intptr_t(s));
@@ -400,9 +401,13 @@ bool TcpListener::listen(int port, std::string * err) {
 
 std::unique_ptr<TcpStream> TcpListener::accept(int timeout_ms) {
     if (sock_ == intptr_t(SUZU_BAD_SOCK)) return nullptr;
-    if (!wait_sock(S(sock_), false, timeout_ms)) return nullptr;
+    if (wait_sock(S(sock_), false, timeout_ms) <= 0) return nullptr;
     sock_t c = ::accept(S(sock_), nullptr, nullptr);
     if (c == SUZU_BAD_SOCK) return nullptr;
+    if (!set_nonblock(c)) {
+        SUZU_CLOSE(c);
+        return nullptr;
+    }
     int one = 1;
     setsockopt(c, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&one), sizeof one);
     return std::make_unique<TcpStream>(intptr_t(c));

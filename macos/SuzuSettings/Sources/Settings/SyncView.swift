@@ -225,7 +225,7 @@ struct SyncView: View {
                 }
             } else {
                 Section {
-                    Toggle("局域网同步", isOn: Binding(get: { store.enabled }, set: store.setEnabled))
+                    Toggle("局域网同步", isOn: Binding(get: { store.enabled }, set: { store.setEnabled($0) }))
                 } footer: {
                     Text("开启后允许已配对设备连接。关闭会停止监听和设备发现，保留配对记录。")
                 }

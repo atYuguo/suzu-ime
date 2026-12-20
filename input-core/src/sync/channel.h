@@ -12,9 +12,9 @@
 // 之后每帧：4 字节长度（大端）| 16 字节 MAC | 密文。XChaCha20-Poly1305，nonce 为各方向的帧计数，长度作附加数据。
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
-#include <mutex>
 #include <string>
 
 #include "sync/crypto.h"
@@ -42,9 +42,9 @@ public:
     bool read_exact(void * buf, size_t n) override;
     bool write_all(const void * buf, size_t n) override;
     void close() override;
-    // 停用同步时唤醒正在读写的工作线程，文件描述符仍由该线程关闭。
+    // 停用同步时取消正在等待和后续的读写，套接字仍由工作线程关闭。
     void interrupt();
-    void set_timeout(int ms);
+    void set_timeout(int ms) { timeout_ms_ = ms; }
     // 体面地断开：先关掉发送方向，再把对方已发来的数据读完（最多等 ms 毫秒）才关闭。
     // 直接关闭一个还有没读完数据的连接，Windows 会发 RST，对方还没读到的最后几帧（如 'X'）就被丢掉
     void finish(int ms);
@@ -52,7 +52,8 @@ public:
     std::string peer_host() const;
 
 private:
-    std::mutex close_mu_;
+    std::atomic<bool> interrupted_{false};
+    int timeout_ms_ = 30000;
     intptr_t sock_;
 };
 

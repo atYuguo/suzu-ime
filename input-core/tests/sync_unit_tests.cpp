@@ -477,6 +477,42 @@ void test_sync_interruption() {
     }
 }
 
+void test_tcp_interruption() {
+    g_case = "tcp_interruption";
+    using namespace sync_test;
+    using namespace std::chrono;
+    sy::TcpListener listener;
+    std::string err;
+    CHECK(listener.listen(0, &err));
+    auto writer = sy::tcp_connect("127.0.0.1", listener.port(), 1000, &err);
+    auto reader = listener.accept(1000);
+    CHECK(writer && reader);
+    if (!writer || !reader) return;
+
+    // 空闲读应保留原有超时，不能在第一段轮询结束时就报错。
+    char byte = 0;
+    reader->set_timeout(250);
+    const auto start = steady_clock::now();
+    CHECK(!reader->read_exact(&byte, 1));
+    const auto elapsed = steady_clock::now() - start;
+    CHECK(elapsed >= milliseconds(200) && elapsed < seconds(3));
+
+    // 确认有数据发出后不再读取，让发送端填满缓冲区。停用时无需等 15 秒超时。
+    reader->set_timeout(2000);
+    writer->set_timeout(15000);
+    std::thread sending([&] {
+        const std::string block(64 * 1024, 'x');
+        while (writer->write_all(block.data(), block.size())) {}
+    });
+    CHECK(reader->read_exact(&byte, 1) && byte == 'x');
+    std::this_thread::sleep_for(milliseconds(100));
+    const auto before_stop = steady_clock::now();
+    writer->interrupt();
+    sending.join();
+    CHECK(steady_clock::now() - before_stop < seconds(3));
+    CHECK(!writer->write_all(&byte, 1));
+}
+
 void test_sync_service() {
     g_case = "sync_service";
     using namespace sync_test;
@@ -716,6 +752,7 @@ int main(int argc, char ** argv) {
     test_sync_channel();
     test_sync_habits();
     test_sync_interruption();
+    test_tcp_interruption();
     test_sync_service();
     test_store_update();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
