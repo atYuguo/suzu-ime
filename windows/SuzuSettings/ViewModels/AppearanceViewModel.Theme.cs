@@ -159,7 +159,7 @@ public sealed partial class AppearanceViewModel
     /// </summary>
     public async Task ImportThemeAsync(string zipPath)
     {
-        await ApplyPackageAsync(() => AppearanceArchive.Read(zipPath), "导入失败", "已应用外观");
+        await ApplyPackageAsync(() => AppearanceArchive.ReadForInstall(zipPath), "导入失败", "已应用外观");
     }
 
     /// <summary>

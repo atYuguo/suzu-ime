@@ -21,7 +21,9 @@ Suzu 是基于 Rime 的开源本地 AI 拼音输入法，支持 Android、macOS 
   <b><a href="https://github.com/atYuguo/suzu-ime/releases/latest">下载 Audited 桌面版</a></b> · <a href="#快速开始">快速开始</a> · <a href="#功能详情">功能详情</a> · <a href="https://github.com/atYuguo/suzu-ime/releases">桌面版更新日志</a> · <a href="https://github.com/1zumiii/Suzu">模型与训练</a>
 </p>
 
-> 此分支的 macOS 和 Windows 客户端从 `atYuguo/suzu-ime` 的 `Audited-vX.Y.Z` 正式版检查和下载应用更新。从上游切换时请先手动安装一次。详见[桌面版发布与更新说明](docs/audited-release.md)。
+> Audited 桌面版默认关闭互联网访问、局域网同步、在线画廊和未签名外观安装。需要联网时，在“状态与诊断”中开启“允许访问互联网”。词库仅在手动检查时查询新版本。
+>
+> 开启联网后，macOS 和 Windows 客户端从 `atYuguo/suzu-ime` 的 `Audited-vX.Y.Z` 正式版检查和下载应用更新。从上游切换时请先手动安装一次。详见[桌面版发布与更新说明](docs/audited-release.md)。
 
 ## 方寸绘境
 
@@ -103,7 +105,7 @@ AI 推理默认在应用内运行，手机重启后无需手动启动。也可�
 
 1. 从 [Audited Releases](https://github.com/atYuguo/suzu-ime/releases/latest) 下载并双击 `suzu-macos-*.pkg` 完成安装（如遇系统拦截，见下方放行步骤）。安装包将输入法安装到当前用户目录，无需管理员密码。
 2. 首次安装完成后会自动打开 Suzu 设置的使用引导。按引导在“系统设置 → 键盘 → 输入法”中添加 Suzu，添加后自动切换到 Suzu。
-3. 按引导完成辅助功能授权，并选择推理模式、下载模型。两步均可跳过，之后在设置中完成。未授予辅助功能权限时仍可正常输入，AI 使用已上屏的文字作为上文。
+3. 按需授权辅助功能并选择推理模式。首次使用可跳过模型下载，稍后在“状态与诊断”中允许访问互联网，再到“模型”页下载。未授予辅助功能权限时仍可正常输入，AI 使用已上屏的文字作为上文。
 
 安装包未经 Apple 公证，首次安装如遇系统拦截，打开“系统设置 → 隐私与安全性”，找到安装包被阻止的提示，点按“仍要打开”并完成身份验证。也可在终端移除安装包的隔离标记，再双击安装：
 
@@ -120,7 +122,7 @@ xattr -d com.apple.quarantine ~/Downloads/suzu-macos-*.pkg
 支持 64 位 Windows（x64），需要 Windows 10 或 Windows 11。
 
 1. 从 [Audited Releases](https://github.com/atYuguo/suzu-ime/releases/latest) 下载并运行 `suzu-windows-*-x64.exe`。安装包尚未签名，运行时若触发 Windows SmartScreen 拦截，点按“更多信息 → 仍要运行”即可继续安装。
-2. 在安装界面按需勾选要下载的模型并开始安装，也可跳过，稍后在设置的“模型”页下载。
+2. 安装时默认不下载模型。勾选模型仅授权本次下载。也可稍后在“状态与诊断”中允许访问互联网，再到“模型”页下载。
 3. 安装后 Suzu 会自动加入系统输入法列表，不修改系统默认输入法。按 `Win + 空格` 或通过系统语言栏切换到 Suzu。
 
 从旧版升级时直接运行新安装包即可，用户词库、模型与设置均会保留。如需卸载，可在设置的“状态与诊断”页点击“卸载 Suzu”。

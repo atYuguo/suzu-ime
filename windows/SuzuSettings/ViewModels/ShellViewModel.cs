@@ -87,7 +87,7 @@ public sealed partial class ShellViewModel : ObservableObject, IFeedbackService,
     /// <summary>打开设置时到了检查时间就顺手查一次（每天最多一次），查到新版本只标出来，不弹通知。</summary>
     public async Task CheckUpdateIfDueAsync()
     {
-        if (Updater?.InstalledVersion == null) return;
+        if (!AuditedAccess.Internet || Updater?.InstalledVersion == null) return;
         UpdateState state = Updater.LoadState();
         if (!UpdateService.ShouldAutoCheck(state, DateTimeOffset.Now)) return;
         try
@@ -201,9 +201,6 @@ public sealed partial class ShellViewModel : ObservableObject, IFeedbackService,
         RefreshUpdateBadge();
         _ = CheckUpdateIfDueAsync();
         await RefreshStatusAsync();
-        // 不等用户打开词库页，启动时就查一次词库更新，有新版本在导航上标出来
-        if (_sections.TryGetValue("dicts", out NavSection? dicts) && dicts.Page is DictsViewModel vm)
-            _ = vm.CheckPackUpdateOnStartupAsync();
     }
 
     /// <summary>切换到指定分区：取消上一个页面尚未完成的加载，再激活新页面。</summary>

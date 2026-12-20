@@ -276,7 +276,7 @@ public sealed partial class ThemeLibrary
     /// <summary>导入一个外观包进画廊（不应用）。customName 为空时按文件名起名。失败时抛出，已建的文件夹删掉。</summary>
     public GalleryThemeItem Import(string zipPath, string? customName = null)
     {
-        AppearanceArchive.Contents contents = AppearanceArchive.Read(zipPath);
+        AppearanceArchive.Contents contents = AppearanceArchive.ReadForInstall(zipPath);
         string name = string.IsNullOrWhiteSpace(customName) ? SuggestedName(zipPath) : customName.Trim();
         var now = DateTimeOffset.UtcNow;
         var meta = new GalleryThemeMeta
@@ -298,7 +298,7 @@ public sealed partial class ThemeLibrary
         {
             try
             {
-                AppearanceArchive.Contents contents = AppearanceArchive.Read(p);
+                AppearanceArchive.Contents contents = AppearanceArchive.ReadForInstall(p);
                 var now = DateTimeOffset.UtcNow;
                 Install(contents.PackageFiles, new GalleryThemeMeta
                 {
@@ -361,18 +361,10 @@ public sealed partial class ThemeLibrary
     public GalleryThemeItem InstallGalleryPackage(string zipPath, GalleryCatalogTheme theme, GalleryThemeItem? existing)
     {
         if (existing != null) WaitForCard(existing.Id);
-        AppearanceArchive.Contents contents = AppearanceArchive.Read(zipPath);
-        string? signature = null;
-        if ((theme.Signature ?? contents.Signature) is string sig)
-        {
-            if (contents.PackageDigest is not string pd ||
-                (theme.PackageDigest != null && !string.Equals(theme.PackageDigest, pd, StringComparison.OrdinalIgnoreCase)) ||
-                !ThemeVerification.VerifySignature(sig, pd))
-            {
-                throw new OnlineGalleryException("外观包内容与官方签名不符，已拒绝安装");
-            }
-            signature = sig;
-        }
+        AppearanceArchive.Contents contents;
+        try { contents = AppearanceArchive.ReadForInstall(zipPath, theme); }
+        catch (AppearanceArchive.InvalidArchiveException ex) { throw new OnlineGalleryException(ex.Message); }
+        string? signature = theme.Signature ?? contents.Signature;
         var now = DateTimeOffset.UtcNow;
         var meta = new GalleryThemeMeta
         {

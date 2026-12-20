@@ -8,7 +8,7 @@ import ImageIO
 // 画廊源是一个静态站点（官方源即 suzu-gallery 仓库本身）：catalog.json 加上它用相对路径引用的外观包与预览图。
 // 外观包下载后核对体积与 sha256，再走与本地导入相同的 ThemeArchive 解包流程。
 // 签名选填：带签名的是官方外观，只用 App 内置公钥验签，并要求导入后重算的内容指纹与索引一致，
-// 对不上就拒绝安装；没签名的照常安装，不显示官方标识。
+// 对不上就拒绝安装；未签名外观需用户显式允许。
 
 struct GalleryCatalog: Decodable, Sendable {
     let schemaVersion: Int
@@ -110,13 +110,11 @@ final class OnlineGallery: ObservableObject {
         case idle, loading, loaded, failed(String)
     }
 
-    /// 官方源：仓库公开后即可匿名读取。开发时用
-    /// `defaults write izumiii.suzu.settings galleryCatalogURL http://127.0.0.1:8765/catalog.json` 指向本地服务
+    /// 官方画廊索引。自定义源与附件均要求 HTTPS。
     static let defaultCatalogURL = URL(string: "https://raw.githubusercontent.com/1zumiii/suzu-gallery/main/catalog.json")!
     static let catalogURLKey = "galleryCatalogURL"
     /// 自制外观“去画廊分享”打开的投稿说明
     static let shareURL = URL(string: "https://github.com/1zumiii/suzu-gallery/blob/main/CONTRIBUTING.md")!
-    static let modeKey = "galleryOnlineMode"
 
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var themes: [GalleryCatalog.Theme] = []
@@ -128,7 +126,7 @@ final class OnlineGallery: ObservableObject {
 
     init(catalogURL: URL? = nil) {
         let override = UserDefaults.standard.string(forKey: Self.catalogURLKey).flatMap(URL.init(string:))
-        self.catalogURL = catalogURL ?? override ?? Self.defaultCatalogURL
+        self.catalogURL = catalogURL ?? (override?.scheme == "https" ? override : nil) ?? Self.defaultCatalogURL
         let config = URLSessionConfiguration.ephemeral
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.timeoutIntervalForRequest = 30
@@ -157,7 +155,7 @@ final class OnlineGallery: ObservableObject {
     func load() async {
         phase = .loading
         do {
-            let data = try await fetch(catalogURL)
+            let data = try await fetch(catalogURL, limit: 4 * 1024 * 1024)
             let catalog = try JSONDecoder().decode(GalleryCatalog.self, from: data)
             guard catalog.schemaVersion == 1 else { throw OnlineGalleryError.unsupportedCatalog }
             themes = catalog.themes
@@ -206,12 +204,28 @@ final class OnlineGallery: ObservableObject {
         return .installed(localId: local.id)
     }
 
-    nonisolated private func fetch(_ url: URL, limit: Int = ThemeArchive.limit) async throws -> Data {
-        let (data, response) = try await session.data(from: url.absoluteURL)
-        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-            throw OnlineGalleryError.badStatus(http.statusCode)
+    private func fetch(_ url: URL, limit: Int) async throws -> Data {
+        try AuditedAccess.requireInternet(gallery: true)
+        let target = url.absoluteURL
+        guard target.scheme == "https", target.host != nil, target.host == catalogURL.host,
+              target.port == catalogURL.port, target.user == nil, target.password == nil
+        else { throw OnlineGalleryError.badStatus(0) }
+        return try await Self.read(target, session: session, limit: limit)
+    }
+
+    // 画廊不跟随重定向，接收时就执行大小上限，避免把超大的响应先读入内存。
+    nonisolated private static func read(_ target: URL, session: URLSession, limit: Int) async throws -> Data {
+        let (bytes, response) = try await session.bytes(from: target, delegate: AuditedAccess.NoRedirect())
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            throw OnlineGalleryError.badStatus((response as? HTTPURLResponse)?.statusCode ?? 0)
         }
-        guard data.count <= limit else { throw OnlineGalleryError.tooLarge }
+        guard response.expectedContentLength <= limit else { throw OnlineGalleryError.tooLarge }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < limit else { throw OnlineGalleryError.tooLarge }
+            if data.count % 65536 == 0 { try AuditedAccess.requireInternet(gallery: true) }
+            data.append(byte)
+        }
         return data
     }
 
@@ -219,9 +233,9 @@ final class OnlineGallery: ObservableObject {
     func download(_ theme: GalleryCatalog.Theme, into dir: URL) async throws -> URL {
         downloading.insert(theme.id)
         defer { downloading.remove(theme.id) }
-        guard theme.package.size <= ThemeArchive.limit else { throw OnlineGalleryError.tooLarge }
+        guard (1...ThemeArchive.limit).contains(theme.package.size) else { throw OnlineGalleryError.tooLarge }
         guard let url = URL(string: theme.package.path, relativeTo: catalogURL) else { throw OnlineGalleryError.badStatus(0) }
-        let data = try await fetch(url)
+        let data = try await fetch(url, limit: theme.package.size)
         guard data.count == theme.package.size else { throw OnlineGalleryError.sizeMismatch }
         let hex = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         guard hex == theme.package.sha256.lowercased() else { throw OnlineGalleryError.hashMismatch }
@@ -274,22 +288,14 @@ extension ThemeLibraryStore {
     nonisolated static func installGalleryPackage(_ zip: URL, theme: GalleryCatalog.Theme, root: URL,
                                                   existing: GalleryThemeItem?) throws -> GalleryThemeItem {
         let fm = FileManager.default
-        let contents = try ThemeArchive.read(zip)
+        let contents = try ThemeArchive.readForInstall(zip, listing: theme)
         let temp = root.appendingPathComponent(".tmp-\(UUID().uuidString.lowercased())", isDirectory: true)
         try fm.createDirectory(at: temp, withIntermediateDirectories: true)
         do {
             try contents.install(in: temp, settings: contents.settings)
             try contents.writePackageRecord(in: temp)
             let digest = ThemeVerification.contentDigest(settings: contents.settings, in: temp)
-            var signature: String?
-            if let sig = theme.signature ?? contents.signature {
-                // 官方外观：签名必须对得上包的实际内容，否则视为被改动过，不安装
-                guard let pd = contents.packageDigest, theme.packageDigest == nil || theme.packageDigest == pd,
-                      ThemeVerification.verifySignature(sig, digestHex: pd) else {
-                    throw OnlineGalleryError.signatureMismatch
-                }
-                signature = sig
-            }
+            let signature = theme.signature ?? contents.signature
             let now = Date()
             let id = existing?.id ?? UUID().uuidString.lowercased()
             let meta = GalleryThemeMeta(

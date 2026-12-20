@@ -168,6 +168,10 @@ public class UpdateServiceTests
                 return Task.FromResult<ReleaseInfo?>(Rel("0.1.23"));
             };
 
+            AuditedAccess.TestRoot.Value = dir;
+            Assert.Equal(0, await UpdateService.RunBackgroundCheckAsync(path, cur, fetch, now));
+            Assert.Equal(0, fetches);
+            AuditedAccess.Set(AuditedAccess.Feature.Internet, true);
             Assert.Equal(0, await UpdateService.RunBackgroundCheckAsync(path, null, fetch, now));   // 没安装：不查
             Assert.Equal(0, fetches);
             Assert.Equal(UpdateService.ExitNotify, await UpdateService.RunBackgroundCheckAsync(path, cur, fetch, now));
@@ -332,8 +336,12 @@ public class ShortcutsPageFilterTests
     }
 }
 
-public class ShellUpdateBadgeTests
+public class ShellUpdateBadgeTests : IDisposable
 {
+    private readonly string _dir = Directory.CreateTempSubdirectory().FullName;
+    public ShellUpdateBadgeTests() => AuditedAccess.TestRoot.Value = _dir;
+    public void Dispose() => Directory.Delete(_dir, true);
+
     [Fact]
     public async Task Badge_follows_state_and_open_check_runs_when_due()
     {
@@ -345,6 +353,10 @@ public class ShellUpdateBadgeTests
         shell.RefreshUpdateBadge();
         Assert.False(shell.HasUpdateBadge);
 
+        await shell.CheckUpdateIfDueAsync();
+        Assert.Null(updater.State.LastCheckedAt);
+        Assert.False(shell.HasUpdateBadge);
+        AuditedAccess.Set(AuditedAccess.Feature.Internet, true);
         await shell.CheckUpdateIfDueAsync();
         Assert.True(shell.HasUpdateBadge);
         Assert.Equal("0.1.23", shell.UpdateBadgeVersion);

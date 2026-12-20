@@ -31,6 +31,7 @@ final class RangeDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendab
     private let size: Int64
     private let resumes: Bool
     private let requestTimeout: TimeInterval
+    private let authorize: @Sendable () throws -> Void
     private let report: @Sendable (Int64) -> Void
     private let lock = NSLock()
     private var segments: [Int: Segment] = [:]
@@ -40,11 +41,13 @@ final class RangeDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendab
 
     /// 测试时传入带假 URLProtocol 的配置。
     init(url: URL, size: Int64, resumes: Bool = false, configuration: URLSessionConfiguration = .default,
+         authorize: @escaping @Sendable () throws -> Void = { try AuditedAccess.requireInternet() },
          report: @escaping @Sendable (Int64) -> Void) {
         self.url = url
         self.size = size
         self.resumes = resumes
         requestTimeout = configuration.timeoutIntervalForRequest
+        self.authorize = authorize
         self.report = report
         super.init()
         session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
@@ -139,6 +142,7 @@ final class RangeDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendab
     }
 
     private func request(from position: Int64, to end: Int64) async throws {
+        try authorize()
         var request = URLRequest(url: url, timeoutInterval: requestTimeout)
         request.setValue("bytes=\(position)-\(end)", forHTTPHeaderField: "Range")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
@@ -184,6 +188,11 @@ final class RangeDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendab
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         guard let segment = lock.withLock({ segments[dataTask.taskIdentifier] }) else { return }
+        do { try authorize() } catch {
+            segment.error = error
+            dataTask.cancel()
+            return
+        }
         let take = Int(min(Int64(data.count), segment.end - segment.position + 1))
         guard take > 0 else { return }
         let written = data.prefix(take).withUnsafeBytes { buffer in
@@ -234,6 +243,7 @@ final class RangeDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendab
     }
 
     private static func probe(_ url: URL) async -> Double {
+        guard AuditedAccess.internet else { return 0 }
         var request = URLRequest(url: url, timeoutInterval: 5)
         request.setValue("bytes=0-1048575", forHTTPHeaderField: "Range")
         let configuration = URLSessionConfiguration.ephemeral

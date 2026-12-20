@@ -76,7 +76,6 @@ struct DictsView: View {
         .onAppear {
             store.refresh()
             store.refreshPackStatus()
-            store.checkPackUpdate(quiet: true)
         }
         .sheet(item: Binding(get: { store.preview }, set: { if $0 == nil { store.cancelPreview() } })) { preview in
             DictImportSheet(store: store, preview: preview)
@@ -201,7 +200,7 @@ private struct BuiltinMainRow: View {
                     .disabled(store.isBuilding)
                     .help("白霜词库有新版本，下载后重新编译词库")
             } else if store.packStatus != nil {
-                Button("检查更新") { store.checkPackUpdate(quiet: false) }
+                Button("检查更新") { store.checkPackUpdate() }
             }
         }
     }

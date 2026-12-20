@@ -4,6 +4,7 @@ import SwiftUI
 // MARK: - 状态与诊断
 
 struct StatusView: View {
+    @AppStorage(AuditedAccess.internetKey, store: AuditedAccess.preferences) private var internet = false
     @ObservedObject var store: SettingsStore
 
     private static let dateFormatter: DateFormatter = {
@@ -15,7 +16,15 @@ struct StatusView: View {
     var body: some View {
         VStack(spacing: 0) {
             SettingsForm {
+                Section {
+                    Toggle("允许访问互联网", isOn: $internet)
+                } header: {
+                    Text("网络与隐私")
+                } footer: {
+                    Text("控制应用更新、模型、词库和在线画廊的新请求。局域网同步在“同步与迁移”中单独开启。")
+                }
                 UpdateSection(store: store)
+                    .disabled(!internet)
 
                 Section("运行环境") {
                     LabeledContent("用户数据目录") {

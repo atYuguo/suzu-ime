@@ -71,6 +71,90 @@ public sealed class SyncTests
     }
 
     [Fact]
+    public void Firewall_only_grants_private_local_inbound_access()
+    {
+        const string exe = @"C:\Program Files\Suzu\SuzuServer.exe";
+        var grant = SyncFirewall.Command(true, exe);
+        Assert.Equal("runas", grant.Verb);
+        Assert.Equal(new[] { "advfirewall", "firewall", "add", "rule", "name=Suzu Audited Device Sync",
+            "dir=in", "program=" + exe, "action=allow", "protocol=TCP", "localport=47321",
+            "remoteip=localsubnet", "profile=private,domain", "enable=yes" }, grant.ArgumentList);
+        var revoke = SyncFirewall.Command(false, exe);
+        Assert.Contains("delete", revoke.ArgumentList);
+        Assert.Contains("program=" + exe, revoke.ArgumentList);
+        Assert.DoesNotContain("action=allow", revoke.ArgumentList);
+    }
+
+    [Fact]
+    public async Task Firewall_consent_precedes_listening_and_revocation_follows_shutdown()
+    {
+        var fake = new FakeSync();
+        var events = new List<string>();
+        fake.Reply = action =>
+        {
+            bool on = action == "sync.enabled" && fake.Calls[^1].Accept == true;
+            events.Add(on ? "listen" : "stop");
+            return new SyncReply(true, SyncState.Empty with { Enabled = on }, "", false);
+        };
+        var vm = new SyncViewModel(fake, enable =>
+        {
+            events.Add(enable ? "open" : "close");
+            return Task.CompletedTask;
+        });
+        Assert.False(SyncJson.Parse("{}")!.Enabled);
+        Assert.True(SyncJson.Parse("""{"enabled":true}""")!.Enabled);
+        await vm.SetEnabledAsync(true);
+        await vm.SetEnabledAsync(true);
+        Assert.True(vm.State.Enabled);
+        await vm.SetEnabledAsync(false);
+        Assert.False(vm.State.Enabled);
+        Assert.Equal(new[] { "open", "listen", "stop", "close" }, events);
+    }
+
+    [Fact]
+    public async Task Cancelling_elevation_keeps_sync_off_and_failed_start_revokes_rule()
+    {
+        var fake = new FakeSync();
+        var vm = new SyncViewModel(fake, _ => throw new InvalidOperationException("cancel"));
+        await vm.SetEnabledAsync(true);
+        Assert.Empty(fake.Calls);
+        Assert.False(vm.State.Enabled);
+        Assert.Contains("cancel", vm.Notice);
+        var rules = new List<bool>();
+        vm = new SyncViewModel(fake, enable => { rules.Add(enable); return Task.CompletedTask; });
+        fake.Reply = _ => new SyncReply(false, null, "busy", false);
+        await vm.SetEnabledAsync(true);
+        Assert.Equal(new[] { true, false }, rules);
+        Assert.False(vm.State.Enabled);
+        Assert.Contains("busy", vm.Notice);
+    }
+
+    [Fact]
+    public async Task Lost_start_reply_stops_sync_and_failed_cleanup_can_be_retried()
+    {
+        var fake = new FakeSync();
+        fake.Reply = _ => fake.Calls[^1].Accept == true
+            ? throw new TimeoutException("lost")
+            : new SyncReply(true, SyncState.Empty, "", false);
+        var grants = new List<bool>();
+        var vm = new SyncViewModel(fake, enable =>
+        {
+            grants.Add(enable);
+            if (grants.Count == 2) throw new InvalidOperationException("cancelled");
+            return Task.CompletedTask;
+        });
+        await vm.SetEnabledAsync(true);
+        Assert.Equal(new bool?[] { true, false }, fake.Calls.Select(x => x.Accept));
+        Assert.False(vm.State.Enabled);
+        Assert.True(vm.CleanupPending);
+        Assert.Contains("lost", vm.Notice);
+        await vm.SetEnabledAsync(true);
+        await vm.SetEnabledAsync(false);
+        Assert.False(vm.CleanupPending);
+        Assert.Equal(new[] { true, false, false }, grants);
+    }
+
+    [Fact]
     public async Task ViewModelSendsActionsAndTracksNotices()
     {
         var fake = new FakeSync();

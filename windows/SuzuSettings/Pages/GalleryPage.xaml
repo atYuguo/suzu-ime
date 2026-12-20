@@ -9,6 +9,13 @@
     Drop="Page_Drop">
     <Grid>
         <StackPanel Spacing="14">
+            <StackPanel Spacing="4">
+                <StackPanel Orientation="Horizontal" Spacing="28">
+                    <ToggleSwitch x:Name="OnlineSwitch" Header="在线画廊" />
+                    <ToggleSwitch x:Name="UnsignedSwitch" Header="允许安装未签名外观" />
+                </StackPanel>
+                <TextBlock x:Name="AccessHint" Style="{StaticResource CardDescriptionStyle}" TextWrapping="Wrap" />
+            </StackPanel>
             <!-- 筛选栏与操作按钮 -->
             <Grid ColumnSpacing="8">
                 <Grid.ColumnDefinitions>

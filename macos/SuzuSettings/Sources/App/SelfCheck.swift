@@ -553,7 +553,7 @@ func checkRangeDownloader(in parent: URL) throws {
     let destination = parent.appendingPathComponent("range-check-\(UUID().uuidString).bin")
     defer { try? FileManager.default.removeItem(at: destination) }
 
-    func run(supportsRange: Bool, dropOnce: Set<Int64>) -> Box {
+    func run(supportsRange: Bool, dropOnce: Set<Int64>, online: Bool = true) -> Box {
         FakeRangeServer.lock.withLock {
             FakeRangeServer.payload = payload
             FakeRangeServer.supportsRange = supportsRange
@@ -563,7 +563,9 @@ func checkRangeDownloader(in parent: URL) throws {
         let box = Box()
         let done = DispatchSemaphore(value: 0)
         let downloader = RangeDownloader(url: URL(string: "https://range.test/model.gguf")!, size: Int64(size),
-                                         configuration: configuration) { box.lastReport = max(box.lastReport, $0) }
+                                         configuration: configuration, authorize: {
+            if !online { throw AuditedAccess.Denied.offline }
+        }) { box.lastReport = max(box.lastReport, $0) }
         Task.detached {
             do { box.result = .success(try await downloader.run(to: destination)) } catch { box.result = .failure(error) }
             done.signal()
@@ -574,6 +576,11 @@ func checkRangeDownloader(in parent: URL) throws {
 
     guard RangeDownloader.shouldSegment(size: Int64(size)) else { throw CheckFailure(message: "20 MB file not segmented") }
     let per = Int64(size) / 5
+    let blocked = run(supportsRange: true, dropOnce: [], online: false)
+    guard case .failure(AuditedAccess.Denied.offline) = blocked.result,
+          FakeRangeServer.lock.withLock({ FakeRangeServer.requests }) == 0 else {
+        throw CheckFailure(message: "offline mode allowed a request")
+    }
     let plain = run(supportsRange: true, dropOnce: [])
     guard case .success(true) = plain.result, try Data(contentsOf: destination) == payload,
           plain.lastReport == Int64(size) else {
@@ -621,25 +628,21 @@ func checkDictPackUpdate(in parent: URL) throws {
     let data = try Data(contentsOf: zip)
     let sha = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
 
-    final class Box: @unchecked Sendable { var result: Result<URL, Error> = .failure(CocoaError(.fileNoSuchFile)) }
-    func download(_ remote: DictStore.RemotePack) -> Result<URL, Error> {
-        let box = Box(), done = DispatchSemaphore(value: 0)
-        Task.detached {
-            do { box.result = .success(try await DictStore.downloadPack(remote, into: staging)) } catch { box.result = .failure(error) }
-            done.signal()
-        }
-        done.wait()
-        return box.result
+    func unpack(_ remote: DictStore.RemotePack) throws -> URL {
+        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        let copy = staging.appendingPathComponent("pack.zip")
+        try fm.copyItem(at: zip, to: copy)
+        return try DictStore.unpack(remote, zip: copy, into: staging)
     }
     // 校验不过的不解压
     let repo = "https://github.com/gaboolic/rime-frost.git"
     guard DictStore.githubSlug(repo) == "gaboolic/rime-frost", DictStore.githubSlug("https://github.com/a/../b.git") == nil,
           DictStore.githubSlug("https://example.com/a/b.git") == nil else { throw CheckFailure(message: "repo slug") }
     let corrupt = DictStore.RemotePack(id: "frost", repo: repo, commit: newer, url: zip.absoluteString, sha256: String(repeating: "0", count: 64), size: data.count)
-    guard case .failure = download(corrupt) else { throw CheckFailure(message: "bad checksum accepted") }
+    guard (try? unpack(corrupt)) == nil, !fm.fileExists(atPath: staging.appendingPathComponent("pack").path) else { throw CheckFailure(message: "bad checksum accepted") }
     try? fm.removeItem(at: staging)
     let remote = DictStore.RemotePack(id: "frost", repo: repo, commit: newer, url: zip.absoluteString, sha256: sha, size: data.count)
-    let dir = try download(remote).get()
+    let dir = try unpack(remote)
     let (status, json) = DictStore.raw { out in
         user.path.withCString { u in shared.path.withCString { s in dir.path.withCString { d in
             suzu_dict_pack_install_json(u, s, d, &out)

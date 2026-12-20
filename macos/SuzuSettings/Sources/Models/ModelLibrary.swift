@@ -62,12 +62,11 @@ struct ModelLibrary: Sendable {
     }
 
     enum Failure: LocalizedError {
-        case catalog, grammarMetadata, grammarFile, response(Int), integrity, missing, inUse
+        case catalog, grammarFile, response(Int), integrity, missing, inUse
 
         var errorDescription: String? {
             switch self {
             case .catalog: return String(localized: "无法读取可下载模型的列表。")
-            case .grammarMetadata: return String(localized: "无法获取语法模型的大小和校验信息。请稍后重试。")
             case .grammarFile: return String(localized: "请选择万象语法模型文件（.gram）。")
             case .response(let status): return String(localized: "模型服务器返回 HTTP \(status)。请稍后重试。")
             case .integrity: return String(localized: "文件校验失败。请重新下载。")
@@ -88,7 +87,6 @@ struct ModelLibrary: Sendable {
     private static let grammarFilename = "wanxiang-lts-zh-hans.gram"
     /// 模型的下载源：HuggingFace 和 hf-mirror，按测速结果排序。
     private static let modelHosts = [URL(string: "https://huggingface.co")!, URL(string: "https://hf-mirror.com")!]
-    private static let grammarRelease = URL(string: "https://api.github.com/repos/amzxyz/rime-wanxiang-data/releases/tags/LTS")!
     private static let grammarDownload = URL(string: "https://github.com/amzxyz/rime-wanxiang-data/releases/download/LTS/\(grammarFilename)")!
     var root: URL { userDataDir.appendingPathComponent(".suzu-models", isDirectory: true) }
     private var selectionURL: URL { root.appendingPathComponent("selection") }
@@ -96,48 +94,25 @@ struct ModelLibrary: Sendable {
     private var grammarFile: URL { userDataDir.appendingPathComponent(Self.grammarFilename) }
     private var grammarPatch: URL { userDataDir.appendingPathComponent("suzu_grammar.yaml") }
     var grammarSize: Int64? { Files.fileSize(grammarFile) }
-    /// 语法模型约 400 MB，下载前用于显示大小。
-    static let grammarApproxSize: Int64 = 398_357_548
+    // 锁定万象 LTS 附件 875041727。上游替换同名附件时须重新审查。
+    static let grammarApproxSize: Int64 = 383_924_268
+    static let grammarSHA256 = "8faf066988a00fdd31e0d80f231e0b8db8ea78f3412b3214c700fd3ebb53af0e"
 
     var grammarEnabled: Bool {
         (grammarSize ?? 0) > 0 && !FileManager.default.fileExists(atPath: grammarPatch.path)
     }
 
-    private struct GrammarRelease: Decodable {
-        struct Asset: Decodable {
-            let name: String
-            let size: Int64
-            let digest: String?
-            let browser_download_url: URL
-        }
-
-        let assets: [Asset]
-    }
-
     func prepareGrammar(progress: @escaping @Sendable (Double) -> Void) async throws {
-        var request = URLRequest(url: Self.grammarRelease)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        try Self.checkHTTP(response)
-        let release = try JSONDecoder().decode(GrammarRelease.self, from: data)
-        guard let asset = release.assets.first(where: {
-            $0.name == Self.grammarFilename && $0.browser_download_url == Self.grammarDownload
-        }), let digest = asset.digest, digest.hasPrefix("sha256:"),
-            digest.utf8.count == 71,
-            digest.dropFirst(7).utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
-            (1_048_576...10_000_000_000).contains(asset.size) else {
-            throw Failure.grammarMetadata
-        }
-
+        try AuditedAccess.requireInternet()
         let fm = FileManager.default
         let staging = root.appendingPathComponent(".download-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: staging) }
         let file = staging.appendingPathComponent(Self.grammarFilename)
-        try await download(Self.grammarDownload, to: file, maxSize: asset.size) {
-            progress(Double($0) / Double(asset.size))
+        try await download(Self.grammarDownload, to: file, maxSize: Self.grammarApproxSize) {
+            progress(Double($0) / Double(Self.grammarApproxSize))
         }
-        try Self.verify(file, size: asset.size, sha256: String(digest.dropFirst(7)))
+        try Self.verify(file, size: Self.grammarApproxSize, sha256: Self.grammarSHA256)
         try Task.checkCancellation()
         try fm.moveItem(at: file, to: grammarFile)
     }
@@ -345,6 +320,7 @@ struct ModelLibrary: Sendable {
     ) async throws {
         // 小文件和不支持分段的服务器走单连接。
         // async 的 download(from:) 不发 didWriteData，进度和大小上限都收不到，所以用 downloadTask 加会话代理。
+        try AuditedAccess.requireInternet()
         let transfer = ModelDownload(destination: destination, maxSize: maxSize, report: progress)
         let session = URLSession(configuration: .default, delegate: transfer, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
@@ -419,7 +395,9 @@ private final class ModelDownload: NSObject, URLSessionDownloadDelegate, @unchec
         _ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
         totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64
     ) {
-        if totalBytesWritten > maxSize {
+        if !AuditedAccess.internet {
+            downloadTask.cancel()
+        } else if totalBytesWritten > maxSize {
             lock.withLock { oversized = true }
             downloadTask.cancel()
         } else {

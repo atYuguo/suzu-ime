@@ -2,6 +2,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Navigation;
 using SuzuSettings.ViewModels;
 using SuzuSettings.Views;
+using SuzuSettings.Services;
 
 namespace SuzuSettings.Pages;
 
@@ -10,6 +11,7 @@ public sealed partial class StatusPage : Page
     public StatusPage()
     {
         InitializeComponent();
+        AccessSwitch.Bind(InternetSwitch, AuditedAccess.Feature.Internet);
     }
 
     public StatusViewModel? ViewModel { get; private set; }

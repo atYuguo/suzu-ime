@@ -21,6 +21,12 @@ public sealed class GalleryTests : IDisposable
 
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "suzu-gallery-" + Guid.NewGuid().ToString("N"));
 
+    public GalleryTests()
+    {
+        AuditedAccess.TestRoot.Value = Path.Combine(_dir, "permissions");
+        AuditedAccess.Set(AuditedAccess.Feature.UnsignedThemes, true);
+    }
+
     public void Dispose()
     {
         TestDirs.Delete(_dir);
@@ -327,6 +333,27 @@ public sealed class GalleryTests : IDisposable
     }
 
     [Fact]
+    public async Task No_unsigned_import_or_online_install_without_explicit_consent()
+    {
+        AuditedAccess.Set(AuditedAccess.Feature.UnsignedThemes, false);
+        string zip = Res("WinOctopet.zip");
+        var library = new ThemeLibrary(_dir);
+        Assert.Throws<AppearanceArchive.InvalidArchiveException>(() => library.Import(zip));
+        Assert.Equal(1, library.ImportMany(new[] { zip }).Failed);
+        var (_, online) = Online(ThemeJson("octo", "WinOctopet.zip", File.ReadAllBytes(zip), null, null));
+        await online.LoadAsync();
+        await Assert.ThrowsAsync<OnlineGalleryException>(() => online.InstallAsync(online.Themes.Single(), library));
+        Assert.Empty(library.Items);
+        Assert.NotNull(library.Import(Res("SakuraNap.zip")));
+        AuditedAccess.Set(AuditedAccess.Feature.UnsignedThemes, true);
+        Assert.NotNull(await online.InstallAsync(online.Themes.Single(), library));
+        Assert.NotNull(library.Import(zip));
+        string tampered = Path.Combine(_dir, "wrong.zip");
+        AppearanceArchive.WriteZip(AppearanceArchive.Read(zip).PackageFiles, "invalid", tampered);
+        Assert.Throws<AppearanceArchive.InvalidArchiveException>(() => library.Import(tampered));
+    }
+
+    [Fact]
     public async Task Installing_an_online_theme_twice_updates_it_in_place()
     {
         byte[] zip = File.ReadAllBytes(Res("SakuraNap.zip"));
@@ -428,7 +455,8 @@ public sealed class GalleryTests : IDisposable
         string state = Path.Combine(_dir, "state");
         var g = new OnlineGallery(new HttpClient(new FakeHandler()), null, state);
         Assert.False(g.IsCustomSource);
-        g.SetSource(new Uri("http://127.0.0.1:8765/catalog.json"));
+        Assert.Throws<OnlineGalleryException>(() => g.SetSource(new Uri("http://gallery.test/catalog.json")));
+        g.SetSource(new Uri("https://gallery.test/catalog.json"));
         Assert.True(new OnlineGallery(new HttpClient(new FakeHandler()), null, state).IsCustomSource);
         g.SetSource(null);
         Assert.False(new OnlineGallery(new HttpClient(new FakeHandler()), null, state).IsCustomSource);
@@ -518,6 +546,12 @@ public sealed class GalleryViewModelTests : IDisposable
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "suzu-gvm-" + Guid.NewGuid().ToString("N"));
     private readonly FakeSettingsService _service = new();
     private readonly RecordingFeedback _feedback = new();
+
+    public GalleryViewModelTests()
+    {
+        AuditedAccess.TestRoot.Value = Path.Combine(_dir, "permissions");
+        AuditedAccess.Set(AuditedAccess.Feature.UnsignedThemes, true);
+    }
 
     public void Dispose()
     {

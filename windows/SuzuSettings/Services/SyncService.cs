@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace SuzuSettings.Services;
 
 // 设备同步（ime-201）：同步服务跑在 SuzuServer 里（那里持有 Rime），设置程序经控制通道每秒读一次状态、发操作。
-// 动作与 macOS 相同：sync.state / sync.discover / sync.nearby / sync.pair / sync.confirm / sync.now / sync.set_peer / sync.forget，
+// 动作与 macOS 相同：sync.enabled / sync.state / sync.discover / sync.nearby / sync.pair / sync.confirm / sync.now / sync.set_peer / sync.forget，
 // 成功时都回整份状态。
 
 /// <summary>已配对的设备。Host 为本机在这对设备里是主机（配置从主机单向覆盖连接方）。</summary>
@@ -39,7 +39,8 @@ public sealed record SyncState(
     bool Searching,
     bool NearbyOn,
     IReadOnlyList<SyncNotice> Notices,
-    SyncPrompt? Prompt)
+    SyncPrompt? Prompt,
+    bool Enabled = false)
 {
     public static readonly SyncState Empty = new("", "", Array.Empty<SyncPeer>(), Array.Empty<SyncNearby>(),
         new HashSet<string>(), new Dictionary<string, string>(), false, false, false, Array.Empty<SyncNotice>(), null);
@@ -102,7 +103,7 @@ public static class SyncJson
             if (o.TryGetProperty("progress", out var stages) && stages.ValueKind == JsonValueKind.Object)
                 foreach (string id in busy) progress[id] = Str(stages, id);
             return new SyncState(Str(o, "id"), Str(o, "name"), peers, nearby, busy, progress,
-                Bool(o, "pairing", false), Bool(o, "searching", false), Bool(o, "nearby_on", false), notices, prompt);
+                Bool(o, "pairing", false), Bool(o, "searching", false), Bool(o, "nearby_on", false), notices, prompt, Bool(o, "enabled", false));
         }
         catch (JsonException)
         {
@@ -152,7 +153,7 @@ public sealed class SyncService : ISyncService
         if (peer != null) payload["peer"] = peer;
         if (accept != null) payload["accept"] = accept.Value;
         if (prefs != null) payload["prefs"] = prefs;
-        ControlInvokeReply reply = await ControlClient.InvokeAsync(_pipeName, action, JsonSerializer.Serialize(payload), TimeoutMs);
+        ControlInvokeReply reply = await ControlClient.InvokeAsync(_pipeName, action, JsonSerializer.Serialize(payload), action == "sync.enabled" ? 20000u : TimeoutMs);
         if (reply.Status != ControlStatus.Ok)
         {
             return new SyncReply(false, null, "未连接到 Suzu 服务，请先切换到 Suzu 输入法后再试。", true);

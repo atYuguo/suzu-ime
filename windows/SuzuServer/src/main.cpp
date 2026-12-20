@@ -787,8 +787,7 @@ int RunServerMain(int argc, wchar_t** argv) {
              control_ctx.pleroma_catalog_path_utf8);
   ControlDispatcher dispatcher(core_bridge, control_ctx);
 
-  // 设备同步（ime-201）：只有写实例（持有账号的用户词库）能同步。已配对过设备时随服务启动，
-  // 否则等设置程序打开同步页再启动。收到主机的配置后在核心队列上重读设置并部署
+  // 只允许写实例同步。本机明确开启过才随服务启动，收到主机的配置后在核心队列上重读设置并部署。
   std::unique_ptr<DeviceSync> device_sync;
   if (is_writer) {
     device_sync = std::make_unique<DeviceSync>(core_bridge, control_ctx.user_dir_utf8, [&core_queue, &core_bridge, &dispatcher]() {
@@ -800,7 +799,7 @@ int RunServerMain(int argc, wchar_t** argv) {
       });
     });
     dispatcher.SetDeviceSync(device_sync.get());
-    device_sync->StartIfPaired();
+    device_sync->StartIfEnabled();
   }
 
   PipeServer input_server(256);

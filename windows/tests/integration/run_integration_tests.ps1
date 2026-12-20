@@ -237,6 +237,14 @@ try {
       return @{ Exit = $proc.ExitCode; Text = $text; Json = $obj }
     }
 
+    # 全新用户打开同步页、查状态都不能隐式启动服务。
+    foreach ($action in @("sync.discover", "sync.state")) {
+      $sync = Invoke-TestControl $action "{}" $action
+      if ($sync.Exit -ne 0 -or $null -eq $sync.Json -or $sync.Json.enabled -ne $false -or $sync.Json.id) {
+        throw "Expected disabled LAN sync for $action. Got $($sync.Text)"
+      }
+    }
+
     # 基础样式的新键（描边、阴影、AI 标志）和个性装饰开关写进去要能原样读回
     $decorWrite = Invoke-TestControl "appearance.write" @{
       decorations_enabled = $true; border_per_side = $true; border_top = 2; border_left = 0.5

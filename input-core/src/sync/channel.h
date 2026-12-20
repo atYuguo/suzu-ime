@@ -14,6 +14,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 
 #include "sync/crypto.h"
@@ -41,6 +42,8 @@ public:
     bool read_exact(void * buf, size_t n) override;
     bool write_all(const void * buf, size_t n) override;
     void close() override;
+    // 停用同步时唤醒正在读写的工作线程，文件描述符仍由该线程关闭。
+    void interrupt();
     void set_timeout(int ms);
     // 体面地断开：先关掉发送方向，再把对方已发来的数据读完（最多等 ms 毫秒）才关闭。
     // 直接关闭一个还有没读完数据的连接，Windows 会发 RST，对方还没读到的最后几帧（如 'X'）就被丢掉
@@ -49,6 +52,7 @@ public:
     std::string peer_host() const;
 
 private:
+    std::mutex close_mu_;
     intptr_t sock_;
 };
 

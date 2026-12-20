@@ -241,7 +241,6 @@ public sealed partial class DictsViewModel : PageViewModelBase
         await RefreshAsync();
         if (IsBuilding) WatchBuild();
         await RefreshPackStatusAsync();
-        _ = CheckPackUpdateAsync(quiet: true);
     }
 
     // ---- 主词库更新：名录里的白霜包有新提交时下载，由核心换进用户目录，盖住内置的那份
@@ -274,19 +273,6 @@ public sealed partial class DictsViewModel : PageViewModelBase
 
     partial void OnPackUpdateChanged(DictRemotePack? value) => PackUpdateChanged?.Invoke(value != null);
 
-    /// <summary>打开设置时静默查一次；服务没连上或网络不通都不提示。</summary>
-    public async Task CheckPackUpdateOnStartupAsync()
-    {
-        try
-        {
-            if (PackStatus == null) await RefreshPackStatusAsync();
-            await CheckPackUpdateAsync(quiet: true);
-        }
-        catch (Exception ex) when (ex is IOException or TimeoutException or InvalidOperationException or OperationCanceledException)
-        {
-        }
-    }
-
     public bool PackBusy => PackPhase is PackPhaseKind.Checking or PackPhaseKind.Downloading or PackPhaseKind.Installing;
     public bool ShowPackUpdate => !PackBusy && PackUpdate != null;
     public bool ShowPackCheck => !PackBusy && PackUpdate == null && PackStatus != null;
@@ -306,8 +292,8 @@ public sealed partial class DictsViewModel : PageViewModelBase
         if (r.Ok && DictJson.Decode<DictPackStatus>(r.Json) is { } status) PackStatus = status;
     }
 
-    /// <summary>每次打开词库页静默查一次；点“检查更新”时出错或已是最新都要告诉用户。</summary>
-    public async Task CheckPackUpdateAsync(bool quiet)
+    /// <summary>仅在用户按下“检查更新”时联网。</summary>
+    public async Task CheckPackUpdateAsync()
     {
         if (PackBusy || PackStatus is not { Pack.Length: > 0 } current) return;
         PackPhase = PackPhaseKind.Checking;
@@ -316,12 +302,12 @@ public sealed partial class DictsViewModel : PageViewModelBase
         {
             DictRemotePack? remote = await _dicts.FetchRemotePackAsync(current.Pack, CancellationToken.None);
             PackUpdate = remote != null && await _dicts.IsNewerAsync(remote, current.Commit, CancellationToken.None) ? remote : null;
-            PackPhase = PackUpdate == null && !quiet ? PackPhaseKind.UpToDate : PackPhaseKind.Idle;
+            PackPhase = PackUpdate == null ? PackPhaseKind.UpToDate : PackPhaseKind.Idle;
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or TaskCanceledException)
         {
             PackPhase = PackPhaseKind.Idle;
-            if (!quiet) AddonError = $"检查更新失败：{ex.Message}";
+            AddonError = $"检查更新失败：{ex.Message}";
         }
     }
 
@@ -334,12 +320,18 @@ public sealed partial class DictsViewModel : PageViewModelBase
         string? dir = null;
         try
         {
-            // 页面开着期间名录可能变了：下载前再读一次，以最新名录为准，和正在用的相同就不装
+            // 只安装用户刚检查过的版本。名录有变化时要求重新检查。
             DictRemotePack? remote = await _dicts.FetchRemotePackAsync(offered.Id, CancellationToken.None);
             if (remote == null || !await _dicts.IsNewerAsync(remote, current.Commit, CancellationToken.None))
             {
                 PackUpdate = null;
                 PackPhase = PackPhaseKind.UpToDate;
+                return;
+            }
+            if (remote != offered)
+            {
+                PackUpdate = null;
+                AddonError = "词库名录已变更，请重新检查更新。";
                 return;
             }
             dir = await _dicts.DownloadPackAsync(remote, CancellationToken.None);

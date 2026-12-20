@@ -28,6 +28,15 @@
             </Grid>
         </Border>
 
+        <TextBlock Text="网络与隐私" Style="{StaticResource SectionTitleStyle}" />
+        <Border Style="{StaticResource SettingsCardStyle}">
+            <StackPanel Spacing="6">
+                <ToggleSwitch x:Name="InternetSwitch" Header="允许访问互联网" />
+                <TextBlock Style="{StaticResource CardDescriptionStyle}" TextWrapping="Wrap"
+                    Text="控制应用更新、模型、词库和在线画廊的新请求。局域网同步在“同步与迁移”中单独开启。" />
+            </StackPanel>
+        </Border>
+
         <TextBlock Text="版本与更新" Style="{StaticResource SectionTitleStyle}" AutomationProperties.HeadingLevel="Level2" />
         <Border Style="{StaticResource SettingsCardStyle}">
             <StackPanel Spacing="10">

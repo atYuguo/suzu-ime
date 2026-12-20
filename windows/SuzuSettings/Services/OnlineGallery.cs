@@ -49,7 +49,7 @@ public abstract record OnlineThemeStatus
 /// <summary>
 /// 在线画廊（Mac GalleryOnlineStore 的 OnlineGallery）：画廊源是一个静态站点，catalog.json 加上它用相对路径引用的外观包与预览图。
 /// 外观包下载后核对体积与 SHA-256，再走与本地导入相同的解包流程；带签名的是官方外观，只用内置公钥验签，
-/// 并要求包的实际指纹与索引一致，对不上就拒绝安装；没签名的照常安装，不显示官方标识。
+/// 并要求包的实际指纹与索引一致，对不上就拒绝安装；未签名外观需用户显式允许。
 /// </summary>
 public sealed class OnlineGallery
 {
@@ -79,7 +79,7 @@ public sealed class OnlineGallery
 
     public static HttpClient CreateClient(SemVer? version)
     {
-        var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        var http = new HttpClient(new AuditedAccess.Gate(gallery: true, redirect: false)) { Timeout = TimeSpan.FromSeconds(30) };
         http.DefaultRequestHeaders.UserAgent.ParseAdd($"Suzu-Windows/{version?.ToString() ?? "0.0.0"}");
         http.DefaultRequestHeaders.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
         return http;
@@ -108,8 +108,8 @@ public sealed class OnlineGallery
     /// <summary>换下载源；null 或官方地址恢复官方源。换源后清掉已读的索引，由调用方重新 <see cref="LoadAsync"/>。</summary>
     public void SetSource(Uri? url)
     {
-        if (url != null && url.Scheme != Uri.UriSchemeHttps && url.Scheme != Uri.UriSchemeHttp)
-            throw new OnlineGalleryException("下载源须为 http 或 https 地址");
+        if (url != null && !IsWebUrl(url.AbsoluteUri, out _))
+            throw new OnlineGalleryException("下载源须为 HTTPS 地址");
         try
         {
             if (url == null || url == DefaultCatalogUrl)
@@ -133,7 +133,7 @@ public sealed class OnlineGallery
     }
 
     private static bool IsWebUrl(string s, out Uri? u) =>
-        Uri.TryCreate(s, UriKind.Absolute, out u) && (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp);
+        Uri.TryCreate(s, UriKind.Absolute, out u) && u.UserInfo.Length == 0 && u.Scheme == Uri.UriSchemeHttps;
 
     /// <summary>读画廊索引。schemaVersion 不是 1 时报“请更新 Suzu”。缺必需字段的条目跳过，不让一项坏数据拖垮整个画廊。</summary>
     public async Task LoadAsync(CancellationToken ct = default)
@@ -275,12 +275,14 @@ public sealed class OnlineGallery
         return (await One(theme.PreviewBackground), await One(theme.PreviewWidget), await One(theme.PreviewFrameTop));
     }
 
-    /// <summary>相对索引地址解析，只认 http 和 https。</summary>
+    /// <summary>只允许和索引同源的 HTTPS 地址。</summary>
     private Uri? Resolve(string path) =>
-        Uri.TryCreate(CatalogUrl, path, out Uri? u) && (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp) ? u : null;
+        Uri.TryCreate(CatalogUrl, path, out Uri? u) && u.Scheme == Uri.UriSchemeHttps &&
+        u.UserInfo.Length == 0 && u.Authority == CatalogUrl.Authority ? u : null;
 
     private async Task<byte[]> FetchAsync(Uri url, long limit, CancellationToken ct)
     {
+        if (!IsWebUrl(url.AbsoluteUri, out _)) throw new OnlineGalleryException("下载源须为 HTTPS 地址");
         using HttpResponseMessage res = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
         if (res.StatusCode != System.Net.HttpStatusCode.OK) throw new OnlineGalleryException($"画廊服务器返回 {(int)res.StatusCode}");
         if (res.Content.Headers.ContentLength is long len && len > limit) throw new OnlineGalleryException("外观包过大");

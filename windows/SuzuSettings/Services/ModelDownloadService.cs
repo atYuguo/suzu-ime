@@ -1,6 +1,5 @@
 ﻿using System.Net.Http;
 using System.Security.Cryptography;
-using System.Text.Json;
 using SuzuSettings.Models;
 
 namespace SuzuSettings.Services;
@@ -12,14 +11,16 @@ namespace SuzuSettings.Services;
 public sealed class ModelDownloadService : IModelDownloadService
 {
     public const string GrammarFileName = "wanxiang-lts-zh-hans.gram";
-    public const string GrammarReleaseApiUrl = "https://api.github.com/repos/amzxyz/rime-wanxiang-data/releases/tags/LTS";
     public const string GrammarDirectUrl = "https://github.com/amzxyz/rime-wanxiang-data/releases/download/LTS/wanxiang-lts-zh-hans.gram";
 
-    private static readonly HttpClient Http = CreateHttpClient();
+    private static readonly HttpClient Normal = CreateHttpClient(new AuditedAccess.Gate());
+    // 仅供安装器中用户主动勾选的这一次下载，不改变全局开关。
+    private static readonly HttpClient ExplicitDownload = CreateHttpClient(new HttpClientHandler());
+    private readonly HttpClient _http = Normal;
 
-    private static HttpClient CreateHttpClient()
+    private static HttpClient CreateHttpClient(HttpMessageHandler handler)
     {
-        var client = new HttpClient
+        var client = new HttpClient(handler)
         {
             Timeout = TimeSpan.FromMinutes(30),
         };
@@ -80,7 +81,10 @@ public sealed class ModelDownloadService : IModelDownloadService
         });
     }
 
-    internal ModelDownloadService(string stagingDir, string[] modelHosts)
+    internal static ModelDownloadService ForInstaller() => new(ExplicitDownload);
+    private ModelDownloadService(HttpClient http) => _http = http;
+
+    internal ModelDownloadService(string stagingDir, string[] modelHosts) : this(ExplicitDownload)
     {
         _stagingDir = stagingDir;
         _modelHosts = modelHosts;
@@ -292,6 +296,7 @@ public sealed class ModelDownloadService : IModelDownloadService
             throw new InvalidOperationException("模型名录里的模型名或文件名不合法，已拒绝下载。");
         }
 
+        RequireNetworkAccess();
         string stagingDir = StagingDir;
         CleanupStaleRuns(stagingDir);
         string runDir = ResumeDir(stagingDir, item);
@@ -350,8 +355,9 @@ public sealed class ModelDownloadService : IModelDownloadService
             $"从 HuggingFace 与镜像站下载均失败：{lastError?.Message ?? "网络异常"}。已下载的部分会保留，再点下载会接着下。", lastError);
     }
 
-    /// <summary>语法模型参考大小：拿不到发布信息时用于进度和兜底的体积检查，安装程序也用它显示大小。</summary>
-    public const long GrammarKnownSize = 398_357_548;
+    // 锁定万象 LTS 附件 875041727，绝不依赖在线返回的摘要。
+    public const long GrammarKnownSize = 383_924_268;
+    public const string GrammarSha256 = "8faf066988a00fdd31e0d80f231e0b8db8ea78f3412b3214c700fd3ebb53af0e";
 
     public GrammarStatusInfo GetGrammarStatus(string userDir)
     {
@@ -388,58 +394,7 @@ public sealed class ModelDownloadService : IModelDownloadService
             throw new InvalidOperationException("尚未获取到 Suzu 用户目录，请确认 SuzuServer 在线后重试。");
         }
 
-        string downloadUrl = GrammarDirectUrl;
-        const long knownSize = GrammarKnownSize;
-        long expectedSize = knownSize;
-        string? expectedSha256 = null;
-
-        try
-        {
-            using var req = new HttpRequestMessage(HttpMethod.Get, GrammarReleaseApiUrl);
-            req.Headers.Accept.ParseAdd("application/vnd.github+json");
-            using HttpResponseMessage metaResp = await Http.SendAsync(req, cancellationToken);
-            if (metaResp.IsSuccessStatusCode)
-            {
-                string json = await metaResp.Content.ReadAsStringAsync(cancellationToken);
-                using JsonDocument doc = JsonDocument.Parse(json);
-                if (doc.RootElement.TryGetProperty("assets", out JsonElement assets) &&
-                    assets.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (JsonElement asset in assets.EnumerateArray())
-                    {
-                        string? name = asset.TryGetProperty("name", out var n) ? n.GetString() : null;
-                        if (!string.Equals(name, GrammarFileName, StringComparison.Ordinal)) continue;
-
-                        if (asset.TryGetProperty("browser_download_url", out var u) && !string.IsNullOrEmpty(u.GetString()))
-                        {
-                            downloadUrl = u.GetString()!;
-                        }
-                        if (asset.TryGetProperty("size", out var sz) && sz.TryGetInt64(out long s) && s > 0)
-                        {
-                            expectedSize = s;
-                        }
-                        if (asset.TryGetProperty("digest", out var dg))
-                        {
-                            string? d = dg.GetString();
-                            if (!string.IsNullOrEmpty(d) && d.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
-                            {
-                                expectedSha256 = d.Substring(7).ToLowerInvariant();
-                            }
-                        }
-                        break;
-                    }
-                }
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch
-        {
-            // GitHub API 限流或离线时直接回退到固定 LTS 下载地址
-        }
-
+        RequireNetworkAccess();
         Directory.CreateDirectory(userDir);
         string targetPath = Path.Combine(userDir, GrammarFileName);
         string tmpPath = targetPath + ".download.tmp";
@@ -447,30 +402,15 @@ public sealed class ModelDownloadService : IModelDownloadService
         try
         {
             await DownloadFileAsync(
-                downloadUrl,
+                GrammarDirectUrl,
                 tmpPath,
-                expectedSize,
-                bytes => progress?.Report(Math.Clamp((double)bytes / Math.Max(1, expectedSize), 0, 1.0)),
+                GrammarKnownSize,
+                bytes => progress?.Report(Math.Clamp((double)bytes / GrammarKnownSize, 0, 1.0)),
                 cancellationToken);
 
-            if (!string.IsNullOrEmpty(expectedSha256))
-            {
-                string actualSha = await ComputeSha256Async(tmpPath, cancellationToken);
-                if (!string.Equals(actualSha, expectedSha256, StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new InvalidOperationException("万象语法模型 SHA-256 校验失败，请重试下载。");
-                }
-            }
-            else
-            {
-                // GitHub 接口限流或离线时拿不到哈希。DownloadFileAsync 已核对 Content-Length，
-                // 这里再挡住明显不对的文件（错误页、被截断的半截文件），不让它覆盖现有模型。
-                long got = new FileInfo(tmpPath).Length;
-                if (got < knownSize / 2)
-                {
-                    throw new InvalidOperationException("下载到的语法模型大小不对，已放弃，现有模型没有改动。请稍后重试。");
-                }
-            }
+            if (new FileInfo(tmpPath).Length != GrammarKnownSize ||
+                !string.Equals(await ComputeSha256Async(tmpPath, cancellationToken), GrammarSha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("万象语法模型与已审查版本不符，已拒绝安装。");
 
             File.Move(tmpPath, targetPath, overwrite: true);
             progress?.Report(1.0);
@@ -540,7 +480,7 @@ public sealed class ModelDownloadService : IModelDownloadService
     /// 下载前给每个源取 1 MB 测速，快的排前面；测速失败的排最后但仍会尝试。
     /// 原来固定先连 huggingface.co，只有失败才换镜像，慢但没断时会一直慢下去。
     /// </summary>
-    private static async Task<string[]> OrderHostsBySpeedAsync(
+    private async Task<string[]> OrderHostsBySpeedAsync(
         string[] hosts, string pathOnHost, CancellationToken cancellationToken)
     {
         if (hosts.Length == 1) return hosts;
@@ -555,7 +495,7 @@ public sealed class ModelDownloadService : IModelDownloadService
             {
                 using var req = new HttpRequestMessage(HttpMethod.Get, host + pathOnHost);
                 req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 1024 * 1024 - 1);
-                using HttpResponseMessage resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+                using HttpResponseMessage resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
                 if (!resp.IsSuccessStatusCode) return -1;
                 await using Stream s = await resp.Content.ReadAsStreamAsync(cts.Token);
                 byte[] buf = new byte[64 * 1024];
@@ -583,7 +523,7 @@ public sealed class ModelDownloadService : IModelDownloadService
             .ToArray();
     }
 
-    private static async Task DownloadFileAsync(
+    private async Task DownloadFileAsync(
         string url,
         string destPath,
         long expectedSize,
@@ -632,7 +572,7 @@ public sealed class ModelDownloadService : IModelDownloadService
     /// 最多重试 3 次。resumable 时把各段进度存在文件旁边，失败、取消或进程被关后再下载从断点接着下。
     /// 服务器不支持分段时返回 false，由调用方改走单连接。
     /// </summary>
-    private static async Task<bool> TryDownloadSegmentedAsync(
+    private async Task<bool> TryDownloadSegmentedAsync(
         string url,
         string destPath,
         long size,
@@ -755,13 +695,13 @@ public sealed class ModelDownloadService : IModelDownloadService
     }
 
     /// <summary>发请求并等响应头，StallTimeout 内没有响应按断线处理（抛 IOException）。</summary>
-    private static async Task<HttpResponseMessage> SendWithStallAsync(HttpRequestMessage req, CancellationToken cancellationToken)
+    private async Task<HttpResponseMessage> SendWithStallAsync(HttpRequestMessage req, CancellationToken cancellationToken)
     {
         using var t = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         t.CancelAfter(StallTimeout);
         try
         {
-            return await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, t.Token);
+            return await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, t.Token);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -769,9 +709,15 @@ public sealed class ModelDownloadService : IModelDownloadService
         }
     }
 
-    /// <summary>读一块数据，StallTimeout 内没收到数据按断线处理（抛 IOException）。</summary>
-    private static async Task<int> ReadWithStallAsync(Stream src, Memory<byte> buffer, CancellationToken cancellationToken)
+    private void RequireNetworkAccess()
     {
+        if (_http == Normal) AuditedAccess.RequireInternet();
+    }
+
+    /// <summary>读一块数据，StallTimeout 内没收到数据按断线处理（抛 IOException）。</summary>
+    private async Task<int> ReadWithStallAsync(Stream src, Memory<byte> buffer, CancellationToken cancellationToken)
+    {
+        RequireNetworkAccess();
         using var t = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         t.CancelAfter(StallTimeout);
         try
@@ -784,7 +730,7 @@ public sealed class ModelDownloadService : IModelDownloadService
         }
     }
 
-    private static async Task DownloadSingleAsync(
+    private async Task DownloadSingleAsync(
         string url,
         string destPath,
         long expectedSize,
@@ -799,7 +745,6 @@ public sealed class ModelDownloadService : IModelDownloadService
         }
 
         long? declared = response.Content.Headers.ContentLength;
-        long total = declared ?? expectedSize;
         await using Stream src = await response.Content.ReadAsStreamAsync(cancellationToken);
         await using var dst = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None, 128 * 1024, useAsync: true);
 
@@ -810,7 +755,7 @@ public sealed class ModelDownloadService : IModelDownloadService
         {
             await dst.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
             written += read;
-            if (total > 0 && written > total * 2 && total > 10_000_000)
+            if (expectedSize > 0 && written > expectedSize)
             {
                 throw new InvalidOperationException("下载文件体积超出预期，已中止。");
             }

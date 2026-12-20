@@ -97,6 +97,22 @@ public sealed partial class MigrationPage : Page
             return;
         }
 
+        var access = new StackPanel { Spacing = 6 };
+        var toggle = ToggleRow("局域网同步", "开启时申请管理员授权，仅允许专用网络和域网络中同一子网的设备连接 TCP 47321。关闭时停止监听并移除规则。",
+            s.Enabled, vm.SetEnabledAsync, padTop: false);
+        toggle.IsHitTestVisible = !vm.Changing && !vm.CleanupPending;
+        access.Children.Add(toggle);
+        if (vm.Changing) access.Children.Add(Caption("正在更改局域网同步设置…"));
+        if (vm.CleanupPending && !vm.Changing)
+        {
+            var retry = new Button { Content = "关闭同步并重试移除防火墙规则" };
+            retry.Click += async (_, _) => await vm.SetEnabledAsync(false);
+            access.Children.Add(retry);
+        }
+        if (!s.Enabled && vm.Notice.Length > 0) access.Children.Add(Caption(vm.Notice));
+        SyncHost.Children.Add(Card(access));
+        if (!s.Enabled || vm.Changing) return;
+
         // 本机
         var self = new StackPanel { Spacing = 4 };
         self.Children.Add(Row(new TextBlock { Text = "设备名称", VerticalAlignment = VerticalAlignment.Center },

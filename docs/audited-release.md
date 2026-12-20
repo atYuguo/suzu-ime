@@ -11,19 +11,38 @@
 
 每个安装包附带同名 `.sha256` 文件。管理员可在发布页核对源码、相对上游的改动和构建记录。哈希值能检查文件完整性，无法单独证明发布者身份。
 
-安装后，在设置中检查更新。客户端每天最多自动检查一次，只提示更高的版本。首次启动会沿用原版的自动检查开关，更新缓存保存在独立的 `update_state.audited.json` 中。客户端只接受本仓库匹配标签、版本、文件名和下载地址的正式版，下载后校验 SHA-256。GitHub API 限流时，客户端从同一发布页获取标签和附件校验文件。Android、模型、词库和画廊保留原有来源。
+## 桌面版网络与外观权限
+
+下列开关默认关闭。首次从上游升级时，旧的画廊偏好和已有的配对记录不会自动开启这些功能。更改只适用于本机。Android 不受影响。
+
+| 目的 | 操作 | 范围 |
+|---|---|---|
+| 允许访问互联网 | 在“状态与诊断”中打开“允许访问互联网” | 控制应用更新、模型、词库和在线画廊发起的新请求。关闭前已发出的请求可能完成。主动打开的浏览器链接由浏览器处理。 |
+| 更新白霜词库 | 允许联网后，进入“词库”，在白霜词库旁点击“检查更新” | 启动设置或打开词库页只读本机状态。查到新版本后，点击“更新”才下载并安装。 |
+| 使用在线画廊 | 允许联网后，在“方寸画廊”开启“在线画廊” | 索引和资源须来自同一 HTTPS 站点。在线外观包还要通过大小和 SHA-256 校验。 |
+| 导入未签名外观 | 在“方寸画廊”开启“允许安装未签名外观” | 同时适用于本地导入和在线安装。只在信任来源时开启，用完可关闭。签名无效仍拒绝安装。关闭不移除已经装好的外观。 |
+| 在局域网同步 | 在“同步与迁移”中开启“局域网同步” | 无需开启互联网访问。配对新设备时另行开启“发现附近的设备”，用本地 DNS-SD 查找对方。关闭同步会停止监听与发现，保留配对记录。 |
+
+Windows 安装时不添加入站规则，升级时尝试清理相同安装路径下旧版的宽泛规则。开启同步时由系统请求管理员授权，仅为安装目录中的 `SuzuServer.exe` 放行专用网络和域网络上本地子网的 TCP 47321 入站连接。拒绝授权就不开启同步。关闭时先停止监听，再申请移除规则。若取消移除，可在同一页重试。卸载时也会清理规则。
+
+## 更新与下载来源
+
+- 开启互联网访问后，可在“状态与诊断”手动检查应用更新。若启用了自动检查，客户端每天最多检查一次，只提示更高版本。自动检查偏好沿用原版的设置，更新缓存保存在独立的 `update_state.audited.json` 中。客户端只接受本仓库匹配标签、版本、文件名和下载地址的正式版，下载后校验 SHA-256。GitHub API 限流时，客户端从同一发布页获取标签和附件校验文件。
+- 白霜词库更新读取 [Audited 分支的名录](https://github.com/atYuguo/suzu-ime/blob/Audited/dicts.json)，按需向 GitHub 查询提交时间。包文件来自 [rime-suzu 的 dict-packs](https://github.com/1zumiii/rime-suzu/releases/tag/dict-packs)。下载后核对名录中的长度和 SHA-256，再解压。维护者更新名录时应一起审查词库包。
+- Windows 安装器默认不勾选模型。勾选只允许这一次下载，不改变日常联网偏好。两端对在线下载的[万象 LTS](https://github.com/amzxyz/rime-wanxiang-data/releases/tag/LTS) 固定了附件 `875041727` 的长度和 SHA-256。若上游替换同名文件，会拒绝安装，需在复核后同时更新两端的校验值。用户手动导入本地模型时应自行确认来源。
 
 ## 首次发布 v2.1.0
 
 1. 在 [Actions](https://github.com/atYuguo/suzu-ime/actions) 确认已为此 fork 启用工作流，允许发布任务用 `GITHUB_TOKEN` 写入仓库内容。工作流使用 GitHub 自动提供的令牌。
-2. 确认 `origin` 指向 `atYuguo/suzu-ime`。`Suzu-ime-v2.1.0` 是上游审查基线 `3d5b656`，`Audited-v2.1.0` 指向包含本分支改动的提交。检查本地差异和标签后，依次推送分支和这一个发布标签。
+2. 确认 `origin` 指向 `atYuguo/suzu-ime`。`Suzu-ime-v2.1.0` 是上游审查基线 `3d5b656`。确认 `Audited-v2.1.0` 指向包含加固改动的 `Audited` 分支顶端。若本地已有旧标签，先核对标签和上游发布状态。下方命令只在两个提交相同时推送。
 
    ```sh
    git remote get-url origin
-   git diff --stat Suzu-ime-v2.1.0 Audited-v2.1.0
+   git diff --stat Suzu-ime-v2.1.0 Audited
    git rev-parse Audited 'Audited-v2.1.0^{commit}'
-   git push origin refs/heads/Audited
-   git push origin refs/tags/Audited-v2.1.0
+   test "$(git rev-parse refs/heads/Audited)" = "$(git rev-parse 'refs/tags/Audited-v2.1.0^{commit}')" &&
+     git push origin refs/heads/Audited &&
+     git push origin refs/tags/Audited-v2.1.0
    ```
 
 3. 在 Actions 查看 [Audited desktop release](../.github/workflows/audited-release.yml) 的运行记录。推送分支不会发布。新标签触发两个平台的测试和打包，全部通过后工作流创建一个包含四个附件的 Release，并标记为 Latest。请勿提前手动创建同名 Release。

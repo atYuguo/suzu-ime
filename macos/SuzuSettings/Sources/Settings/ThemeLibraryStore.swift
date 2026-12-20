@@ -478,7 +478,7 @@ final class ThemeLibraryStore: ObservableObject {
                     let dest = root.appendingPathComponent(id, isDirectory: true)
                     let name = ThemeArchive.suggestedName(for: url)
                     do {
-                        let contents = try ThemeArchive.read(url)
+                        let contents = try ThemeArchive.readForInstall(url)
                         try fm.createDirectory(at: dest, withIntermediateDirectories: true)
                         do {
                             try contents.install(in: dest, settings: contents.settings)
@@ -541,7 +541,7 @@ final class ThemeLibraryStore: ObservableObject {
             defer { busy = false }
             do {
                 let imported = try await Task.detached(priority: .userInitiated) {
-                    let contents = try ThemeArchive.read(url)
+                    let contents = try ThemeArchive.readForInstall(url)
                     let fm = FileManager.default
                     try fm.createDirectory(at: dest, withIntermediateDirectories: true)
                     do {

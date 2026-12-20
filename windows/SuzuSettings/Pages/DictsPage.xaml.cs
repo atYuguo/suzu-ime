@@ -59,7 +59,7 @@ public sealed partial class DictsPage : Page
 
     private async void OnCheckPackClick(object sender, RoutedEventArgs e)
     {
-        if (ViewModel != null) await ViewModel.CheckPackUpdateAsync(quiet: false);
+        if (ViewModel != null) await ViewModel.CheckPackUpdateAsync();
     }
 
     private async void OnUpdatePackClick(object sender, RoutedEventArgs e)

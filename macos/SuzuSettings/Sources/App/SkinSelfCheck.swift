@@ -97,7 +97,7 @@ func checkThemeArchive(in parent: URL) throws {
     // 外观包样例不随 App 打包（官方外观改由方寸画廊下载），ctest 用环境变量指到源码里的 macos/SuzuSettings/Resources
     guard let fixtures = ProcessInfo.processInfo.environment["SUZU_THEME_FIXTURES"] else { throw failure("没有设置 SUZU_THEME_FIXTURES") }
     let sample = URL(fileURLWithPath: fixtures).appendingPathComponent("StarlitSnow.zip")
-    let theme = try ThemeArchive.read(sample)
+    let theme = try ThemeArchive.readForInstall(sample, allowUnsigned: false)
     try theme.install(in: root)
     let first = AppearanceSettings.load(from: root)
     let (sky, pet, snow) = SkinImages.decorations(first, in: root)
@@ -105,12 +105,23 @@ func checkThemeArchive(in parent: URL) throws {
           first.backgroundScrollSpeed == 7, first.widgetX == -3, first.part(.top).edge == .stretch else { throw failure("预设内容不完整") }
     let archive = root.appendingPathComponent("export.zip")
     try ThemeArchive.export(first, from: root, to: archive)
-    let copy = try ThemeArchive.read(archive)
+    do {
+        _ = try ThemeArchive.readForInstall(archive, allowUnsigned: false)
+        throw failure("未授权时接受了未签名外观")
+    } catch AuditedAccess.Denied.unsigned {}
+    let copy = try ThemeArchive.readForInstall(archive, allowUnsigned: true)
     let target = root.appendingPathComponent("copy")
     try copy.install(in: target)
     guard copy.settings.widgetImage != first.widgetImage,
           Set(copy.images.values) == Set(theme.images.values),
           AppearanceSettings.load(from: target) == copy.settings else { throw failure("外观包往返不一致") }
+    try copy.writePackageRecord(in: target)
+    let forged = root.appendingPathComponent("forged.zip")
+    try ThemeArchive.exportOriginal(from: target, to: forged, signature: "invalid")
+    do {
+        _ = try ThemeArchive.readForInstall(forged, allowUnsigned: true)
+        throw failure("允许未签名外观时接受了错误签名")
+    } catch OnlineGalleryError.signatureMismatch {}
     var broken = first
     broken.backgroundSource = "../appearance.json"
     do {
@@ -122,7 +133,7 @@ func checkThemeArchive(in parent: URL) throws {
     for name in ["SakuraNap"] {
         let url = URL(fileURLWithPath: fixtures).appendingPathComponent(name + ".zip")
         let dir = root.appendingPathComponent(name)
-        try ThemeArchive.read(url).install(in: dir)
+        try ThemeArchive.readForInstall(url, allowUnsigned: false).install(in: dir)
         let s = AppearanceSettings.load(from: dir)
         let (bg, widget, pieces) = SkinImages.decorations(s, in: dir)
         guard s.decorationsEnabled, (bg != nil) == !s.backgroundImage.isEmpty, (widget != nil) == !s.widgetImage.isEmpty,

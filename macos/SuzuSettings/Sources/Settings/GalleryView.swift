@@ -20,8 +20,10 @@ struct GalleryView: View {
     @ObservedObject var online: OnlineGallery
 
     @Environment(\.syzygyActive) private var syzygyActive
-    /// 右上角“在线”开关：打开时整页改为浏览在线画廊
-    @AppStorage(OnlineGallery.modeKey) private var onlineMode = true
+    @AppStorage(AuditedAccess.internetKey, store: AuditedAccess.preferences) private var internet = false
+    @AppStorage(AuditedAccess.galleryKey, store: AuditedAccess.preferences) private var onlineAllowed = false
+    @AppStorage(AuditedAccess.unsignedKey, store: AuditedAccess.preferences) private var allowUnsigned = false
+    private var onlineMode: Bool { internet && onlineAllowed }
     @State private var filter: GalleryFilter = .all
     @State private var showSaveSheet = false
     @State private var renamingItem: GalleryThemeItem?
@@ -56,6 +58,12 @@ struct GalleryView: View {
                 let merged = GalleryOrdering.merge(slots: library.displaySlots, locals: all, remote: onlineOnly(for: filter))
                 let entries = Self.visible(merged, shownIds: shownIds, hasMore: hasMore)
                 let localIndex = Dictionary(all.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { a, _ in a })
+                HStack(spacing: 16) {
+                    Toggle("允许安装未签名外观", isOn: $allowUnsigned)
+                        .toggleStyle(.switch).controlSize(.small)
+                    Text(internet ? "仅在信任来源时开启。也适用于本地导入。" : "请仅导入可信外观。在线画廊需先在“状态与诊断”中允许访问互联网。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 filterBar
                 if all.isEmpty && onlineOnly(for: filter).isEmpty {
                     emptyState
@@ -143,7 +151,6 @@ struct GalleryView: View {
         .onAppear {
             library.refresh()
             library.appearanceChanged(to: store.appearance)
-
         }
         .onChange(of: mergedKeys(), initial: true) { _, keys in
             // 记下这次的顺序；下载后在线外观占回的位置也写进排序文件，下次打开还在原处

@@ -22,10 +22,10 @@ extension SuzuApp {
 
 /// 设备同步（ime-201）：输入法进程持有 Rime，同步服务跑在这里；设置 App 经控制通道读状态、发操作。
 ///
-/// - 用到同步功能才启动：已配对过设备，或设置 App 打开了同步页。没用过的用户不监听、不广播，也不会弹本地网络权限。
-/// - 启动后用 Bonjour 广播 `_suzu-sync._tcp`（TXT 带设备 id 和平台），已配对的设备随时可以发起同步。
+/// - 本机显式开启后才监听。读状态、打开设置页面或保留旧配对都不会开启同步。
+/// - 另行允许发现后用 Bonjour 广播 `_suzu-sync._tcp`（TXT 带设备 id 和平台），已配对的设备随时可以发起同步。
 /// - 查找附近设备由同步页发起（sync.discover），每次查 30 秒就停；查到的地址留着，供“立即同步”用。
-/// - “发现附近的设备”开关默认关（打开后用户目录里有 suzu_sync/nearby_on），关着时既不广播也不查找；
+/// - “发现附近的设备”开关默认关（打开后用户目录里有 suzu_sync/nearby_on.audited），关着时既不广播也不查找；
 ///   已配对的设备用核心记下的上次连通地址同步。
 /// - 换核心（CoreSwap）前先 [stop]，装好新核心后再 [attach]。
 final class DeviceSync: @unchecked Sendable {
@@ -54,7 +54,8 @@ final class DeviceSync: @unchecked Sendable {
     private var searching = false                         // 受 lock 保护，给状态用
     private var userDataDir: URL?
     private var pendingCore: CoreHandle?                  // 已装好、还没启动服务的核心
-    private var wanted = false                            // 本进程里启动过：换核心后接着启动
+    private let lifecycle = NSLock()  // 串行化控制请求、启停和换核心
+    private static let enabledKey = "audited.lanSyncEnabled"
     private var nearby: [String: Nearby] = [:]           // 按 Bonjour 服务名
     private var resolving: [String: ResolveBox] = [:]
 
@@ -66,7 +67,7 @@ final class DeviceSync: @unchecked Sendable {
 
     private var api: UnsafePointer<SuzuCoreApi>? { core?.library.api }
 
-    private var nearbyOnURL: URL? { userDataDir?.appendingPathComponent("suzu_sync/nearby_on") }
+    private var nearbyOnURL: URL? { userDataDir?.appendingPathComponent("suzu_sync/nearby_on.audited") }
     private var nearbyOn: Bool { nearbyOnURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
 
     /// 开：广播本机并查找 30 秒；关：停止广播和查找
@@ -89,23 +90,12 @@ final class DeviceSync: @unchecked Sendable {
 
     // MARK: - 生命周期
 
-    /// 核心装好后调用：用过同步功能（已配对过设备，或本进程里启动过）才启动服务，否则等同步页来要
     func attach(core: CoreHandle, userDataDir: URL) {
-        lock.lock()
+        lifecycle.lock()
+        defer { lifecycle.unlock() }
         pendingCore = core
         self.userDataDir = userDataDir
-        let start = wanted || Self.hasPeers(userDataDir)
-        lock.unlock()
-        if start { self.start(core: core) }
-    }
-
-    private static func hasPeers(_ dir: URL) -> Bool {
-        guard let t = try? String(contentsOf: dir.appendingPathComponent("suzu_sync/peers.tsv"), encoding: .utf8) else { return false }
-        // 解除配对的设备仍留一行（公钥列为空，保留历史同步状态），不算已配对
-        return t.split(separator: "\n").contains { line in
-            let cols = line.split(separator: "\t", omittingEmptySubsequences: false)
-            return !line.hasPrefix("#") && cols.count > 3 && !cols[3].isEmpty
-        }
+        if UserDefaults.standard.bool(forKey: Self.enabledKey) { start(core: core) }
     }
 
     private func start(core: CoreHandle) {
@@ -140,7 +130,6 @@ final class DeviceSync: @unchecked Sendable {
             return
         }
         self.core = core
-        wanted = true
         syncRef = out
         port = p
         myName = name
@@ -151,23 +140,38 @@ final class DeviceSync: @unchecked Sendable {
 
     /// 停掉服务并放下核心引用。销毁要等进行中的会话结束，放到后台做，完成后才放下旧核心。
     func stop(completion: @escaping @Sendable () -> Void = {}) {
+        lifecycle.lock()
+        defer { lifecycle.unlock() }
+        detach(keepPending: false, completion: completion)
+    }
+
+    private func detach(keepPending: Bool, completion: @escaping @Sendable () -> Void = {}) {
         lock.lock()
         let h = syncRef
         let c = core
         syncRef = nil
         core = nil
-        pendingCore = nil
+        if !keepPending { pendingCore = nil }
+        port = 0
+        myId = ""
+        myName = ""
         nearby.removeAll()
         prompt = nil
         busy = [:]
         pairing = false
         lock.unlock()
-        queue.async { [self] in
+        queue.sync {
             stopBrowse()
             if let r = registerRef { DNSServiceRefDeallocate(r) }
             registerRef = nil
         }
         guard let h, let c else { completion(); return }
+        if keepPending {
+            // 由控制队列关闭，等旧服务释放端口再答复，避免立即重开时启用第二个监听。
+            c.library.api.pointee.suzu_sync_destroy?(h)
+            completion()
+            return
+        }
         DispatchQueue.global(qos: .utility).async {
             c.library.api.pointee.suzu_sync_destroy?(h)
             withExtendedLifetime(c) {}
@@ -292,6 +296,7 @@ final class DeviceSync: @unchecked Sendable {
         let o = Self.object(detail) ?? [:]
         let peer = o["peer"] as? String ?? ""
         lock.lock()
+        guard syncRef != nil else { lock.unlock(); return }
         switch event {
         case "pair_code":
             prompt = o
@@ -336,16 +341,25 @@ final class DeviceSync: @unchecked Sendable {
     // MARK: - 控制通道（设置 App 发来的请求，在控制通道的队列上）
 
     func handle(_ req: UserDictControlIPC.Request) -> UserDictControlIPC.Response {
-        lock.lock()
-        let pending = syncRef == nil ? pendingCore : nil
-        lock.unlock()
-        if let pending { start(core: pending) }   // 打开同步页：开始用同步功能
-        lock.lock()
-        let h = syncRef
-        let api = self.api
-        lock.unlock()
-        guard let h, let api else {
-            return .init(status: Int32(SUZU_E_NOT_READY.rawValue), json: "{\"error\":\"输入核心不支持设备同步或尚未就绪\"}")
+        lifecycle.lock()
+        defer { lifecycle.unlock() }
+        let disabled = UserDictControlIPC.Response(status: 0, json: #"{"enabled":false}"#)
+        if req.action == "sync.enabled" {
+            if req.accept != true {
+                UserDefaults.standard.set(false, forKey: Self.enabledKey)
+                setNearby(false)
+                detach(keepPending: true)
+                return disabled
+            }
+            if let pendingCore { start(core: pendingCore) }
+            guard syncRef != nil else {
+                return .init(status: Int32(SUZU_E_INVALID_ARGUMENT.rawValue), json: #"{"error":"无法启动同步服务，请确认输入法已就绪。"}"#)
+            }
+            UserDefaults.standard.set(true, forKey: Self.enabledKey)
+        }
+        guard let h = syncRef, let api = self.api else {
+            if req.action == "sync.state" || req.action == "sync.discover" { return disabled }
+            return .init(status: Int32(SUZU_E_INVALID_ARGUMENT.rawValue), json: #"{"error":"请先开启局域网同步。"}"#)
         }
         let peer = req.peer ?? ""
         func done(_ ok: Bool, _ err: String = "") -> UserDictControlIPC.Response {
@@ -353,7 +367,7 @@ final class DeviceSync: @unchecked Sendable {
                : .init(status: Int32(SUZU_E_INVALID_ARGUMENT.rawValue), json: Self.json(["error": err]))
         }
         switch req.action {
-        case "sync.state":
+        case "sync.enabled", "sync.state":
             return done(true)
         case "sync.discover":
             discover()
@@ -402,7 +416,7 @@ final class DeviceSync: @unchecked Sendable {
         defer { lock.unlock() }
         let near = nearby.values.map { ["id": $0.id, "name": $0.name, "platform": $0.platform] }
         var o: [String: Any] = [
-            "id": myId, "name": myName, "peers": peers, "nearby": near,
+            "enabled": true, "id": myId, "name": myName, "peers": peers, "nearby": near,
             "busy": Array(busy.keys), "progress": busy, "pairing": pairing, "searching": searching, "nearby_on": nearbyOn, "notices": notices,
         ]
         if let prompt { o["prompt"] = prompt }

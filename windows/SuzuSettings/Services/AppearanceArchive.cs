@@ -151,7 +151,26 @@ public static class AppearanceArchive
         return sorted;
     }
 
-    /// <summary>读外观包：校验版本和必需的键，图片换成本机新文件名（用途 + 随机串）。</summary>
+    /// <summary>所有外来包进入外观库或直接应用前都走此入口，核对官方签名或用户授权。</summary>
+    public static Contents ReadForInstall(string zipPath, GalleryCatalogTheme? listing = null)
+    {
+        Contents contents = Read(zipPath);
+        bool Valid(string signature) => ThemeVerification.VerifySignature(signature, contents.PackageDigest);
+        if (listing?.Signature == null && contents.Signature == null)
+        {
+            if (!AuditedAccess.AllowUnsigned) throw new InvalidArchiveException(AuditedAccess.UnsignedMessage);
+        }
+        else if ((listing?.Signature is string catalog && !Valid(catalog)) ||
+                 (contents.Signature is string embedded && !Valid(embedded)) ||
+                 (listing?.PackageDigest is string expected &&
+                  !string.Equals(expected, contents.PackageDigest, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new InvalidArchiveException("外观包内容与官方签名不符，已拒绝安装");
+        }
+        return contents;
+    }
+
+    /// <summary>只读，不授予安装许可。用于自检、导出和指纹计算。</summary>
     public static Contents Read(string zipPath)
     {
         var info = new FileInfo(zipPath);
@@ -245,16 +264,9 @@ public static class AppearanceArchive
 
         string author = mac.TryGetProperty("author", out JsonElement a) && a.ValueKind == JsonValueKind.String
             ? ThemeVerification.SanitizedAuthor(a.GetString()) : "";
-        string? signature = null;
-        try
-        {
-            byte[]? sig = read(ThemeVerification.SignatureFileName, 4096);
-            if (sig != null) signature = Encoding.UTF8.GetString(sig).Trim();
-        }
-        catch (InvalidArchiveException)
-        {
-            // 签名文件过大：当作没有签名
-        }
+        byte[]? sig = read(ThemeVerification.SignatureFileName, 4096);
+        string? signature = sig == null ? null : Encoding.UTF8.GetString(sig).Trim();
+        if (signature == "") throw new InvalidArchiveException("外观签名为空");
         return new Contents(AppearanceFormat.FromFlat(flat), images)
         {
             Author = author,

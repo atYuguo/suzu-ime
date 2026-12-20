@@ -19,7 +19,7 @@ public static class InstallerDownloads
         try
         {
             ISettingsService service = new SettingsService(null);
-            var downloader = new ModelDownloadService();
+            var downloader = ModelDownloadService.ForInstaller();
 
             report.Write("run|0|0|正在连接 Suzu 服务…");
             ServerStatusInfo status = await WaitForServerAsync(service);

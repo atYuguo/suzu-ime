@@ -247,9 +247,6 @@ struct SettingsRootView: View {
         .onAppear {
             pleroma.refresh()
             syncInitialThemeOnAppear()
-            // 不等打开词库页，启动时就查一次词库更新，有新版本在侧栏标出来
-            dicts.refreshPackStatus()
-            dicts.checkPackUpdate(quiet: true)
             guard !didCheckGuide else { return }
             didCheckGuide = true
             if CommandLine.arguments.contains("--preview-update") {

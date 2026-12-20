@@ -53,8 +53,12 @@ internal sealed class FakeDictService : IDictService
     public List<string> InstalledDirs { get; } = new();
 
     public Task<DictReply> PackStatusAsync() => Task.FromResult(new DictReply(true, PackStatusJson, null, 0));
-    public Task<DictRemotePack?> FetchRemotePackAsync(string id, CancellationToken cancellationToken) =>
-        FetchFailure != null ? Task.FromException<DictRemotePack?>(FetchFailure) : Task.FromResult(RemotePack);
+    public int FetchCount { get; private set; }
+    public Task<DictRemotePack?> FetchRemotePackAsync(string id, CancellationToken cancellationToken)
+    {
+        FetchCount++;
+        return FetchFailure != null ? Task.FromException<DictRemotePack?>(FetchFailure) : Task.FromResult(RemotePack);
+    }
     public Task<string> DownloadPackAsync(DictRemotePack remote, CancellationToken cancellationToken) =>
         Task.FromResult(Path.Combine(Path.GetTempPath(), "suzu-test-nonexistent", "pack-" + remote.Commit[..6], "pack"));
     public Func<string, int, int, DictReply>? OnListDeletedWords { get; set; }
@@ -276,6 +280,8 @@ public class DictsViewModelTests
         DictsViewModel vm = Create();
         await vm.ActivateAsync(CancellationToken.None);
 
+        Assert.False(vm.ShowPackUpdate);
+        await vm.CheckPackUpdateAsync();
         Assert.True(vm.ShowPackUpdate);
         Assert.False(vm.ShowPackCheck);
         Assert.Equal("内置主词库 · 始终启用", vm.MainDictDetail);
@@ -295,16 +301,16 @@ public class DictsViewModelTests
         DictsViewModel vm = Create();
         _service.RemotePack = new DictRemotePack { Id = "frost", Commit = new string('a', 40), Url = "https://github.com/1zumiii/x.zip", Sha256 = new string('0', 64), Size = 2_000_000 };
         await vm.ActivateAsync(CancellationToken.None);
-        // 静默检查不提示“已是最新”
+        // 打开页面时不发起检查
         Assert.Equal(DictsViewModel.PackPhaseKind.Idle, vm.PackPhase);
         Assert.True(vm.ShowPackCheck);
 
-        await vm.CheckPackUpdateAsync(quiet: false);
+        await vm.CheckPackUpdateAsync();
         Assert.Equal("内置主词库 · 始终启用 · 已是最新版本", vm.MainDictDetail);
         Assert.False(vm.ShowPackUpdate);
 
         _service.FetchFailure = new HttpRequestException("offline");
-        await vm.CheckPackUpdateAsync(quiet: false);
+        await vm.CheckPackUpdateAsync();
         Assert.Equal("检查更新失败：offline", vm.AddonError);
         Assert.Equal(DictsViewModel.PackPhaseKind.Idle, vm.PackPhase);
     }
@@ -316,6 +322,7 @@ public class DictsViewModelTests
         _service.InstallReply = new DictReply(false, "{\"error\":\"pack_content_mismatch\"}", "pack_content_mismatch", 6);
         DictsViewModel vm = Create();
         await vm.ActivateAsync(CancellationToken.None);
+        await vm.CheckPackUpdateAsync();
         await vm.UpdatePackAsync();
         Assert.Contains("下载的词库包内容不完整或不对", vm.AddonError);
         Assert.True(vm.ShowPackUpdate);
@@ -323,18 +330,36 @@ public class DictsViewModelTests
     }
 
     [Fact]
-    public async Task Startup_check_flags_nav_badge_until_installed()
+    public async Task Only_manual_check_flags_nav_badge_until_installed()
     {
         _service.RemotePack = new DictRemotePack { Id = "frost", Commit = new string('b', 40), Url = "https://github.com/1zumiii/x.zip", Sha256 = new string('0', 64), Size = 2_000_000 };
         bool? badge = null;
         DictsViewModel vm = new(_service, new RecordingFeedback(), new CountingBusy()) { PackUpdateChanged = has => badge = has };
 
-        // 没打开词库页也要查到
-        await vm.CheckPackUpdateOnStartupAsync();
+        await vm.ActivateAsync(CancellationToken.None);
+        Assert.Null(badge);
+        Assert.Equal(0, _service.FetchCount);
+        await vm.CheckPackUpdateAsync();
+        Assert.Equal(1, _service.FetchCount);
         Assert.True(badge);
 
         await vm.UpdatePackAsync();
         Assert.False(badge);
+    }
+
+    [Fact]
+    public async Task A_changed_digest_requires_another_manual_check()
+    {
+        _service.RemotePack = new DictRemotePack { Id = "frost", Commit = new string('b', 40), Sha256 = new string('1', 64) };
+        var vm = Create();
+        await vm.ActivateAsync(CancellationToken.None);
+        await vm.CheckPackUpdateAsync();
+        Assert.True(vm.ShowPackUpdate);
+        _service.RemotePack = _service.RemotePack with { Sha256 = new string('2', 64) };
+        await vm.UpdatePackAsync();
+        Assert.Empty(_service.InstalledDirs);
+        Assert.True(vm.ShowPackCheck);
+        Assert.Contains("重新检查", vm.AddonError);
     }
 
     [Fact]
@@ -346,7 +371,7 @@ public class DictsViewModelTests
         DictsViewModel vm = Create();
         await vm.ActivateAsync(CancellationToken.None);
         Assert.False(vm.ShowPackUpdate);
-        await vm.CheckPackUpdateAsync(quiet: false);
+        await vm.CheckPackUpdateAsync();
         Assert.Equal("内置主词库 · 始终启用 · 已是最新版本", vm.MainDictDetail);
         Assert.Empty(_service.InstalledDirs);
     }
@@ -358,6 +383,10 @@ public class DictsViewModelTests
         DictRemotePack? frost = DictJson.ParseRemotePack(json, "frost");
         Assert.NotNull(frost);
         Assert.Equal(40, frost!.Commit.Length);
+        Assert.NotNull(DictJson.ParseRemotePack(json, "ice"));
+        Assert.Null(DictJson.ParseRemotePack(json.Replace(frost.Url, frost.Url + "?redirect"), "frost"));
+        Assert.Null(DictJson.ParseRemotePack(json.Replace(frost.Repo, "https://github.com/other/rime-frost.git"), "frost"));
+        Assert.Null(DictJson.ParseRemotePack(json.Replace(frost.Commit, new string('0', 40)), "frost"));
         Assert.Null(DictJson.ParseRemotePack(json.Replace("https://github.com/1zumiii/rime-suzu", "https://example.com/x"), "frost"));
         Assert.Equal("gaboolic/rime-frost", DictJson.GitHubSlug(frost.Repo));
         Assert.Null(DictJson.GitHubSlug("https://github.com/a/../b.git"));

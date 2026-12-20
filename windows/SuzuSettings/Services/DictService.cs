@@ -98,8 +98,8 @@ public sealed class DictPackStatus
     public bool Downloaded { get; init; }
 }
 
-/// <summary>在线名录里的词库包；名录由 rime-suzu 的同步任务在上游有新提交时更新。</summary>
-public sealed class DictRemotePack
+/// <summary>Audited 分支名录里的词库包。下载前复核所有字段。</summary>
+public sealed record DictRemotePack
 {
     public string Id { get; init; } = "";
     public string Repo { get; init; } = "";
@@ -237,15 +237,23 @@ public static class DictJson
         try
         {
             using JsonDocument doc = JsonDocument.Parse(json);
-            if (!doc.RootElement.TryGetProperty("packs", out JsonElement packs) || packs.ValueKind != JsonValueKind.Array)
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("packs", out JsonElement packs) || packs.ValueKind != JsonValueKind.Array)
             {
                 return null;
             }
-            var list = packs.Deserialize<List<DictRemotePack>>(Options) ?? new List<DictRemotePack>();
-            return list.FirstOrDefault(p => p.Id == id && IsHex(p.Commit, 40) && IsHex(p.Sha256.ToLowerInvariant(), 64) &&
-                                            GitHubSlug(p.Repo) != null &&
-                                            p.Url.StartsWith("https://github.com/1zumiii/", StringComparison.Ordinal) &&
-                                            p.Size is >= 1_048_576 and <= 512_000_000);
+            string? repo = id switch
+            {
+                "frost" => "https://github.com/gaboolic/rime-frost.git",
+                "ice" => "https://github.com/iDvel/rime-ice.git",
+                _ => null
+            };
+            if (repo == null) return null;
+            return packs.Deserialize<List<DictRemotePack>>(Options)?.FirstOrDefault(p =>
+                p != null && p.Id == id && p.Repo == repo && p.Commit != null && IsHex(p.Commit, 40) &&
+                p.Sha256 != null && IsHex(p.Sha256.ToLowerInvariant(), 64) &&
+                p.Url == $"https://github.com/1zumiii/rime-suzu/releases/download/dict-packs/{id}-{p.Commit[..12]}.zip" &&
+                p.Size is >= 1_048_576 and <= 512_000_000);
         }
         catch (JsonException)
         {
@@ -304,7 +312,7 @@ public sealed class DictService : IDictService
 
     private static HttpClient CreateHttpClient()
     {
-        var client = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+        var client = new HttpClient(new AuditedAccess.Gate()) { Timeout = TimeSpan.FromMinutes(10) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("SuzuSettings/0.1");
         return client;
     }
@@ -349,7 +357,7 @@ public sealed class DictService : IDictService
         InvokeAsync("dicts.set_reading",
             new { scope, word, old_reading = oldReading, new_reading = newReading }, QuickTimeoutMs);
 
-    public const string CatalogUrl = "https://raw.githubusercontent.com/1zumiii/suzu-ime/main/dicts.json";
+    public const string CatalogUrl = "https://raw.githubusercontent.com/atYuguo/suzu-ime/Audited/dicts.json";
 
     public Task<DictReply> PackStatusAsync() => InvokeAsync("dicts.pack_status", new { }, QuickTimeoutMs);
 

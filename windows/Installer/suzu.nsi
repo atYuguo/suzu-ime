@@ -93,7 +93,7 @@ FunctionEnd
 ; 安装时可选下载的模型。大小与 share\models.json、ModelDownloadService.GrammarKnownSize 一致。
 !define AI_MODEL_ID "PG100"
 !define AI_MODEL_TEXT "AI 排序模型 Suzu-UER12-PG100（约 94 MB，推荐）"
-!define GRAMMAR_TEXT "语法模型 万象 LTS（约 380 MB）"
+!define GRAMMAR_TEXT "语法模型 万象 LTS（约 366 MB）"
 !define DOWNLOAD_PROGRESS "$TEMP\SuzuSetup-download.txt"
 
 Var HaveModel      ; 1 = 用户目录里已经有 AI 模型
@@ -116,18 +116,16 @@ Function ModelsPage
   ${If} $0 == error
     Abort
   ${EndIf}
-  ${NSD_CreateLabel} 0 0 100% 28u "Suzu 用本地模型给候选排序，用语法模型改进整句输入。勾选的模型会在安装完成后下载，下载失败不影响安装。"
+  ${NSD_CreateLabel} 0 0 100% 28u "Suzu 用本地模型给候选排序，用语法模型改进整句输入。勾选即允许本次联网下载，不会开启日常联网。"
   Pop $0
   ${NSD_CreateCheckbox} 0 34u 100% 12u "${AI_MODEL_TEXT}"
   Pop $ModelBox
-  ${NSD_Check} $ModelBox
   ${If} $HaveModel == 1
     ${NSD_SetText} $ModelBox "${AI_MODEL_TEXT}（已安装）"
     EnableWindow $ModelBox 0
   ${EndIf}
   ${NSD_CreateCheckbox} 0 50u 100% 12u "${GRAMMAR_TEXT}"
   Pop $GrammarBox
-  ${NSD_Check} $GrammarBox
   ${If} $HaveGrammar == 1
     ${NSD_SetText} $GrammarBox "${GRAMMAR_TEXT}（已安装）"
     EnableWindow $GrammarBox 0
@@ -324,12 +322,8 @@ Section "Install"
   DetailPrint "正在注册输入法…"
   !insertmacro SetupStep 'install "$INSTDIR"' "无法注册 Suzu 输入法。"
 
-  ; 设备同步：放行局域网里其他设备连进 SuzuServer（只限本地子网的 TCP）。没有这条规则时，
-  ; 服务首次监听会弹防火墙提示，普通用户点不了“允许”，手机就连不进来。先删同名规则，换了安装目录也不留旧规则
-  DetailPrint "正在设置设备同步的防火墙规则…"
-  nsExec::Exec 'netsh advfirewall firewall delete rule name="${FW_RULE}"'
-  Pop $0
-  nsExec::Exec 'netsh advfirewall firewall add rule name="${FW_RULE}" dir=in action=allow program="$INSTDIR\SuzuServer.exe" protocol=TCP remoteip=localsubnet profile=any enable=yes'
+  ; 升级时移除旧版放行所有网络配置的入站规则。只有在设置中开启同步才申请新规则。
+  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="${FW_RULE}" program="$INSTDIR\SuzuServer.exe"'
   Pop $0
 
   WriteRegStr HKLM "${RUN_KEY}" "SuzuServer" '"$INSTDIR\SuzuServer.exe"'
@@ -363,7 +357,9 @@ Section "Uninstall"
   SetShellVarContext all
   ; 卸载程序运行在临时副本里，安装目录里的 SuzuSetup.exe 不会被占用
   ExecWait '"$INSTDIR\SuzuSetup.exe" uninstall "$INSTDIR"'
-  nsExec::Exec 'netsh advfirewall firewall delete rule name="${FW_RULE}"'
+  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="${FW_RULE}" program="$INSTDIR\SuzuServer.exe"'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="Suzu Audited Device Sync" program="$INSTDIR\SuzuServer.exe"'
   Pop $0
   DeleteRegValue HKLM "${RUN_KEY}" "SuzuServer"
   Delete "$SMPROGRAMS\Suzu\Suzu 输入法设置.lnk"

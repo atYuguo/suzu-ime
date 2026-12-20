@@ -124,11 +124,10 @@ DeviceSync::~DeviceSync() {
   if (browse_cancelled_) CloseHandle(browse_cancelled_);
 }
 
-void DeviceSync::StartIfPaired() {
-  std::ifstream in(std::filesystem::u8path(user_dir_) / "suzu_sync" / "peers.tsv", std::ios::binary);
-  if (!in) return;
-  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-  if (sync_util::HasPairedPeers(text)) EnsureStarted();
+void DeviceSync::StartIfEnabled() {
+  std::lock_guard<std::mutex> guard(lifecycle_);
+  std::ifstream in(std::filesystem::u8path(user_dir_) / "suzu_sync" / "enabled.audited", std::ios::binary);
+  if (in.get() == '1') EnsureStarted();
 }
 
 bool DeviceSync::EnsureStarted() {
@@ -150,7 +149,7 @@ bool DeviceSync::EnsureStarted() {
     }
     int32_t p = 0;
     const SuzuStatus st = api->sync_start(h, SUZU_SYNC_PORT, &p);
-    if (st != SUZU_OK || p <= 0) {
+    if (st != SUZU_OK || p != SUZU_SYNC_PORT) {
       api->sync_destroy(h);
       Log("listen_failed", st);
       return false;
@@ -170,11 +169,17 @@ bool DeviceSync::EnsureStarted() {
 }
 
 void DeviceSync::Stop() {
+  std::lock_guard<std::mutex> guard(lifecycle_);
+  StopLocked();
+}
+
+void DeviceSync::StopLocked() {
   SuzuSync* h = nullptr;
   {
     std::lock_guard<std::mutex> lk(mu_);
     h = sync_;
     sync_ = nullptr;
+    port_ = 0;
     nearby_.clear();
     prompt_.clear();
     busy_.clear();
@@ -195,6 +200,7 @@ void DeviceSync::OnEvent(const std::string& event, const std::string& detail) {
   bool apply_config = false;
   {
     std::lock_guard<std::mutex> lk(mu_);
+    if (!sync_) return;
     if (event == "pair_code") {
       prompt_ = detail;
     } else if (event == "paired") {
@@ -236,9 +242,46 @@ void DeviceSync::AddNotice(const std::string& peer, bool ok, const std::string& 
 void DeviceSync::Handle(const std::string& action, const JsonKVList& kv, uint32_t& out_status,
                         std::string& out_json) {
   out_status = SUZU_OK;
-  if (!EnsureStarted()) {   // 打开同步页：开始用同步功能
-    out_status = SUZU_E_NOT_READY;
-    out_json = "{\"error\":\"输入核心不支持设备同步或尚未就绪\"}";
+  std::lock_guard<std::mutex> guard(lifecycle_);
+  if (action == "sync.enabled") {
+    const auto marker = std::filesystem::u8path(user_dir_) / "suzu_sync" / "enabled.audited";
+    std::error_code ec;
+    if (BoolField(kv, "accept", false)) {
+      if (!EnsureStarted()) {
+        out_status = SUZU_E_INVALID_ARGUMENT;
+        out_json = R"({"error":"无法启动同步，请检查 TCP 47321 是否已占用。"})";
+        return;
+      }
+      // sync_create 已建立本机身份目录。成功监听后才记住开关。
+      std::ofstream file(marker, std::ios::binary | std::ios::trunc);
+      file.put('1');
+      file.close();
+      if (!file) {
+        StopLocked();
+        out_status = SUZU_E_IO;
+        out_json = R"({"error":"无法保存同步开关，已停止监听。"})";
+        return;
+      }
+      out_json = StateJson();
+    } else {
+      std::filesystem::remove(marker, ec);
+      SetNearby(false);
+      StopLocked();
+      out_json = R"({"enabled":false})";
+      if (ec) {
+        out_status = SUZU_E_IO;
+        out_json = R"({"error":"本次已停止监听，但无法保存关闭状态，请检查数据目录权限。"})";
+      }
+    }
+    return;
+  }
+  if (!sync_) {
+    if (action == "sync.state" || action == "sync.discover") {
+      out_json = R"({"enabled":false})";
+    } else {
+      out_status = SUZU_E_INVALID_ARGUMENT;
+      out_json = R"({"error":"请先开启局域网同步。"})";
+    }
     return;
   }
   const auto* api = bridge_.management_api();
@@ -344,7 +387,7 @@ std::string DeviceSync::StateJson() {
   }
   const bool nearby_on = NearbyOn();
   std::lock_guard<std::mutex> lk(mu_);
-  std::string o = "{\"id\":" + json::quote(my_id_) + ",\"name\":" + json::quote(my_name_) + ",\"peers\":" + peers;
+  std::string o = "{\"enabled\":true,\"id\":" + json::quote(my_id_) + ",\"name\":" + json::quote(my_name_) + ",\"peers\":" + peers;
   o += ",\"nearby\":[";
   bool first = true;
   for (const auto& e : nearby_) {
@@ -377,11 +420,11 @@ std::string DeviceSync::StateJson() {
 
 bool DeviceSync::NearbyOn() const {
   std::error_code ec;
-  return std::filesystem::exists(std::filesystem::u8path(user_dir_) / "suzu_sync" / "nearby_on", ec);
+  return std::filesystem::exists(std::filesystem::u8path(user_dir_) / "suzu_sync" / "nearby_on.audited", ec);
 }
 
 void DeviceSync::SetNearby(bool on) {
-  const auto file = std::filesystem::u8path(user_dir_) / "suzu_sync" / "nearby_on";
+  const auto file = std::filesystem::u8path(user_dir_) / "suzu_sync" / "nearby_on.audited";
   std::error_code ec;
   if (on) {
     std::filesystem::create_directories(file.parent_path(), ec);
@@ -627,7 +670,7 @@ VOID WINAPI DeviceSync::OnResolved(DWORD status, PVOID ctx, PDNS_SERVICE_INSTANC
   c->done = true;
   if (!have || n.id.empty()) return;
   std::lock_guard<std::mutex> lk(self->mu_);
-  if (n.id == self->my_id_) return;
+  if (!self->sync_ || n.id == self->my_id_) return;
   for (auto it = self->nearby_.begin(); it != self->nearby_.end();) {
     if (it->second.id == n.id) it = self->nearby_.erase(it);
     else ++it;

@@ -40,6 +40,8 @@ public sealed partial class GalleryPage : Page
     public GalleryPage()
     {
         InitializeComponent();
+        AccessSwitch.Bind(OnlineSwitch, AuditedAccess.Feature.OnlineGallery, RefreshOnline);
+        AccessSwitch.Bind(UnsignedSwitch, AuditedAccess.Feature.UnsignedThemes);
         ActualThemeChanged += (_, _) => { if (_navigated) Render(); };
         // ItemsRepeater 只实例化视野附近的卡片：离已显示的末尾还有几张时就预先准备下一批（Mac 卡片的 onAppear）
         CardGrid.ElementPrepared += (_, e) =>
@@ -114,11 +116,21 @@ public sealed partial class GalleryPage : Page
         IsEnabled = isEnabled,
     });
 
+    private void RefreshOnline()
+    {
+        SourceButton.IsEnabled = AuditedAccess.Gallery;
+        if (ViewModel != null) _ = ViewModel.RefreshAccessAsync();
+    }
+
     public GalleryViewModel? ViewModel { get; private set; }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        SourceButton.IsEnabled = AuditedAccess.Gallery;
+        OnlineSwitch.IsEnabled = AuditedAccess.Internet;
+        AccessHint.Text = (AuditedAccess.Internet ? "" : "请先在“状态与诊断”中允许访问互联网。") +
+            "仅在信任来源时允许未签名外观。此选项也适用于导入本地外观包。";
         _navigated = true;
         SyzygyTheme.Changed += OnSyzygyChanged;
         if (ViewModel != null) ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
@@ -242,7 +254,7 @@ public sealed partial class GalleryPage : Page
     {
         var map = new Dictionary<string, GalleryCatalogTheme>(StringComparer.Ordinal);
         if (vm.Library == null) return map;
-        foreach (GalleryCatalogTheme theme in vm.Online.Themes)
+        foreach (GalleryCatalogTheme theme in vm.OnlineThemes)
         {
             if (vm.StatusOf(theme) is OnlineThemeStatus.UpdateAvailable u)
                 map[u.LocalId] = theme;
@@ -265,7 +277,7 @@ public sealed partial class GalleryPage : Page
             if (filter == GalleryFilter.All)
                 count = vm.Entries.Count;
             else if (filter == GalleryFilter.Official && vm.Library != null)
-                count += vm.Online.Themes.Count(t => t.ClaimsOfficial && OnlineGallery.LocalItem(t, vm.Library) == null);
+                count += vm.OnlineThemes.Count(t => t.ClaimsOfficial && OnlineGallery.LocalItem(t, vm.Library) == null);
 
             var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
             row.Children.Add(new TextBlock
@@ -300,6 +312,11 @@ public sealed partial class GalleryPage : Page
 
     private void RenderOnlineStatus(GalleryViewModel vm)
     {
+        if (!AuditedAccess.Gallery)
+        {
+            OnlineStatusRow.Visibility = Visibility.Collapsed;
+            return;
+        }
         if (vm.OnlineLoading)
         {
             OnlineStatusRow.Visibility = Visibility.Visible;
@@ -784,7 +801,7 @@ public sealed partial class GalleryPage : Page
     private async void Source_Click(object sender, RoutedEventArgs e)
     {
         if (ViewModel is not { } vm) return;
-        var (applied, url) = await GalleryDialogs.ShowSourceAsync(XamlRoot, vm.Online, vm.Online.Themes.Count, vm.OnlineError);
+        var (applied, url) = await GalleryDialogs.ShowSourceAsync(XamlRoot, vm.Online, vm.OnlineThemes.Count, vm.OnlineError);
         if (applied) await vm.SetSourceAsync(url);
     }
 

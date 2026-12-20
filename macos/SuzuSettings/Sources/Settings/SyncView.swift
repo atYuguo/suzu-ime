@@ -37,6 +37,7 @@ struct SyncPrompt: Equatable, Sendable {
 @MainActor
 final class SyncStore: ObservableObject {
     @Published var available = true
+    @Published var enabled = false
     @Published var error: String?
     @Published var myName = ""
     @Published var peers: [SyncPeer] = []
@@ -86,6 +87,7 @@ final class SyncStore: ObservableObject {
     }
 
     func refresh() { send(.init(action: "sync.state")) }
+    func setEnabled(_ on: Bool) { send(.init(action: "sync.enabled", accept: on)) }
     func setNearby(_ on: Bool) {
         nearbyOn = on
         searching = on
@@ -155,6 +157,7 @@ final class SyncStore: ObservableObject {
     }
 
     private func parse(_ o: [String: Any]) {
+        enabled = o["enabled"] as? Bool ?? false
         myName = o["name"] as? String ?? ""
         peers = (o["peers"] as? [[String: Any]] ?? []).map {
             SyncPeer(id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "",
@@ -221,6 +224,13 @@ struct SyncView: View {
                         .foregroundStyle(.secondary)
                 }
             } else {
+                Section {
+                    Toggle("局域网同步", isOn: Binding(get: { store.enabled }, set: store.setEnabled))
+                } footer: {
+                    Text("开启后允许已配对设备连接。关闭会停止监听和设备发现，保留配对记录。")
+                }
+            }
+            if store.available && store.enabled {
                 Section("本机") {
                     LabeledContent("设备名称") {
                         Text(store.myName).foregroundStyle(.secondary)

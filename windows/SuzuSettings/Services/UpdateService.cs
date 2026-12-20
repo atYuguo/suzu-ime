@@ -237,7 +237,7 @@ public static class UpdateService
 
     private static HttpClient CreateClient(SemVer? current)
     {
-        var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        var http = new HttpClient(new AuditedAccess.Gate()) { Timeout = TimeSpan.FromSeconds(30) };
         http.DefaultRequestHeaders.UserAgent.ParseAdd($"Suzu-Windows/{current?.ToString() ?? "0.0.0"}");
         return http;
     }
@@ -331,7 +331,7 @@ public static class UpdateService
     /// <summary>releases/latest 跳转（不跟过去）里的 tag。发布页本身跳过草稿与预发布，也不计入 API 次数。</summary>
     public static async Task<(string Tag, string Url)?> LatestTagFromReleasePageAsync(SemVer? current, CancellationToken ct)
     {
-        using var noRedirect = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(30) };
+        using var noRedirect = new HttpClient(new AuditedAccess.Gate(redirect: false)) { Timeout = TimeSpan.FromSeconds(30) };
         noRedirect.DefaultRequestHeaders.UserAgent.ParseAdd($"Suzu-Windows/{current?.ToString() ?? "0.0.0"}");
         using var head = new HttpRequestMessage(HttpMethod.Head, $"{RepoWeb}/releases/latest");
         using HttpResponseMessage resp = await noRedirect.SendAsync(head, ct);
@@ -473,7 +473,7 @@ public static class UpdateService
     {
         if (current is not { } cur) return 0;
         UpdateState state = LoadState(statePath);
-        if (!ShouldAutoCheck(state, now)) return 0;
+        if (!AuditedAccess.Internet || !ShouldAutoCheck(state, now)) return 0;
         ReleaseInfo? latest;
         try
         {

@@ -257,7 +257,18 @@ void TcpStream::finish(int ms) {
     close();
 }
 
+void TcpStream::interrupt() {
+    std::lock_guard<std::mutex> lk(close_mu_);
+    if (sock_ == intptr_t(SUZU_BAD_SOCK)) return;
+#if defined(_WIN32)
+    ::shutdown(S(sock_), SD_BOTH);
+#else
+    ::shutdown(S(sock_), SHUT_RDWR);
+#endif
+}
+
 void TcpStream::close() {
+    std::lock_guard<std::mutex> lk(close_mu_);
     if (sock_ != intptr_t(SUZU_BAD_SOCK)) {
         SUZU_CLOSE(S(sock_));
         sock_ = intptr_t(SUZU_BAD_SOCK);

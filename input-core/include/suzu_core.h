@@ -558,7 +558,7 @@ SUZU_CORE_API SuzuStatus suzu_sync_create(SuzuCore *core, const char *device_nam
                                           SuzuSyncCallback callback, void *user_data, SuzuSync **out);
 /* 停止监听并等进行中的配对、同步结束。 */
 SUZU_CORE_API void suzu_sync_destroy(SuzuSync *sync);
-/* 开始监听。优先用 port（建议固定的 SUZU_SYNC_PORT），被占用或为 0 时由系统选，*out_port 为实际端口（供 DNS-SD 广播）。 */
+/* 开始监听。优先用 port（建议固定的 SUZU_SYNC_PORT），为 0 时由系统选。指定的端口被占用时 Windows 返回错误，其他平台改由系统选，*out_port 为实际端口（供 DNS-SD 广播）。 */
 #define SUZU_SYNC_PORT 47321
 SUZU_CORE_API SuzuStatus suzu_sync_start(SuzuSync *sync, int32_t port, int32_t *out_port);
 /* {"id","name","platform","port"}；结果由 suzu_string_free 释放。 */

@@ -272,6 +272,22 @@ enum ThemeArchive {
         }
     }
 
+    /// 本地导入和在线安装共享检查。允许无签名时仍然拒绝错误的签名。
+    static func readForInstall(_ url: URL, listing: GalleryCatalog.Theme? = nil,
+                               allowUnsigned: Bool = AuditedAccess.allowUnsigned) throws -> Contents {
+        let contents = try read(url)
+        let signatures = [listing?.signature, contents.signature].compactMap { $0 }
+        if signatures.isEmpty {
+            guard allowUnsigned else { throw AuditedAccess.Denied.unsigned }
+        } else {
+            guard let digest = contents.packageDigest,
+                  listing?.packageDigest == nil || listing?.packageDigest == digest,
+                  signatures.allSatisfy({ ThemeVerification.verifySignature($0, digestHex: digest) })
+            else { throw OnlineGalleryError.signatureMismatch }
+        }
+        return contents
+    }
+
     static func read(_ url: URL) throws -> Contents {
         try workspace { root in
             guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= limit else { throw Failure.tooLarge }
@@ -313,9 +329,16 @@ enum ThemeArchive {
             }
             // 作者只用于展示；签名在包内 signature.txt，不计入指纹。绝不信任包内自称的 verified 字段
             let author = ThemeVerification.sanitizedAuthor((json["author"] as? String) ?? "")
-            let signature = (try? run("unzip", ["-p", "theme.zip", ThemeVerification.signatureFileName], in: root, limit: 4096))
-                .flatMap { String(data: $0, encoding: .utf8) }?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let entries = try run("unzip", ["-Z1", "theme.zip"], in: root, limit: 256 * 1024)
+            let present = String(decoding: entries, as: UTF8.self).split(separator: "\n")
+                .contains(Substring(ThemeVerification.signatureFileName))
+            var signature: String?
+            if present {
+                let bytes = try run("unzip", ["-p", "theme.zip", ThemeVerification.signatureFileName], in: root, limit: 4096)
+                let text = String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { throw OnlineGalleryError.signatureMismatch }
+                signature = text
+            }
             return Contents(
                 settings: settings,
                 images: images,
@@ -369,7 +392,7 @@ extension SettingsStore {
             defer { themeBusy = false }
             do {
                 let contents = try await Task.detached(priority: .userInitiated) {
-                    try ThemeArchive.read(url)
+                    try ThemeArchive.readForInstall(url)
                 }.value
                 guard appearance == current else {
                     notice(String(localized: "当前外观已更改，请重新导入"), .error)

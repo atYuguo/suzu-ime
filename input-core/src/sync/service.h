@@ -16,6 +16,7 @@
 #include <condition_variable>
 #include <functional>
 #include <map>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -90,6 +91,13 @@ private:
     int workers_ = 0;
     std::condition_variable workers_cv_;
     bool stopping_ = false;
+    std::set<TcpStream *> active_;
+    struct Connection {
+        Service & owner;
+        TcpStream * stream;
+        Connection(Service & service, TcpStream * socket);
+        ~Connection();
+    };
 };
 
 }  // namespace suzu::input::sync

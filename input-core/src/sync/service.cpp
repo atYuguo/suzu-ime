@@ -98,6 +98,17 @@ std::string Service::peers_json() {
     return o + "]";
 }
 
+Service::Connection::Connection(Service & service, TcpStream * socket) : owner(service), stream(socket) {
+    std::lock_guard<std::mutex> lk(owner.mu_);
+    if (owner.stopping_) stream = nullptr;
+    else owner.active_.insert(stream);
+}
+
+Service::Connection::~Connection() {
+    std::lock_guard<std::mutex> lk(owner.mu_);
+    owner.active_.erase(stream);
+}
+
 bool Service::start(int port, int * out_port, std::string * err) {
     if (!have_id_) {
         if (err) *err = "无法生成本机密钥";
@@ -107,8 +118,12 @@ bool Service::start(int port, int * out_port, std::string * err) {
         if (out_port) *out_port = listener_.port();
         return true;
     }
-    // 优先用给定端口（固定端口，对方换不了地址时也大概率连得上）；被占用就让系统挑一个
+#if defined(_WIN32)
+    // Windows 的入站许可只覆盖指定端口，不能换用其他端口。
+    if (!listener_.listen(port, err)) return false;
+#else
     if (!listener_.listen(port, err) && (port == 0 || !listener_.listen(0, err))) return false;
+#endif
     {
         std::lock_guard<std::mutex> lk(mu_);
         stopping_ = false;
@@ -123,6 +138,7 @@ void Service::stop() {
     {
         std::lock_guard<std::mutex> lk(mu_);
         stopping_ = true;
+        for (auto * stream : active_) stream->interrupt();
         for (auto & d : decisions_)
             if (d.second == 0) d.second = -1;
     }
@@ -195,6 +211,10 @@ bool Service::sync_now(const std::string & peer_id, const std::string & host_in,
     spawn([this, peer_id, targets] {
         std::string e;
         for (const auto & target : targets) {
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                if (stopping_) return;
+            }
             auto s = tcp_connect(target.first, target.second, 5000, &e);
             if (!s) continue;
             // 旧 IP 可能已分配给别的设备。只在握手和身份校验阶段回退，绝不重放已开始的同步。
@@ -215,6 +235,8 @@ bool Service::sync_now(const std::string & peer_id, const std::string & host_in,
 
 void Service::handle(std::unique_ptr<TcpStream> s, bool initiator, Mode mode, const std::string & expect_peer, bool as_host,
                      std::string * connect_error) {
+    Connection connection(*this, s.get());
+    if (!connection.stream) return;
     s->set_timeout(15000);
     Handshake h = initiator ? handshake_initiator(*s, id_, me_, mode) : handshake_responder(*s, id_, me_);
     if (!h.ok) {
@@ -451,6 +473,8 @@ bool Service::forget(const std::string & peer_id) {
                 std::string e;
                 auto s = tcp_connect(host, port, 2500, &e);
                 if (!s) return;
+                Connection connection(*this, s.get());
+                if (!connection.stream) return;
                 s->set_timeout(5000);
                 handshake_initiator(*s, id_, me_, Mode::Unpair);
                 s->finish(1000);

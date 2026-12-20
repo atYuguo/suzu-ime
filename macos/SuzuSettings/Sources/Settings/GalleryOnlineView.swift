@@ -32,7 +32,8 @@ struct OnlineStatusLine: View {
 /// 方寸画廊页标题栏右侧：“在线”开关与下载源设置
 struct GalleryOnlineHeaderControls: View {
     @ObservedObject var online: OnlineGallery
-    @AppStorage(OnlineGallery.modeKey) private var onlineMode = true
+    @AppStorage(AuditedAccess.internetKey, store: AuditedAccess.preferences) private var internet = false
+    @AppStorage(AuditedAccess.galleryKey, store: AuditedAccess.preferences) private var onlineMode = false
     @State private var showSource = false
 
     var body: some View {
@@ -40,6 +41,7 @@ struct GalleryOnlineHeaderControls: View {
             Toggle("在线画廊", isOn: $onlineMode)
                 .toggleStyle(.switch)
                 .controlSize(.small)
+                .disabled(!internet)
                 .help("浏览并下载在线画廊中的外观")
             Button {
                 showSource = true
@@ -47,6 +49,7 @@ struct GalleryOnlineHeaderControls: View {
                 Label("下载源", systemImage: "gearshape").labelStyle(.iconOnly)
             }
             .buttonStyle(.borderless)
+            .disabled(!internet || !onlineMode)
             .help("下载源")
             .popover(isPresented: $showSource, arrowEdge: .bottom) {
                 GallerySourcePopover(online: online)
@@ -64,7 +67,7 @@ private struct GallerySourcePopover: View {
     private var customURL: URL? {
         let t = custom.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: t), let scheme = url.scheme?.lowercased(),
-              scheme == "https" || scheme == "http", url.host() != nil else { return nil }
+              scheme == "https", url.host() != nil, url.user == nil, url.password == nil else { return nil }
         return url
     }
 
@@ -81,7 +84,7 @@ private struct GallerySourcePopover: View {
                 TextField("画廊索引地址（catalog.json）", text: $custom)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 320)
-                Text("填写画廊源里 catalog.json 的完整地址。只有带官方签名的外观才会显示官方标识。")
+                Text("填写画廊源里 catalog.json 的完整 HTTPS 地址。只有带官方签名的外观才会显示官方标识。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

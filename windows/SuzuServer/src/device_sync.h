@@ -3,8 +3,8 @@
 // 设备同步（ime-201）：服务进程持有 Rime，同步服务跑在这里；设置程序经控制通道读状态、发操作。
 // 照 macOS 的 DeviceSync.swift：
 //
-// - 用到同步功能才启动：已配对过设备，或设置程序打开了同步页。没用过的用户不监听、不广播。
-// - “发现附近的设备”开关默认关（打开后用户目录里有 suzu_sync/nearby_on）。开着时用 DNS-SD 广播
+// - 只在本机显式允许局域网同步后启动。打开页面、读取状态或已有旧版配对都不会开启监听。
+// - “发现附近的设备”开关默认关（打开后用户目录里有 suzu_sync/nearby_on.audited）。开着时用 DNS-SD 广播
 //   _suzu-sync._tcp（TXT 带设备 id 和平台），查找附近设备每次 30 秒就停，查到的地址留着供“立即同步”用；
 //   关着时既不广播也不查找，已配对的设备用核心记下的上次连通地址同步。
 // - 只读实例（同一账号的另一个登录会话）不启动同步。
@@ -40,8 +40,7 @@ class DeviceSync {
   DeviceSync(const DeviceSync&) = delete;
   DeviceSync& operator=(const DeviceSync&) = delete;
 
-  // 服务启动时：已配对过设备才启动
-  void StartIfPaired();
+  void StartIfEnabled();
   // 销毁核心之前调用：停掉广播、查找和同步服务（等进行中的会话结束）
   void Stop();
 
@@ -64,6 +63,7 @@ class DeviceSync {
   };
 
   bool EnsureStarted();
+  void StopLocked();
   void OnEvent(const std::string& event, const std::string& detail);
   void AddNotice(const std::string& peer, bool ok, const std::string& text, bool pair);
   std::string StateJson();
@@ -85,6 +85,7 @@ class DeviceSync {
   const std::string user_dir_;
   std::function<void()> on_config_applied_;
 
+  std::mutex lifecycle_;   // 串行化跨线程控制请求与停服，避免销毁仍在使用的同步句柄
   std::mutex mu_;   // 下面的状态
   SuzuSync* sync_ = nullptr;
   bool start_failed_ = false;

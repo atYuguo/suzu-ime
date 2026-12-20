@@ -494,12 +494,17 @@ void test_sync_service() {
     CHECK(a.start(0, &port, &err));
     CHECK(port > 0);
     {
-        // 想要的端口被占用时由系统另挑一个
+        // Windows 的防火墙规则只覆盖指定端口，其他平台仍可回退到系统分配的端口。
         FakeHost hx("", "");
         sy::Service other(fresh_dir("svc_port").u8string(), {"X", "macos"}, hx, [](const std::string &, const std::string &) {});
         int got = 0;
+#if defined(_WIN32)
+        CHECK(!other.start(port, &got, &err));
+        CHECK(got == 0);
+#else
         CHECK(other.start(port, &got, &err));
         CHECK(got > 0 && got != port);
+#endif
         other.stop();
     }
     const std::string id_a = field(a.identity_json(), "id"), id_b = field(b.identity_json(), "id");
@@ -635,6 +640,16 @@ void test_sync_service() {
     CHECK_EQ(b.peers_json(), std::string("[]"));
     a.stop();
     b.stop();
+
+    // 关闭后立即释放监听，并中断等待对方回应的连接。重新启用时可复用同一服务。
+    CHECK(a.start(0, &port, &err));
+    auto idle = sy::tcp_connect("127.0.0.1", port, 1000, &err);
+    CHECK(idle != nullptr);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    auto before_stop = std::chrono::steady_clock::now();
+    a.stop();
+    CHECK(std::chrono::steady_clock::now() - before_stop < std::chrono::seconds(3));
+    CHECK(!sy::tcp_connect("127.0.0.1", port, 500, &err));
 
     // 6. 前端在 pair_code 回调里立刻确认（不等）也要算数
     {
