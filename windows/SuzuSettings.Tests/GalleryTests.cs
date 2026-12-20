@@ -560,13 +560,44 @@ public sealed class GalleryViewModelTests : IDisposable
 
     private sealed class NoNetwork : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+        public int Requests { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Requests++;
             throw new HttpRequestException("offline");
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Missing_either_permission_keeps_gallery_local_and_silent(bool internet, bool gallery)
+    {
+        HardenedAccess.Set(HardenedAccess.Feature.Internet, internet);
+        HardenedAccess.Set(HardenedAccess.Feature.OnlineGallery, gallery);
+        _service.Status = (ControlStatus.Ok, FakeSettingsService.Info("writer") with { UserDir = Path.Combine(_dir, "user") });
+        var handler = new NoNetwork();
+        using var http = new HttpClient(handler);
+        var appearance = new AppearanceViewModel(_service, _feedback, new CountingBusy());
+        var online = new OnlineGallery(http, null, Path.Combine(_dir, "state"));
+        var vm = new GalleryViewModel(appearance, online, _feedback, new CountingBusy());
+
+        await vm.ActivateAsync(CancellationToken.None);
+        Assert.NotNull(vm.Library);
+        await vm.RefreshAccessAsync();
+        await vm.LoadOnlineAsync();
+        Assert.Equal(0, handler.Requests);
+        Assert.Empty(vm.OnlineError);
     }
 
     [Fact]
     public async Task Apply_goes_through_normalize_marks_active_and_prunes_old_images()
     {
+        // 已授权但服务器不可达时，仍应提示连接失败并允许使用本地外观。
+        HardenedAccess.Set(HardenedAccess.Feature.Internet, true);
+        HardenedAccess.Set(HardenedAccess.Feature.OnlineGallery, true);
         string user = Path.Combine(_dir, "user");
         _service.Status = (ControlStatus.Ok, FakeSettingsService.Info("writer") with { UserDir = user });
         using (JsonDocument doc = JsonDocument.Parse("""{"decorations_enabled":true,"background_image":"background-stale.png"}"""))
@@ -578,10 +609,13 @@ public sealed class GalleryViewModelTests : IDisposable
         File.WriteAllText(Path.Combine(user, "skins", "background-orphan.png"), "x");
 
         var appearance = new AppearanceViewModel(_service, _feedback, new CountingBusy()) { SaveDelay = TimeSpan.Zero };
-        var online = new OnlineGallery(new HttpClient(new NoNetwork()), null, Path.Combine(_dir, "state"));
+        var handler = new NoNetwork();
+        using var http = new HttpClient(handler);
+        var online = new OnlineGallery(http, null, Path.Combine(_dir, "state"));
         var vm = new GalleryViewModel(appearance, online, _feedback, new CountingBusy());
         await vm.ActivateAsync(CancellationToken.None);
         Assert.NotNull(vm.Library);
+        Assert.Equal(1, handler.Requests);
         Assert.Equal("无法连接画廊服务器", vm.OnlineError);
 
         await vm.ImportAsync(new[] { Path.Combine(AppContext.BaseDirectory, "Resources", "SakuraNap.zip") }, applySingle: false);
