@@ -15,15 +15,15 @@ public class UpdateServiceTests
        "assets":[{"name":"suzu-windows-v0.1.30-preview-x64.msi","size":1,"digest":null,"browser_download_url":"https://x/rc.msi"}]},
       {"tag_name":"Suzu-ime-v1.2.2","name":"","draft":true,"prerelease":false,"html_url":"https://x/draft",
        "assets":[{"name":"suzu-windows-v0.1.29-preview-x64.msi","size":1,"browser_download_url":"https://x/d.msi"}]},
-      {"tag_name":"Suzu-ime-v1.2.1","name":"Suzu IME v1.2.1","draft":false,"prerelease":false,
-       "html_url":"https://github.com/1zumiii/suzu-ime/releases/tag/Suzu-ime-v1.2.1","body":" 说明 ",
+      {"tag_name":"Audited-v1.2.1","name":"Suzu IME v1.2.1","draft":false,"prerelease":false,
+       "html_url":"https://github.com/atYuguo/suzu-ime/releases/tag/Audited-v1.2.1","body":" 说明 ",
        "assets":[
          {"name":"suzu-android-v1.2.1-arm64.apk","size":5,"browser_download_url":"https://x/a.apk"},
          {"name":"suzu-macos-v0.2.1-preview.pkg","size":5,"browser_download_url":"https://x/m.pkg"},
-         {"name":"suzu-windows-v0.1.21-preview-x64.msi","size":77247428,
+         {"name":"suzu-windows-v1.2.1-x64.exe","size":77247428,
           "digest":"sha256:3a4aaa0b4a12cf73d0dfda07aeb1c739fc1a4f254b9802d8fd2aced2a470f2a1",
-          "browser_download_url":"https://x/w121.msi"},
-         {"name":"suzu-windows-v0.1.21-preview-x64.msi.sha256","size":90,"browser_download_url":"https://x/w121.sha"}
+          "browser_download_url":"https://github.com/atYuguo/suzu-ime/releases/download/Audited-v1.2.1/suzu-windows-v1.2.1-x64.exe"},
+         {"name":"suzu-windows-v1.2.1-x64.exe.sha256","size":90,"browser_download_url":"https://x/w121.sha"}
        ]},
       {"tag_name":"Suzu-ime-v1.2.0","name":"Suzu IME v1.2.0","draft":false,"prerelease":false,"html_url":"https://x/120",
        "assets":[{"name":"suzu-windows-v0.1.20-preview-x64.msi","size":1,"browser_download_url":"https://x/w120.msi"}]}
@@ -40,13 +40,13 @@ public class UpdateServiceTests
     }
 
     [Fact]
-    public void Selects_highest_stable_windows_msi()
+    public void Selects_audited_windows_installer()
     {
         ReleaseInfo? r = UpdateService.SelectLatestWindowsRelease(ReleasesJson);
         Assert.NotNull(r);
-        Assert.Equal("0.1.21", r!.Version);
-        Assert.Equal("suzu-windows-v0.1.21-preview-x64.msi", r.AssetName);
-        Assert.Equal("https://x/w121.msi", r.AssetUrl);
+        Assert.Equal("1.2.1", r!.Version);
+        Assert.Equal("suzu-windows-v1.2.1-x64.exe", r.AssetName);
+        Assert.Equal("https://github.com/atYuguo/suzu-ime/releases/download/Audited-v1.2.1/suzu-windows-v1.2.1-x64.exe", r.AssetUrl);
         Assert.Equal(77247428, r.AssetSize);
         Assert.Equal("3a4aaa0b4a12cf73d0dfda07aeb1c739fc1a4f254b9802d8fd2aced2a470f2a1", r.AssetSha256);
         Assert.Equal("Suzu IME v1.2.1", r.Title);
@@ -54,10 +54,14 @@ public class UpdateServiceTests
     }
 
     [Theory]
-    [InlineData("https://github.com/1zumiii/suzu-ime/releases/tag/Suzu-ime-v1.9.0", "Suzu-ime-v1.9.0")]
+    [InlineData("https://github.com/atYuguo/suzu-ime/releases/tag/Audited-v1.9.0", "Audited-v1.9.0")]
+    [InlineData("https://github.com/atYuguo/suzu-ime/releases/tag/Suzu-ime-v1.9.0", null)]
+    [InlineData("https://github.com/1zumiii/suzu-ime/releases/tag/Audited-v1.9.0", null)]
+    [InlineData("https://github.com/atYuguo/suzu-ime/releases/tag/Audited-v1.9.0-beta", null)]
+    [InlineData("https://github.com/atYuguo/suzu-ime/releases/tag/Audited-v1.9", null)]
     [InlineData("https://github.com/other/repo/releases/tag/v9.0.0", null)]
-    [InlineData("https://github.com/1zumiii/suzu-ime/releases", null)]
-    [InlineData("http://github.com/1zumiii/suzu-ime/releases/tag/Suzu-ime-v1.9.0", null)]
+    [InlineData("https://github.com/atYuguo/suzu-ime/releases", null)]
+    [InlineData("http://github.com/atYuguo/suzu-ime/releases/tag/Audited-v1.9.0", null)]
     [InlineData(null, null)]
     public void Reads_tag_from_latest_release_redirect(string? url, string? tag)
     {
@@ -73,38 +77,60 @@ public class UpdateServiceTests
         Assert.Null(UpdateService.Sha256FromChecksumFile(""));
 
         ReleaseInfo? r = UpdateService.FallbackRelease(
-            "Suzu-ime-v1.9.0", "https://github.com/1zumiii/suzu-ime/releases/tag/Suzu-ime-v1.9.0", hex, 42);
+            "Audited-v1.9.0", "https://github.com/atYuguo/suzu-ime/releases/tag/Audited-v1.9.0", hex, 42);
         Assert.NotNull(r);
         Assert.Equal("1.9.0", r!.Version);
         Assert.Equal("suzu-windows-v1.9.0-x64.exe", r.AssetName);
-        Assert.Equal("https://github.com/1zumiii/suzu-ime/releases/download/Suzu-ime-v1.9.0/suzu-windows-v1.9.0-x64.exe", r.AssetUrl);
+        Assert.Equal("https://github.com/atYuguo/suzu-ime/releases/download/Audited-v1.9.0/suzu-windows-v1.9.0-x64.exe", r.AssetUrl);
         Assert.Equal(hex, r.AssetSha256);
         Assert.Equal(42, r.AssetSize);
         Assert.Equal("", r.Notes);
     }
 
     private static ReleaseInfo Rel(string v) =>
-        new("t", v, "t", "", "https://x", $"suzu-windows-v{v}-preview-x64.msi", "https://x/a.msi", 1, null);
+        UpdateService.FallbackRelease($"Audited-v{v}", $"{UpdateService.ReleasesPage}/tag/Audited-v{v}", new string('a', 64), 42)!;
 
     [Fact]
-    public void Prefers_the_exe_installer_and_newer_versions()
+    public void Only_accepts_matching_audited_assets()
     {
-        const string json = """
-            [
-              {"tag_name":"Suzu-ime-v1.3.1","name":"v1.3.1","draft":false,"prerelease":false,"html_url":"h","body":"",
-               "assets":[
-                 {"name":"suzu-windows-v0.1.29-preview-x64.exe.sha256","size":1,"browser_download_url":"https://x/s"},
-                 {"name":"suzu-windows-v0.1.29-preview-x64.msi","size":1,"browser_download_url":"https://x/m"},
-                 {"name":"suzu-windows-v0.1.29-preview-x64.exe","size":2,"browser_download_url":"https://x/e"}
-               ]},
-              {"tag_name":"Suzu-ime-v1.3.0","name":"v1.3.0","draft":false,"prerelease":false,"html_url":"h","body":"",
-               "assets":[{"name":"suzu-windows-v0.1.28-preview-x64.msi","size":1,"browser_download_url":"https://x/o"}]}
-            ]
-            """;
-        ReleaseInfo? r = UpdateService.SelectLatestWindowsRelease(json);
-        Assert.Equal("0.1.29", r!.Version);
-        Assert.Equal("suzu-windows-v0.1.29-preview-x64.exe", r.AssetName);
-        Assert.Equal("https://x/e", r.AssetUrl);
+        Assert.Equal("https://api.github.com/repos/atYuguo/suzu-ime/releases?per_page=20", UpdateService.ReleasesApi);
+        foreach (string invalid in new[]
+        {
+            ReleasesJson.Replace("Audited-v", "Suzu-ime-v"),
+            ReleasesJson.Replace("atYuguo", "1zumiii"),
+            ReleasesJson.Replace("atYuguo/suzu-ime/releases/download", "1zumiii/suzu-ime/releases/download"),
+            ReleasesJson.Replace("suzu-windows-v1.2.1", "suzu-windows-v9.2.1"),
+            ReleasesJson.Replace("-x64.exe", "-x64.msi"),
+            ReleasesJson.Replace("sha256:", "invalid:"),
+            ReleasesJson.Replace("sha256:3", "sha256:g"),
+            ReleasesJson.Replace("\"prerelease\":false", "\"prerelease\":true"),
+            ReleasesJson.Replace("\"draft\":false", "\"draft\":true"),
+        })
+            Assert.Null(UpdateService.SelectLatestWindowsRelease(invalid));
+        string newer = ReleasesJson.Replace("1.2.1", "9.0.0");
+        string mixed = ReleasesJson[..^1] + "," + newer[1..];
+        Assert.Equal("9.0.0", UpdateService.SelectLatestWindowsRelease(mixed)?.Version);
+        Assert.Equal("1.2.1", UpdateService.SelectLatestWindowsRelease(
+            ReleasesJson[..^1] + "," + newer[1..].Replace("Audited-v", "Suzu-ime-v"))?.Version);
+    }
+
+    [Fact]
+    public async Task Isolates_cached_installer_and_preserves_opt_out()
+    {
+        string dir = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            string path = Path.Combine(dir, "update_state.audited.json");
+            var old = Rel("9.0.0") with { AssetUrl = "https://example.com/other.exe" };
+            var state = new UpdateState { AutoCheckEnabled = false, CachedLatest = old, SkippedVersion = "9.0.0" };
+            UpdateService.SaveState(Path.Combine(dir, "update_state.json"), state);
+            Assert.Equal(new UpdateState { AutoCheckEnabled = false }, UpdateService.LoadState(path));
+            UpdateService.SaveState(path, state);
+            Assert.Null(UpdateService.LoadState(path).CachedLatest);
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                UpdateService.DownloadAsync(old, null, null, CancellationToken.None));
+        }
+        finally { Directory.Delete(dir, true); }
     }
 
     [Fact]

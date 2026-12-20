@@ -20,8 +20,10 @@ public readonly record struct SemVer(int Major, int Minor, int Patch) : ICompara
         if (string.IsNullOrEmpty(raw)) return null;
         Match m = Pattern.Match(raw);
         if (!m.Success) return null;
-        int patch = m.Groups[3].Success ? int.Parse(m.Groups[3].Value) : 0;
-        return new SemVer(int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), patch);
+        int patch = 0;
+        if (!int.TryParse(m.Groups[1].Value, out int major) || !int.TryParse(m.Groups[2].Value, out int minor) ||
+            (m.Groups[3].Success && !int.TryParse(m.Groups[3].Value, out patch))) return null;
+        return new SemVer(major, minor, patch);
     }
 
     public int CompareTo(SemVer other) =>
@@ -48,7 +50,7 @@ public sealed record ReleaseInfo(
     string? AssetSha256);
 
 /// <summary>
-/// 更新状态，存在 %LOCALAPPDATA%\Suzu\state\update_state.json。设置应用与 SuzuServer 的后台检查共用；
+/// 更新状态，存在 %LOCALAPPDATA%\Suzu\state\update_state.audited.json。设置应用与 SuzuServer 的后台检查共用；
 /// SuzuServer 只读 lastNotifiedVersion。
 /// </summary>
 public sealed record UpdateState
@@ -63,12 +65,14 @@ public sealed record UpdateState
 
 /// <summary>
 /// 低频更新检查：自动检查每天最多一次，查到新版本就在设置应用里标出来；系统通知每 3 天最多一次（不论哪个版本）；
-/// 用户可以跳过某个版本或关掉自动检查。macOS 的 AppUpdater 是 3 天查一次、同一版本 7 天提醒一次。下载后按 GitHub 给出的 SHA-256 摘要校验，再打开安装程序。
+/// 用户可以跳过某个版本或关掉自动检查。下载后按 GitHub 给出的 SHA-256 摘要校验，再打开安装程序。
 /// </summary>
 public static class UpdateService
 {
-    public const string ReleasesApi = "https://api.github.com/repos/1zumiii/suzu-ime/releases?per_page=20";
-    public const string ReleasesPage = "https://github.com/1zumiii/suzu-ime/releases";
+    private const string Repository = "atYuguo/suzu-ime";
+    public const string RepoWeb = "https://github.com/" + Repository;
+    public const string ReleasesApi = "https://api.github.com/repos/" + Repository + "/releases?per_page=20";
+    public const string ReleasesPage = RepoWeb + "/releases";
     public static readonly TimeSpan CheckInterval = TimeSpan.FromDays(1);
     public static readonly TimeSpan NotifyInterval = TimeSpan.FromDays(3);
 
@@ -112,7 +116,7 @@ public static class UpdateService
 
     public static string DefaultStatePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Suzu", "state",
-        DevReleasesApi() != null ? "update_state.dev.json" : "update_state.json");
+        DevReleasesApi() != null ? "update_state.dev.json" : "update_state.audited.json");
 
     public static string DownloadDir => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Suzu", "staging", "updates");
@@ -167,7 +171,7 @@ public static class UpdateService
                     ? digest[7..].ToLowerInvariant()
                     : null;
                 string title = Str(rel, "name");
-                best = new ReleaseInfo(
+                var candidate = new ReleaseInfo(
                     tag,
                     ver.ToString(),
                     title.Length > 0 ? title : tag,
@@ -177,6 +181,8 @@ public static class UpdateService
                     Str(a, "browser_download_url"),
                     a.TryGetProperty("size", out JsonElement sz) && sz.ValueKind == JsonValueKind.Number ? sz.GetInt64() : 0,
                     sha);
+                if (!Accepts(candidate)) continue;
+                best = candidate;
                 bestVer = ver;
             }
         }
@@ -197,7 +203,20 @@ public static class UpdateService
         {
             if (File.Exists(path))
             {
-                return JsonSerializer.Deserialize<UpdateState>(File.ReadAllText(path), JsonOptions) ?? new UpdateState();
+                var state = JsonSerializer.Deserialize<UpdateState>(File.ReadAllText(path), JsonOptions) ?? new UpdateState();
+                return state.CachedLatest is { } cached && !Accepts(cached) ? state with { CachedLatest = null } : state;
+            }
+            // 首次使用 Audited 只继承原版的自动检查偏好，忽略原版已有的下载地址。
+            if (Path.GetFileName(path) == "update_state.audited.json")
+            {
+                string legacy = Path.Combine(Path.GetDirectoryName(path) ?? "", "update_state.json");
+                if (File.Exists(legacy))
+                {
+                    using var doc = JsonDocument.Parse(File.ReadAllText(legacy));
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                        doc.RootElement.TryGetProperty("autoCheckEnabled", out var enabled) && enabled.ValueKind == JsonValueKind.False)
+                        return new UpdateState { AutoCheckEnabled = false };
+                }
             }
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
@@ -277,17 +296,13 @@ public static class UpdateService
 
     // ---------------------------------------------------------------- API 限流时的备用路径
 
-    public const string RepoWeb = "https://github.com/1zumiii/suzu-ime";
-    private const string ReleaseTagPath = "/1zumiii/suzu-ime/releases/tag/";
-
     /// <summary>发布页 releases/latest 跳转地址里的 tag；不是本仓库的发布页时返回 null。</summary>
     public static string? TagOfReleaseUrl(string? url)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? u) || u.Scheme != Uri.UriSchemeHttps || u.Host != "github.com") return null;
-        string path = u.AbsolutePath;
-        if (!path.StartsWith(ReleaseTagPath, StringComparison.Ordinal)) return null;
-        string tag = Uri.UnescapeDataString(path[ReleaseTagPath.Length..]);
-        return tag.Length == 0 || tag.Contains('/') ? null : tag;
+        const string prefix = ReleasesPage + "/tag/";
+        if (url == null || !url.StartsWith(prefix, StringComparison.Ordinal)) return null;
+        string tag = url[prefix.Length..];
+        return SemVer.Parse(tag) is { } version && tag == $"Audited-v{version}" ? tag : null;
     }
 
     /// <summary>.sha256 文件（“哈希  文件名”）里的哈希。</summary>
@@ -297,10 +312,18 @@ public static class UpdateService
         return first.Length == 64 && first.All(Uri.IsHexDigit) ? first.ToLowerInvariant() : null;
     }
 
-    /// <summary>三端版本号与 tag 一致（1.9.0 起），安装包名由版本号拼出：suzu-windows-v&lt;版本&gt;-x64.exe。</summary>
+    // API、缓存和下载入口共用同一套标签、附件和摘要规则。
+    private static bool Accepts(ReleaseInfo release)
+    {
+        if (DevReleasesApi() != null) return true;
+        if (release.AssetSha256 is not { Length: 64 } hash || !hash.All(Uri.IsHexDigit) ||
+            FallbackRelease(release.TagName, release.HtmlUrl, hash, release.AssetSize) is not { } expected) return false;
+        return release.Version == expected.Version && release.AssetName == expected.AssetName && release.AssetUrl == expected.AssetUrl;
+    }
+
     public static ReleaseInfo? FallbackRelease(string tag, string pageUrl, string? sha256, long size)
     {
-        if (SemVer.Parse(tag) is not { } ver) return null;
+        if (TagOfReleaseUrl(pageUrl) != tag || SemVer.Parse(tag) is not { } ver) return null;
         string name = $"suzu-windows-v{ver}-x64.exe";
         return new ReleaseInfo(tag, ver.ToString(), tag, "", pageUrl, name, $"{RepoWeb}/releases/download/{tag}/{name}", size, sha256);
     }
@@ -342,6 +365,7 @@ public static class UpdateService
     public static async Task<string> DownloadAsync(
         ReleaseInfo release, SemVer? current, IProgress<double>? progress, CancellationToken ct)
     {
+        if (!Accepts(release)) throw new InvalidDataException("更新来源或安装包摘要无效。");
         Directory.CreateDirectory(DownloadDir);
         string dest = Path.Combine(DownloadDir, Path.GetFileName(release.AssetName));
         string part = dest + ".part";

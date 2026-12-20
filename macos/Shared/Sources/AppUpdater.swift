@@ -69,15 +69,24 @@ struct UpdateState: Codable, Equatable, Sendable {
     var skippedVersion: String?
     var cachedLatest: GitHubReleaseInfo?
 
-    /// 测试构建指向本机假发布服务时，状态写到另一份文件，不动真实的更新状态
-    static var fileName: String { AppUpdater.devReleasesAPI == nil ? "update_state.json" : "update_state.dev.json" }
+    // 分开保存两个发布渠道的缓存，首次启动只继承原版的自动检查偏好。
+    static var fileName: String { AppUpdater.devReleasesAPI == nil ? "update_state.audited.json" : "update_state.dev.json" }
 
     static func load(from userDataDir: URL) -> UpdateState {
         let url = userDataDir.appendingPathComponent(fileName)
-        guard let data = try? Data(contentsOf: url) else { return UpdateState() }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode(UpdateState.self, from: data)) ?? UpdateState()
+        if let data = try? Data(contentsOf: url), var state = try? decoder.decode(UpdateState.self, from: data) {
+            if let cached = state.cachedLatest, !AppUpdater.accepts(cached) { state.cachedLatest = nil }
+            return state
+        }
+        struct Preference: Decodable { let autoCheckEnabled: Bool }
+        if AppUpdater.devReleasesAPI == nil,
+           let data = try? Data(contentsOf: userDataDir.appendingPathComponent("update_state.json")),
+           let old = try? decoder.decode(Preference.self, from: data) {
+            return UpdateState(autoCheckEnabled: old.autoCheckEnabled)
+        }
+        return UpdateState()
     }
 
     func save(to userDataDir: URL) {
@@ -117,7 +126,9 @@ enum AppUpdaterError: LocalizedError {
 }
 
 enum AppUpdater {
-    static let githubReleasesAPI = URL(string: "https://api.github.com/repos/1zumiii/suzu-ime/releases?per_page=20")!
+    private static let repository = "atYuguo/suzu-ime"
+    static let repoWebURL = "https://github.com/\(repository)"
+    static let githubReleasesAPI = URL(string: "https://api.github.com/repos/\(repository)/releases?per_page=20")!
     /// 实际查询的发布列表地址。正式构建固定为 GitHub；Debug 构建可用环境变量 SUZU_DEV_RELEASES_API
     /// （只认本机地址，例如 http://127.0.0.1:8766/releases）换成本机假发布服务，走查“检查更新 → 弹窗 → 下载安装”。
     static var releasesAPI: URL { devReleasesAPI ?? githubReleasesAPI }
@@ -132,7 +143,7 @@ enum AppUpdater {
         #endif
         return nil
     }
-    static let releasesPageURL = URL(string: "https://github.com/1zumiii/suzu-ime/releases")!
+    static let releasesPageURL = URL(string: "\(repoWebURL)/releases")!
     static let stateChangedNotification = Notification.Name("izumiii.suzu.inputmethod.Suzu.updateStateChanged")
 
     /// 自动检查间隔：每天最多一次
@@ -233,6 +244,7 @@ enum AppUpdater {
                 assetSHA256: sha256,
                 publishedAt: rel.published_at
             )
+            guard accepts(info) else { continue }
             if best == nil || info.version > best!.version {
                 best = info
             }
@@ -278,14 +290,12 @@ enum AppUpdater {
 
     // MARK: - API 限流时的备用路径
 
-    static let repoWebURL = "https://github.com/1zumiii/suzu-ime"
-    private static let releaseTagPath = "/1zumiii/suzu-ime/releases/tag/"
-
     /// 发布页 releases/latest 跳转地址里的 tag；不是本仓库的发布页时返回 nil。
     static func tagOfReleaseURL(_ url: URL) -> String? {
-        guard url.scheme == "https", url.host == "github.com", url.path.hasPrefix(releaseTagPath) else { return nil }
-        let tag = String(url.path.dropFirst(releaseTagPath.count))
-        return tag.isEmpty || tag.contains("/") ? nil : tag
+        let tag = url.lastPathComponent
+        guard let version = SemanticVersion.parse(tag), tag == "Audited-v\(version)",
+              url.absoluteString == "\(repoWebURL)/releases/tag/\(tag)" else { return nil }
+        return tag
     }
 
     /// .sha256 文件（“哈希  文件名”）里的哈希。
@@ -295,9 +305,18 @@ enum AppUpdater {
         return hex.count == 64 && hex.allSatisfy({ $0.isHexDigit }) ? hex : nil
     }
 
-    /// 三端版本号与 tag 一致（1.9.0 起），安装包名由版本号拼出：suzu-macos-v<版本>.pkg
+    /// API、缓存和下载入口共用同一套标签、附件和摘要规则。
+    static func accepts(_ release: GitHubReleaseInfo) -> Bool {
+        if devReleasesAPI != nil { return true }
+        guard let digest = release.assetSHA256, digest.count == 64, digest.allSatisfy({ $0.isHexDigit }),
+              let expected = fallbackRelease(tag: release.tagName, pageURL: release.htmlURL, sha256: digest, size: release.assetSize)
+        else { return false }
+        return release.version == expected.version && release.assetName == expected.assetName
+            && release.assetURL.absoluteString == expected.assetURL.absoluteString
+    }
+
     static func fallbackRelease(tag: String, pageURL: URL, sha256: String?, size: Int64) -> GitHubReleaseInfo? {
-        guard let ver = SemanticVersion.parse(tag) else { return nil }
+        guard tagOfReleaseURL(pageURL) == tag, let ver = SemanticVersion.parse(tag) else { return nil }
         let name = "suzu-macos-v\(ver.description).pkg"
         guard let assetURL = URL(string: "\(repoWebURL)/releases/download/\(tag)/\(name)") else { return nil }
         return GitHubReleaseInfo(tagName: tag, version: ver, title: tag, notes: "", htmlURL: pageURL,
@@ -346,6 +365,7 @@ enum AppUpdater {
         release: GitHubReleaseInfo,
         progress: @escaping @Sendable (Int64, Int64) -> Void
     ) async throws -> URL {
+        guard accepts(release) else { throw AppUpdaterError.integrityMismatch }
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("izumiii.suzu.settings/updates", isDirectory: true)
         try FileManager.default.createDirectory(at: caches, withIntermediateDirectories: true)

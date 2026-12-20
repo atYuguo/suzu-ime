@@ -1,0 +1,152 @@
+name: Audited desktop release
+
+on:
+  push:
+    tags:
+      - 'Audited-v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audited-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.repository == 'atYuguo/suzu-ime' && github.event.created && !github.event.deleted
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      commit: ${{ steps.check.outputs.commit }}
+      base: ${{ steps.check.outputs.base }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: check
+        name: Verify source, Audited tip and both installer versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^Audited-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          version="${GITHUB_REF_NAME#Audited-v}"
+          commit="$(git rev-parse HEAD)"
+          test "$commit" = "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")"
+          test "$commit" = "$(git rev-parse refs/remotes/origin/Audited)"
+          base="$(git rev-parse "refs/tags/Suzu-ime-v$version^{commit}")"
+          git merge-base --is-ancestor "$base" "$commit"
+          test "$version" = "$(tr -d '[:space:]' < windows/Installer/version.txt)"
+          grep -Fxq "project(SuzuInput VERSION $version LANGUAGES C CXX Swift)" macos/CMakeLists.txt
+          printf 'version=%s\ncommit=%s\nbase=%s\n' "$version" "$commit" "$base" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: validate
+    uses: ./.github/workflows/windows-client.yml
+
+  macos:
+    needs: validate
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      IME_DEPS: ${{ github.workspace }}/ime-deps
+      VERSION: ${{ needs.validate.outputs.version }}
+      SUZU_SIGN_IDENTITY: '-'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch pinned input engine, headers and Rime configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun --find actool
+          ninja --version
+          mkdir -p "$IME_DEPS"
+          bash input-core/scripts/fetch_librime.sh "$IME_DEPS"
+          bash input-core/scripts/fetch_native_headers.sh "$IME_DEPS"
+          git clone --depth 1 --branch b11632 https://github.com/ggml-org/llama.cpp.git "$IME_DEPS/llama.cpp"
+          test "$(git -C "$IME_DEPS/llama.cpp" rev-parse HEAD)" = 62df1815bc053066761f4eac58e288f23778e164
+          ref="$(tr -d '[:space:]' < android/trime/rime-suzu.ref)"
+          [[ "$ref" =~ ^[a-f0-9]{40}$ ]]
+          git init -q "$IME_DEPS/rime-suzu"
+          git -C "$IME_DEPS/rime-suzu" fetch --depth=1 --no-tags https://github.com/1zumiii/rime-suzu.git "$ref"
+      - name: Build and test Apple Silicon apps
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -G Ninja -S macos -B tmp/build-macos -DCMAKE_BUILD_TYPE=Release \
+            "-DSUZU_RIME_CONFIG_DIR=$IME_DEPS/rime-suzu" \
+            "-DSUZU_BOOST_SOURCE_DIR=$IME_DEPS/boost-1.92.0"
+          cmake --build tmp/build-macos --parallel 3
+          ctest --test-dir tmp/build-macos --output-on-failure
+          app=tmp/build-macos/Suzu.app/Contents
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = "$VERSION"
+          for item in rime_ice.schema.yaml rime_ice.dict.yaml dict_pack.lock; do
+            test -s "$app/SharedSupport/$item"
+          done
+          test -d "$app/SharedSupport/cn_dicts"
+      - name: Package with ad hoc app signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash macos/scripts/package_release.sh --local
+          cd tmp/release-macos
+          pkg="suzu-macos-v$VERSION.pkg"
+          mv "Suzu-$VERSION.pkg" "$pkg"
+          shasum -a 256 "$pkg" > "$pkg.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-installer-arm64
+          path: tmp/release-macos/suzu-macos-v*
+          if-no-files-found: error
+
+  publish:
+    needs: [validate, windows, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+      COMMIT: ${{ needs.validate.outputs.commit }}
+      BASE: ${{ needs.validate.outputs.base }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-installer-x64
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-installer-arm64
+          path: dist
+      - name: Verify the exact release assets
+        working-directory: dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in "suzu-windows-v$VERSION-x64.exe" "suzu-macos-v$VERSION.pkg"; do
+            test -s "$file"
+            sha256sum "$file" | diff -u "$file.sha256" -
+          done
+      - name: Publish both installers together
+        working-directory: dist
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$COMMIT"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/Audited" --jq .sha)" = "$COMMIT"
+          win="suzu-windows-v$VERSION-x64.exe"
+          mac="suzu-macos-v$VERSION.pkg"
+          cat > notes.md <<EOF
+          基于 [Suzu IME v$VERSION](https://github.com/1zumiii/suzu-ime/commit/$BASE) 的独立桌面构建。此版本的应用更新来自 $GITHUB_REPOSITORY 的 Audited 发布。
+
+          [构建源码](https://github.com/$GITHUB_REPOSITORY/tree/$COMMIT) · [相对上游的改动](https://github.com/$GITHUB_REPOSITORY/compare/$BASE...$COMMIT) · [构建记录](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
+
+          Windows x64 安装器未签名。macOS 适用于 Apple Silicon，应用使用临时签名，PKG 未签名且未公证。首次切换请手动安装并重新启动输入法。安装前可用同名 .sha256 文件核对完整性。
+          EOF
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
+            --title "Suzu IME Audited v$VERSION" --notes-file notes.md \
+            "$win" "$win.sha256" "$mac" "$mac.sha256"

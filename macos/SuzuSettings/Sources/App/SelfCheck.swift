@@ -547,7 +547,7 @@ func checkRangeDownloader(in parent: URL) throws {
     configuration.protocolClasses = [FakeRangeServer.self]
     let size = 20 * 1_048_576
     var payload = Data(count: size)
-    payload.withUnsafeMutableBytes { buffer in
+    payload.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
         for index in stride(from: 0, to: size, by: 4096) { buffer[index] = UInt8(truncatingIfNeeded: index / 4096 &* 31) }
     }
     let destination = parent.appendingPathComponent("range-check-\(UUID().uuidString).bin")

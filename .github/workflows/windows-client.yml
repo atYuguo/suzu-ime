@@ -2,6 +2,7 @@ name: Windows Client
 
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -14,11 +15,13 @@ jobs:
   macos-protocol-and-core:
     name: Mac 协议与共享核心真依赖测试
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
       IME_DEPS: ${{ github.workspace }}/ime-deps
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: 构建并测试 SuzuProtocol（独立 CMake 工程）
         run: |
@@ -31,6 +34,7 @@ jobs:
           mkdir -p "$IME_DEPS"
           bash input-core/scripts/fetch_librime.sh "$IME_DEPS"
           git clone --depth 1 --branch b11632 https://github.com/ggml-org/llama.cpp.git "$IME_DEPS/llama.cpp"
+          test "$(git -C "$IME_DEPS/llama.cpp" rev-parse HEAD)" = 62df1815bc053066761f4eac58e288f23778e164
           bash input-core/scripts/fetch_native_headers.sh "$IME_DEPS"
 
       - name: 构建 Mac 真依赖 input-core 并运行 CTest
@@ -42,22 +46,29 @@ jobs:
   windows-real-core:
     name: Windows x64 真依赖核心与单引擎测试
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
       IME_DEPS: ${{ github.workspace }}/ime-deps
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: 获取 Windows 端 input-core 依赖（librime 1.18.0 / llama.cpp b11632）
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force "$env:IME_DEPS" | Out-Null
           powershell -NoProfile -ExecutionPolicy Bypass -File input-core/scripts/fetch_librime_win.ps1 -DepsRoot "$env:IME_DEPS"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git clone --depth 1 --branch b11632 https://github.com/ggml-org/llama.cpp.git "$env:IME_DEPS/llama.cpp"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((git -C "$env:IME_DEPS/llama.cpp" rev-parse HEAD) -ne "62df1815bc053066761f4eac58e288f23778e164") {
+            throw "Unexpected llama.cpp revision"
+          }
 
       - name: 缓存 boost 1.92.0 头文件（原生管线用）
-        uses: actions/cache@v4
+        if: github.ref_type != 'tag' # 发布构建始终由下载脚本核验压缩包
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ime-deps/boost-1.92.0
           key: boost-1.92.0-headers
@@ -70,10 +81,16 @@ jobs:
         shell: pwsh
         env:
           VULKAN_VERSION: 1.4.363.0
+          VULKAN_SHA256: 94a82d378f7a5e3e54c9db7d2fb7016af136e14ac0a18dbf0f2f67a36352d141
         run: |
-          curl.exe -o $env:RUNNER_TEMP/VulkanSDK-Installer.exe -L "https://sdk.lunarg.com/sdk/download/${env:VULKAN_VERSION}/windows/vulkansdk-windows-X64-${env:VULKAN_VERSION}.exe"
-          & "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" --accept-licenses --default-answer --confirm-command install
+          curl.exe -fL --retry 3 -o $env:RUNNER_TEMP/VulkanSDK-Installer.exe "https://sdk.lunarg.com/sdk/download/${env:VULKAN_VERSION}/windows/vulkansdk-windows-X64-${env:VULKAN_VERSION}.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installer = "$env:RUNNER_TEMP\VulkanSDK-Installer.exe"
+          if ((Get-FileHash -Algorithm SHA256 -Path $installer).Hash -ne $env:VULKAN_SHA256) {
+            throw "Unexpected Vulkan SDK installer SHA-256"
+          }
+          $proc = Start-Process -FilePath $installer -ArgumentList '--accept-licenses --default-answer --confirm-command install' -PassThru -Wait
+          if ($proc.ExitCode -ne 0) { exit $proc.ExitCode }
           Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\${env:VULKAN_VERSION}"
           Add-Content $env:GITHUB_PATH "C:\VulkanSDK\${env:VULKAN_VERSION}\bin"
 
@@ -96,7 +113,7 @@ jobs:
           powershell -NoProfile -Command "$t = Get-Content -Raw tmp/rime_llm_imports.txt; $i = $t.IndexOf('delay load imports'); if ($i -lt 0 -or $t.Substring(0, $i) -match 'vulkan-1\.dll' -or $t.Substring($i) -notmatch 'vulkan-1\.dll') { exit 1 }" || exit /b 1
           ctest --test-dir tmp/build-core-real-x64 --output-on-failure || exit /b 1
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-real-core-x64
           path: |
@@ -109,7 +126,9 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: 配置、构建并运行 x64 协议与传输测试（正式默认关闭测试开关）
         shell: cmd
@@ -137,7 +156,7 @@ jobs:
             if ($text -match $forbidden) { throw "Forbidden TIP import matched: $forbidden" }
           }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-native-x64
           path: |
@@ -148,7 +167,7 @@ jobs:
             tmp/build-win-x64/tests/integration/win_ipc_client.exe
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-server-testflags-x64
           path: tmp/build-win-x64-test/SuzuServer/SuzuServer.exe
@@ -159,7 +178,9 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: 配置、构建并运行 x86 协议与传输测试
         shell: cmd
@@ -185,7 +206,7 @@ jobs:
             if ($text -match $forbidden) { throw "Forbidden TIP import matched: $forbidden" }
           }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-native-x86
           path: |
@@ -197,30 +218,32 @@ jobs:
     name: Windows 跨进程集成、桌面输入端到端、设置壳与 NSIS 安装程序
     runs-on: windows-2022
     needs: [windows-native-x64, windows-native-x86, windows-real-core]
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '8.0.x'
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-native-x64
           path: tmp/build-win-x64
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-server-testflags-x64
           path: tmp/build-win-x64-test/SuzuServer
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-native-x86
           path: tmp/build-win-x86
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-real-core-x64
           path: tmp/build-core-real-x64
@@ -234,9 +257,18 @@ jobs:
         shell: pwsh
         run: |
           dotnet publish windows/SuzuSettings/SuzuSettings.csproj -c Release -r win-x64 --self-contained true -p:Platform=x64 -o tmp/build-settings-x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet publish windows/SuzuSettings/SuzuSettings.csproj -c Release -r win-x64 --self-contained true -p:Platform=x64 -p:SuzuEnableTestCli=true -o tmp/build-settings-x64-test
 
-      - name: 汇集分架构产物、真核心与 VC 运行库
+      - name: 取锁定的 Rime 方案
+        shell: bash
+        run: |
+          ref="$(tr -d '[:space:]' < android/trime/rime-suzu.ref)"
+          [[ "$ref" =~ ^[a-f0-9]{40}$ ]]
+          git init -q tmp/rime-suzu
+          git -C tmp/rime-suzu fetch --depth=1 --no-tags https://github.com/1zumiii/rime-suzu.git "$ref"
+
+      - name: 汇集分架构产物、真核心、VC 运行库、方案和白霜词库
         shell: pwsh
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File windows/Installer/stage_artifacts.ps1 `
@@ -244,7 +276,12 @@ jobs:
             -X86BuildDir tmp/build-win-x86 `
             -SettingsOutDir tmp/build-settings-x64 `
             -CoreDir tmp/build-core-real-x64 `
+            -RimeSuzuRepo tmp/rime-suzu `
             -StageDir tmp/stage-win
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($file in @("rime_ice.schema.yaml", "rime_ice.dict.yaml", "dict_pack.lock", "cn_dicts")) {
+            if (-not (Test-Path "tmp/stage-win/share/$file")) { throw "Missing Rime resource: $file" }
+          }
 
       - name: 检查正式包 SuzuServer 拒绝 --stall-ping（退出码==2）
         shell: pwsh
@@ -276,7 +313,7 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File windows/Installer/build_installer.ps1 `
             -StageDir tmp/stage-win -OutDir tmp/build-installer
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-installer-x64
           path: tmp/build-installer/suzu-windows-v*
