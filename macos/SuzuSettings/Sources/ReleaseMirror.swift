@@ -2,7 +2,9 @@ import Foundation
 
 /// 主站失败后依次试 Cloudflare 和 EdgeOne。校验值由本机或 Hardened 名录给出。
 enum ReleaseMirror {
-    private static let hosts = ["download.suzu-ime.com", "mirror.suzu-ime.com"]
+    private static var hosts: [String] {
+        NetworkRoutes.shared.snapshot.orderedMirrorEndpoints().map(\.host)
+    }
 
     static func isMirror(_ url: URL?) -> Bool {
         guard let host = url?.host else { return false }

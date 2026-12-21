@@ -487,6 +487,27 @@ void TestAsyncDecodeAcrossDeactivate() {
     EXPECT(skin.HasWidget());
   }
 
+  // 连接销毁后立即复用已解码帧。同名文件被替换后不能沿用旧图。
+  {
+    auto cache = std::make_shared<CandidateSkin::Cache>();
+    {
+      CandidateSkin first(cache);
+      first.BeginSync(cfg, user_dir, hwnd, kTestSkinMsg);
+      EXPECT(PumpSkin(first, cfg, hwnd));
+      EXPECT(first.HasWidget());
+    }
+    CandidateSkin next(cache);
+    EXPECT(next.BeginSync(cfg, user_dir, hwnd, kTestSkinMsg));
+    EXPECT(next.HasWidget());
+    Sleep(20);
+    EXPECT(WriteTestPng(widget, 0x70));
+    CandidateSkin changed(cache);
+    changed.BeginSync(cfg, user_dir, hwnd, kTestSkinMsg);
+    EXPECT(!changed.HasWidget());
+    EXPECT(PumpSkin(changed, cfg, hwnd));
+    EXPECT(changed.HasWidget());
+  }
+
   // 可选：SUZU_TEST_USER_DIR 指向真实用户目录时，用其中的外观与图片再走一遍
   wchar_t real[MAX_PATH]{};
   if (GetEnvironmentVariableW(L"SUZU_TEST_USER_DIR", real, MAX_PATH) > 0) {
@@ -507,6 +528,35 @@ void TestAsyncDecodeAcrossDeactivate() {
 
 }  // namespace
 
+void TestCommentSplit() {
+  AppearanceConfig cfg;
+  EXPECT(cfg.show_comment && cfg.show_comment_text && cfg.show_model_badge);
+  EXPECT(!cfg.show_preedit);
+  EXPECT(Parse(R"({"show_preedit":true})").show_preedit);
+  CommentParts p = SplitComment(L"shang \u25C7", cfg);
+  EXPECT(p.text == L"shang");
+  EXPECT(p.marks == L"\u25C7");
+  p = SplitComment(L"\u2756 \u25C7\uFE0E", cfg);
+  EXPECT(p.text.empty());
+  EXPECT(p.marks == L"\u2756\u25C7\uFE0E");
+
+  cfg = Parse(R"({"show_comment":false})");
+  p = SplitComment(L"shang \u25C7", cfg);
+  EXPECT(p.text.empty() && p.marks.empty());
+
+  cfg = Parse(R"({"show_comment_text":false})");
+  EXPECT(cfg.show_comment && !cfg.show_comment_text);
+  p = SplitComment(L"shang \u25C7", cfg);
+  EXPECT(p.text.empty());
+  EXPECT(p.marks == L"\u25C7");
+
+  cfg = Parse(R"({"show_model_badge":false})");
+  EXPECT(cfg.show_comment && !cfg.show_model_badge);
+  p = SplitComment(L"shang \u25C7", cfg);
+  EXPECT(p.text == L"shang");
+  EXPECT(p.marks.empty());
+}
+
 int main() {
   TestOldFileCompat();
   TestKeyIsolation();
@@ -520,6 +570,7 @@ int main() {
   TestFrameGeometry();
   TestWidgetAndShadowGeometry();
   TestShadowMask();
+  TestCommentSplit();
   TestBadgeLayout();
   TestAnimationFrames();
   TestAsyncDecodeAcrossDeactivate();

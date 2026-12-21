@@ -20,8 +20,12 @@ public sealed class SettingsService : ISettingsService
         {
             if (TryLaunchSiblingServer())
             {
-                await Task.Delay(700);
-                reply = await ControlClient.InvokeAsync(_pipeName, "status.get");
+                // 连不上时控制接口 300 ms 内就返回；服务启动要多久不定，每 300 ms 再试，最多约 6 秒
+                for (int i = 0; i < 20 && reply.Status == ControlStatus.ConnectFailed; i++)
+                {
+                    await Task.Delay(300);
+                    reply = await ControlClient.InvokeAsync(_pipeName, "status.get");
+                }
             }
         }
         if (reply.Status != ControlStatus.Ok || string.IsNullOrEmpty(reply.ResultJson))
@@ -42,7 +46,8 @@ public sealed class SettingsService : ISettingsService
                 SharedDir: root.TryGetProperty("shared_dir", out var vs) ? vs.GetString() ?? "" : "",
                 UserDir: root.TryGetProperty("user_dir", out var vu) ? vu.GetString() ?? "" : "",
                 ModelsDir: root.TryGetProperty("models_dir", out var vm) ? vm.GetString() ?? "" : "",
-                LogsDir: root.TryGetProperty("logs_dir", out var vl) ? vl.GetString() ?? "" : "");
+                LogsDir: root.TryGetProperty("logs_dir", out var vl) ? vl.GetString() ?? "" : "",
+                ActiveShuangpin: root.TryGetProperty("active_shuangpin", out var vsp) && vsp.TryGetInt32(out int sp) ? sp : -1);
             return (ControlStatus.Ok, info);
         }
         catch
@@ -210,7 +215,7 @@ public sealed class SettingsService : ISettingsService
         ControlInvokeReply reply = await ControlClient.InvokeAsync(_pipeName, "ai.set_enabled", payload);
         return reply.Status == ControlStatus.Ok && reply.ActionStatus == 0
             ? (true, null)
-            : (false, reply.ResultJson ?? reply.Status.ToString());
+            : (false, reply.ResultJson ?? reply.ErrorDetail ?? reply.Status.ToString());
     }
 
     public async Task<(bool Ok, string? Error)> ResetAiBreakerAsync()
@@ -218,7 +223,7 @@ public sealed class SettingsService : ISettingsService
         ControlInvokeReply reply = await ControlClient.InvokeAsync(_pipeName, "ai.reset_breaker");
         return reply.Status == ControlStatus.Ok && reply.ActionStatus == 0
             ? (true, null)
-            : (false, reply.ResultJson ?? reply.Status.ToString());
+            : (false, reply.ResultJson ?? reply.ErrorDetail ?? reply.Status.ToString());
     }
 
     public async Task<List<ModelCatalogItem>?> ListModelsAsync()
@@ -271,7 +276,7 @@ public sealed class SettingsService : ISettingsService
         ControlInvokeReply reply = await ControlClient.InvokeAsync(_pipeName, "models.install_staged", payload, 30000);
         return reply.Status == ControlStatus.Ok && reply.ActionStatus == 0
             ? (true, null)
-            : (false, reply.ResultJson ?? reply.Status.ToString());
+            : (false, reply.ResultJson ?? reply.ErrorDetail ?? reply.Status.ToString());
     }
 
     public async Task<(bool Ok, string? Error)> ActivateModelAsync(string modelId)
@@ -280,7 +285,7 @@ public sealed class SettingsService : ISettingsService
         ControlInvokeReply reply = await ControlClient.InvokeAsync(_pipeName, "models.activate", payload);
         return reply.Status == ControlStatus.Ok && reply.ActionStatus == 0
             ? (true, null)
-            : (false, reply.ResultJson ?? reply.Status.ToString());
+            : (false, reply.ResultJson ?? reply.ErrorDetail ?? reply.Status.ToString());
     }
 
     public async Task<(bool Ok, string? Error)> RemoveModelAsync(string modelId)
@@ -353,7 +358,7 @@ public sealed class SettingsService : ISettingsService
             }
             catch (Exception ex) { Trace.TraceWarning("migration.execute 响应解析失败：" + ex.Message); }
         }
-        return new MigrationExecuteResult(false, 0, 0, reply.ResultJson ?? reply.Status.ToString());
+        return new MigrationExecuteResult(false, 0, 0, reply.ResultJson ?? reply.ErrorDetail ?? reply.Status.ToString());
     }
 
     public async Task<(bool Ok, string? Error)> TriggerDeployAsync()
@@ -361,7 +366,7 @@ public sealed class SettingsService : ISettingsService
         ControlInvokeReply reply = await ControlClient.InvokeAsync(_pipeName, "core.deploy");
         return reply.Status == ControlStatus.Ok && reply.ActionStatus == 0
             ? (true, null)
-            : (false, reply.ResultJson ?? reply.Status.ToString());
+            : (false, reply.ResultJson ?? reply.ErrorDetail ?? reply.Status.ToString());
     }
 
     public async Task<(bool Ok, string? Error)> TriggerSyncAsync()
@@ -369,7 +374,7 @@ public sealed class SettingsService : ISettingsService
         ControlInvokeReply reply = await ControlClient.InvokeAsync(_pipeName, "core.sync");
         return reply.Status == ControlStatus.Ok && reply.ActionStatus == 0
             ? (true, null)
-            : (false, reply.ResultJson ?? reply.Status.ToString());
+            : (false, reply.ResultJson ?? reply.ErrorDetail ?? reply.Status.ToString());
     }
 
     // ---------------------------------------------------------------- 方寸绘境的图片

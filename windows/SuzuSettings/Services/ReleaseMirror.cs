@@ -3,7 +3,7 @@ namespace SuzuSettings.Services;
 /// <summary>镜像只提供文件。模型、语法和词库的校验值由本机或 Hardened 名录给出。</summary>
 internal static class ReleaseMirror
 {
-    private static readonly string[] Hosts = { "download.suzu-ime.com", "mirror.suzu-ime.com" };
+    private static IEnumerable<string> Hosts => NetworkRoutes.Shared.Snapshot.OrderedMirrorEndpoints().Select(NetworkRoutes.Host);
 
     internal static bool IsMirror(Uri? uri) => uri != null && Hosts.Contains(uri.Host);
     internal static bool ValidHash(string? sha) => sha is { Length: 64 } && sha.All(char.IsAsciiHexDigit);

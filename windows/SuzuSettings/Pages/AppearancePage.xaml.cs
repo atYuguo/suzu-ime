@@ -53,7 +53,7 @@ public sealed partial class AppearancePage : Page
     /// <summary>“跟随系统”时预览按设置程序当前的深浅色画。</summary>
     private void SyncSystemTheme()
     {
-        if (ViewModel != null) ViewModel.SystemIsDark = ActualTheme == ElementTheme.Dark;
+        if (ViewModel != null) ViewModel.SystemIsDark = ThemeBrushes.IsDark(this);
     }
 
     // ---------------------------------------------------------------- 预览
@@ -74,9 +74,11 @@ public sealed partial class AppearancePage : Page
         if (Backdrop == null || BackdropBox == null) return;
         Backdrop.Background = BackdropBox.SelectedIndex switch
         {
-            1 => new SolidColorBrush(Color.FromArgb(0xFF, 0xF3, 0xF3, 0xF3)),
+            1 => new SolidColorBrush(Color.FromArgb(0xFF, 0xE8, 0xE5, 0xDD)),
             2 => new SolidColorBrush(Color.FromArgb(0xFF, 0x24, 0x24, 0x24)),
-            _ => (Brush)Application.Current.Resources["LayerOnMicaBaseAltFillColorDefaultBrush"],
+            _ => ThemeBrushes.IsDark(this)
+                ? (Brush)Application.Current.Resources["LayerOnMicaBaseAltFillColorDefaultBrush"]
+                : new SolidColorBrush(Color.FromArgb(0xFF, 0xE8, 0xE5, 0xDD)),
         };
     }
 

@@ -41,7 +41,7 @@ public sealed partial class ShellViewModel : ObservableObject, IFeedbackService,
     private string _currentTag = "appearance";
 
     /// <summary>这些页面的内容自动同步，不需要“刷新”；服务离线时仍然显示，好让用户连上后重试。</summary>
-    private static readonly HashSet<string> NoRefreshTags = new(StringComparer.Ordinal) { "features", "shortcuts", "mapping", "workshop", "migration" };
+    private static readonly HashSet<string> NoRefreshTags = new(StringComparer.Ordinal) { "features", "shortcuts", "mapping", "workshop", "migration", "about" };
 
     public bool ShowRefresh => _offlineMessage != null || !NoRefreshTags.Contains(CurrentTag);
 
@@ -66,25 +66,28 @@ public sealed partial class ShellViewModel : ObservableObject, IFeedbackService,
     /// <summary>更新检查。为 null 时不显示新版本标记（单测、开发时直接运行）。</summary>
     public IUpdater? Updater { get; init; }
 
-    /// <summary>有新版本时导航里“状态与诊断”上的标记。</summary>
+    /// <summary>有新版本时导航里“关于”上的标记。</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasUpdateBadge))]
+    [NotifyPropertyChangedFor(nameof(UpdateBannerText))]
     private string _updateBadgeVersion = "";
 
     public bool HasUpdateBadge => UpdateBadgeVersion.Length > 0;
+
+    public string UpdateBannerText => UpdateBadgeVersion.Length > 0 ? $"更新到 v{UpdateBadgeVersion}" : "";
 
     /// <summary>白霜词库有新版本时导航里“词库”上的标记。</summary>
     [ObservableProperty]
     private bool _hasDictUpdateBadge;
 
-    /// <summary>按状态文件刷新新版本标记（后台检查、状态页的检查和跳过都会改这个文件）。</summary>
+    /// <summary>按状态文件刷新新版本标记（后台检查、关于页的检查和跳过都会改这个文件）。</summary>
     public void RefreshUpdateBadge()
     {
         if (Updater == null) return;
         UpdateBadgeVersion = UpdateService.AvailableUpdate(Updater.LoadState(), Updater.InstalledVersion)?.Version ?? "";
     }
 
-    /// <summary>打开设置时到了检查时间就顺手查一次（每天最多一次），查到新版本只标出来，不弹通知。</summary>
+    /// <summary>打开设置时距上次检查满一天才自动检查，查到新版本只标出来，不弹通知。</summary>
     public async Task CheckUpdateIfDueAsync()
     {
         if (!HardenedAccess.Internet || Updater?.InstalledVersion == null) return;
@@ -195,9 +198,10 @@ public sealed partial class ShellViewModel : ObservableObject, IFeedbackService,
         }
     }
 
-    /// <summary>首次显示窗口时调用：先同步服务状态。</summary>
+    /// <summary>首次显示窗口时调用：读取本机线路偏好并同步服务状态。</summary>
     public async Task InitializeAsync()
     {
+        NetworkRoutes.Shared.BindDefault();
         RefreshUpdateBadge();
         _ = CheckUpdateIfDueAsync();
         await RefreshStatusAsync();

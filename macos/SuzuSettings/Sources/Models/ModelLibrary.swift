@@ -85,8 +85,6 @@ struct ModelLibrary: Sendable {
     }
 
     private static let grammarFilename = "wanxiang-lts-zh-hans.gram"
-    /// 模型的下载源：HuggingFace 和 hf-mirror，按测速结果排序。
-    private static let modelHosts = [URL(string: "https://huggingface.co")!, URL(string: "https://hf-mirror.com")!]
     private static let grammarDownload = URL(string: "https://github.com/amzxyz/rime-wanxiang-data/releases/download/LTS/\(grammarFilename)")!
     var root: URL { userDataDir.appendingPathComponent(".suzu-models", isDirectory: true) }
     private var selectionURL: URL { root.appendingPathComponent("selection") }
@@ -259,12 +257,13 @@ struct ModelLibrary: Sendable {
 
         let files = Files(directory: staging)
         let total = Double(model.size + model.vocab_size)
-        // 先给每个源测速，快的排前面；一个源失败就换下一个。文件都按目录里的 SHA-256 校验，镜像同样可信。
-        let candidates = Self.modelHosts.map {
+        let routes = NetworkRoutes.shared.snapshot
+        let candidates = routes.modelOrigins.map {
             $0.appendingPathComponent(model.repo).appendingPathComponent("resolve")
                 .appendingPathComponent(model.revision).appendingPathComponent(model.file)
         }
-        let sources = await RangeDownloader.orderBySpeed(candidates)
+        let sources = routes.config.modelRoute == .auto && routes.lastProbedAt == nil
+            ? await RangeDownloader.orderBySpeed(candidates) : candidates
         try await Self.downloadVerified(sources, to: files.weights, size: model.size, sha256: model.sha256) {
             progress(Double($0) / total)
         }

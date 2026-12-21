@@ -67,7 +67,7 @@ public sealed record UpdateState
 }
 
 /// <summary>
-/// 低频更新检查：自动检查每天最多一次，查到新版本就在设置应用里标出来；系统通知每 3 天最多一次（不论哪个版本）；
+/// 低频更新检查：自动检查每天最多一次，查到新版本就在设置应用里标出来；同一版本的系统通知每 3 天最多一次；
 /// 用户可以跳过某个版本或关掉自动检查。下载后按 GitHub 给出的 SHA-256 摘要校验，再打开安装程序。
 /// </summary>
 public static class UpdateService
@@ -133,8 +133,10 @@ public static class UpdateService
     {
         if (SemVer.Parse(release.Version) is not { } v || !(v > current)) return false;
         if (state.SkippedVersion == release.Version) return false;
-        // 通知冷却不分版本：3 天内发过就不再发，新版本只在设置应用里标出
-        return state.LastNotifiedAt is not { } at || now - at >= NotifyInterval;
+        // 同一新版本 3 天内不重复系统通知；发布更高的新版本（例如热修）时不受旧版冷却限制
+        if (state.LastNotifiedVersion == release.Version && state.LastNotifiedAt is { } at)
+            return now - at >= NotifyInterval;
+        return true;
     }
 
     public static ReleaseInfo? AvailableUpdate(UpdateState state, SemVer? current)
@@ -495,7 +497,7 @@ public static class UpdateService
     }
 }
 
-/// <summary>状态页用到的更新操作。默认实现见 <see cref="GitHubUpdater"/>，单测用假实现。</summary>
+/// <summary>“关于”页用到的更新操作。默认实现见 <see cref="GitHubUpdater"/>，单测用假实现。</summary>
 public interface IUpdater
 {
     SemVer? InstalledVersion { get; }

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import os
 import UserNotifications
@@ -5,11 +6,12 @@ import UserNotifications
 // MARK: - 后台低频更新检查与温和通知
 
 @MainActor
-final class UpdateNotifier {
+final class UpdateNotifier: NSObject, UNUserNotificationCenterDelegate {
     static let shared = UpdateNotifier()
 
     private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Suzu", category: "updater")
     private var started = false
+    private var checking = false
     private var timer: Timer?
     private var userDataDir: URL?
 
@@ -19,6 +21,7 @@ final class UpdateNotifier {
         guard !started else { return }
         started = true
         self.userDataDir = userDataDir
+        UNUserNotificationCenter.current().delegate = self
         refreshCachedBadge()
 
         // 监听设置应用更新状态变化（例如用户点了跳过、开关或手动检查）
@@ -28,13 +31,39 @@ final class UpdateNotifier {
             Task { @MainActor in self?.refreshCachedBadge() }
         }
 
+        // 电脑从睡眠唤醒后延迟 15 秒补查（仍受每日检查间隔限制）
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+                self?.checkIfDue()
+            }
+        }
+
         // 启动后延迟 30 秒再做第一次节流检查，不拖慢冷启动
         DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
             self?.checkIfDue()
         }
-        // 进程长驻时每 6 小时轮询一次是否到达每日检查窗口
-        timer = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in
+        // 进程长驻时每小时轮询一次，由 AppUpdater.shouldAutoCheck 按 24 小时判断到期，避免卡边界隔次跳过
+        timer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.checkIfDue() }
+        }
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .list]
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        guard response.notification.request.identifier.hasPrefix("suzu.update.") else { return }
+        await MainActor.run {
+            SuzuApp.openSettingsApp(showUpdate: true)
         }
     }
 
@@ -45,24 +74,22 @@ final class UpdateNotifier {
     }
 
     private func checkIfDue() {
-        guard let dir = userDataDir else { return }
+        // 唤醒回调和定时器可能先后到达，复用正在进行的检查。
+        guard !checking, let dir = userDataDir else { return }
         let state = UpdateState.load(from: dir)
         let now = Date()
         guard HardenedAccess.internet, AppUpdater.shouldAutoCheck(state: state, now: now) else { return }
 
         let current = AppUpdater.currentVersion
-        Task.detached(priority: .utility) { [weak self] in
+        checking = true
+        Task(priority: .utility) {
+            defer { checking = false }
             do {
                 let latest = try await AppUpdater.fetchLatestRelease(currentVersion: current)
-                await MainActor.run {
-                    self?.handleResult(latest: latest, userDataDir: dir, current: current)
-                }
+                handleResult(latest: latest, userDataDir: dir, current: current)
             } catch {
                 // 后台检查静默失败，不打扰用户
-                let msg = error.localizedDescription
-                await MainActor.run {
-                    self?.logger.debug("Background update check skipped: \(msg)")
-                }
+                logger.debug("Background update check skipped: \(error.localizedDescription)")
             }
         }
     }
@@ -96,7 +123,7 @@ final class UpdateNotifier {
                 guard granted else { return }
                 let content = UNMutableNotificationContent()
                 content.title = String(localized: "Suzu 有新版本 v\(ver)")
-                content.body = String(localized: "打开「Suzu 设置 → 状态与诊断」即可下载安装。")
+                content.body = String(localized: "点击查看更新说明并下载安装。")
                 let req = UNNotificationRequest(
                     identifier: "suzu.update.\(ver)",
                     content: content,
@@ -105,6 +132,34 @@ final class UpdateNotifier {
                 try await center.add(req)
             } catch {
                 self?.logger.debug("Notification delivery failed: \(error.localizedDescription)")
+            }
+        }
+    }
+}
+
+extension SuzuApp {
+    static func openSettingsApp(showUpdate: Bool = false) {
+        let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Suzu", category: "settings")
+        let helperURL = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Helpers/SuzuSettings.app", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: helperURL.path) else {
+            log.error("SuzuSettings.app not found at \(helperURL.path)")
+            active?.showNotice("未找到 Suzu 设置应用", duration: 1.8)
+            return
+        }
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        if showUpdate {
+            config.arguments = ["--show-update"]
+        }
+        NSWorkspace.shared.openApplication(at: helperURL, configuration: config) { _, error in
+            if let error {
+                Task { @MainActor in
+                    log.error("Failed to open SuzuSettings.app: \(error.localizedDescription)")
+                    active?.showNotice("无法打开 Suzu 设置", duration: 1.8)
+                }
+            } else if showUpdate {
+                AppUpdater.postOpenUpdateSheet()
             }
         }
     }

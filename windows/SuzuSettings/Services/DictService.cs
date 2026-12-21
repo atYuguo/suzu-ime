@@ -457,10 +457,13 @@ public sealed class DictService : IDictService
         try
         {
             await DownloadVerifiedAsync(uri, zip, remote.Size, remote.Sha256, cancellationToken);
-            // ExtractToDirectory 拒绝解压到目标目录以外的条目
+            // 校验通过后再到后台解压，避免大词库挡住设置界面。
             string extracted = Path.Combine(dir, "pack");
-            ZipFile.ExtractToDirectory(zip, extracted);
-            File.Delete(zip);
+            await Task.Run(() =>
+            {
+                ZipFile.ExtractToDirectory(zip, extracted);
+                File.Delete(zip);
+            }, cancellationToken);
             return extracted;
         }
         catch

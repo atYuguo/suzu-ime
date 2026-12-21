@@ -150,6 +150,7 @@ public sealed partial class DynamicSettingsViewModel : PageViewModelBase
             }
             OnPropertyChanged(nameof(CanResetDefaults));
             UpdateDependencies();
+            UpdateRawPreeditShown();
             return;
         }
 
@@ -264,13 +265,19 @@ public sealed partial class DynamicSettingsViewModel : PageViewModelBase
         SaveResult res = await _service.SaveSettingsAsync(changes);
         if (res.Ok)
         {
-            // 成功不弹提示：改动即生效，值就显示在控件上。
             foreach (var kv in changes) _saved[kv.Key] = kv.Value;
             _snapshots.ApplySaved(changes);
-            if (ChangesFuzzyRules(changes.Keys))
+            // 数字框显示的可能还是编辑中的文本。只在服务端确认后提示实际写入值。
+            if (changes.Count == 1 &&
+                Fields.OfType<NumberFieldViewModel>().FirstOrDefault(f => changes.ContainsKey(f.Path)) is { } number &&
+                number.TryCollect(out var current) && Equals(current, changes[number.Path]))
+            {
+                Feedback.Show(FeedbackSeverity.Success, "已保存", $"{number.Label} {current}");
+            }
+            if (ChangesFuzzyRules(changes.Keys) || ChangesShuangpinPreedit(changes.Keys))
             {
                 var (ok, error) = await _service.TriggerDeployAsync();
-                if (!ok) Feedback.Show(FeedbackSeverity.Error, "音对已保存，请重新部署", error ?? "输入法服务没有响应。");
+                if (!ok) Feedback.Show(FeedbackSeverity.Error, "设置已保存，请重新部署", error ?? "输入法服务没有响应。");
             }
             return;
         }
@@ -314,6 +321,15 @@ public sealed partial class DynamicSettingsViewModel : PageViewModelBase
             || (keys.Contains(FuzzyPreferencePath) && _saved.Keys.Any(k => IsPair(k) && On(k)));
     }
 
+    private const string ShuangpinSchemePath = "suzu_shuangpin/scheme";
+    private const string ShuangpinRawPreeditPath = "suzu_shuangpin/raw_preedit";
+
+    /// <summary>双拼时改“显示按键字母”要换编码显示规则，重新部署才生效；全拼时只保存。</summary>
+    private bool ChangesShuangpinPreedit(IEnumerable<string> changed) =>
+        changed.Contains(ShuangpinRawPreeditPath)
+        && _saved.TryGetValue(ShuangpinSchemePath, out object? v)
+        && v is IConvertible c && c.ToDouble(System.Globalization.CultureInfo.InvariantCulture) != 0;
+
     /// <summary>本页有没有和默认值不同的字段。“恢复默认”按钮据此启用。</summary>
     public bool CanResetDefaults => Fields.Any(f => !f.IsDefault);
 
@@ -339,6 +355,7 @@ public sealed partial class DynamicSettingsViewModel : PageViewModelBase
         }
         foreach (SettingFieldViewModel f in fields)
         {
+            if (!f.IsShown) continue;
             if (f is BoolFieldViewModel b && b.Path.StartsWith(InlineOptionPrefix, StringComparison.Ordinal) &&
                 host != null && b.Meta.Group == host.Meta.Group && !b.HasGroupHeader)
             {
@@ -356,6 +373,7 @@ public sealed partial class DynamicSettingsViewModel : PageViewModelBase
 
     partial void OnFieldsChanged(ObservableCollection<SettingFieldViewModel> value)
     {
+        UpdateRawPreeditShown(rebuild: false);
         DisplayFields = BuildDisplayFields(value);
         OnPropertyChanged(nameof(DisplayFields));
         OnPropertyChanged(nameof(CanResetDefaults));

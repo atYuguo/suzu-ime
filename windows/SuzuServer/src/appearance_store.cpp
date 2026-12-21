@@ -110,7 +110,10 @@ constexpr NumberSpec kBehaviorNumbers[] = {
     {"page_size", 3, 9, 5, true},
 };
 constexpr BoolSpec kBehaviorBools[] = {
+    {"show_preedit", false},
     {"show_comment", true},
+    {"show_comment_text", true},
+    {"show_model_badge", true},
 };
 constexpr EnumSpec kBehaviorEnums[] = {
     {"layout", "horizontal", "|horizontal|vertical|"},
@@ -593,6 +596,44 @@ uint32_t WriteAppearanceJson(const std::string& user_dir_utf8,
 
   out_result_json = "{\"saved\":true}";
   return SUZU_OK;
+}
+
+void MigrateLegacyShowPreedit(const std::string& user_dir_utf8) {
+  if (user_dir_utf8.empty()) return;
+  const std::filesystem::path dir = std::filesystem::u8path(user_dir_utf8);
+  std::error_code ec;
+  // 新用户由 MarkNewUserForDefaultTheme 标记，保持默认 show_preedit = false
+  if (std::filesystem::exists(dir / ".default-theme-pending", ec)) return;
+  const std::filesystem::path p = dir / "suzu_appearance.json";
+  const bool has_appearance = std::filesystem::exists(p, ec);
+  const bool has_install = std::filesystem::exists(dir / "installation.yaml", ec);
+  if (!has_appearance && !has_install) return;
+
+  if (!has_appearance) {
+    std::string ignored;
+    (void)WriteAppearanceJson(user_dir_utf8, R"({"show_preedit":true})", ignored);
+    return;
+  }
+
+  std::ifstream in(p, std::ios::binary);
+  if (!in) return;
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  in.close();
+  const std::string content = ss.str();
+  JsonKV kv;
+  std::string perr;
+  if (!suzu::input::json::parse_flat_object(content, &kv, &perr)) return;
+  for (const auto& item : kv) {
+    if (item.first == "show_preedit") return;
+  }
+  const size_t close = content.rfind('}');
+  if (close == std::string::npos) return;
+  const std::string prefix = kv.empty() ? R"("show_preedit":true)" : R"(,"show_preedit":true)";
+  std::string updated = content;
+  updated.insert(close, prefix);
+  std::string ignored;
+  (void)WriteAppearanceJson(user_dir_utf8, updated, ignored);
 }
 
 }  // namespace suzu::win::server

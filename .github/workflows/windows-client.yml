@@ -165,6 +165,7 @@ jobs:
             tmp/build-win-x64/SuzuSetup/SuzuSetup.exe
             tmp/build-win-x64/SuzuControl/SuzuControl.dll
             tmp/build-win-x64/tests/integration/win_ipc_client.exe
+            tmp/build-win-x64/tests/integration/win_render_test.exe
           if-no-files-found: error
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -212,6 +213,7 @@ jobs:
           path: |
             tmp/build-win-x86/SuzuTIP/SuzuTIP.dll
             tmp/build-win-x86/tests/integration/win_ipc_client.exe
+            tmp/build-win-x86/tests/integration/win_render_test.exe
           if-no-files-found: error
 
   windows-integration-and-installer:
@@ -303,6 +305,15 @@ jobs:
             -StageDir tmp/stage-win `
             -TestSettingsOutDir tmp/build-settings-x64-test `
             -TestFlagsServerExe tmp/build-win-x64-test/SuzuServer/SuzuServer.exe
+
+      - name: 验证 x86 和 x64 候选窗绘制、断线回退与重连
+        shell: pwsh
+        run: |
+          $clients = @(
+            'tmp/build-win-x64/tests/integration/win_render_test.exe'
+            'tmp/build-win-x86/tests/integration/win_render_test.exe'
+          )
+          ./windows/tests/integration/render_test.ps1 -Server tmp/build-win-x64/SuzuServer/SuzuServer.exe -Clients $clients
 
       - name: 编译 NSIS 安装程序（不执行安装）
         shell: pwsh

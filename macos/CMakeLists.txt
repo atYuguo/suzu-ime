@@ -10,7 +10,7 @@
 cmake_minimum_required(VERSION 3.20)
 set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "")
 set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING "")
-project(SuzuInput VERSION 2.2.0.1 LANGUAGES C CXX Swift)
+project(SuzuInput VERSION 2.3.0.1 LANGUAGES C CXX Swift)
 
 # macOS 系统版本字段使用三段。构建号将补丁号与 Hardened 修订号各占 16 位，
 # 设置页、安装包与更新检查则从 SuzuReleaseVersion 读取完整版本。
@@ -70,6 +70,7 @@ set(SUZU_INPUT_SOURCES
   SuzuInput/Sources/Input/HostContextReader.swift
   SuzuInput/Sources/Input/HostTextEstimate.swift
   SuzuInput/Sources/Input/SuzuInputController.swift
+  SuzuInput/Sources/Input/SchemaSettingsCache.swift
   SuzuInput/Sources/Input/InputActivity.swift
   SuzuInput/Sources/Input/CaretTracker.swift
   SuzuInput/Sources/Input/CursorSwap.swift
@@ -89,6 +90,7 @@ set(SUZU_SETTINGS_SOURCES
   SuzuSettings/Sources/Settings/ReleaseNotes.swift
   SuzuSettings/Sources/Settings/Components.swift
   SuzuSettings/Sources/Settings/AppearanceView.swift
+  SuzuSettings/Sources/Settings/CandidatePreviewBar.swift
   SuzuSettings/Sources/Settings/SkinImport.swift
   SuzuSettings/Sources/Settings/SkinStore.swift
   SuzuSettings/Sources/Settings/ThemeArchive.swift
@@ -115,7 +117,9 @@ set(SUZU_SETTINGS_SOURCES
   SuzuSettings/Sources/Dicts/DeletedWordsSheet.swift
   SuzuSettings/Sources/Settings/ShortcutsView.swift
   SuzuSettings/Sources/Settings/StatusView.swift
+  SuzuSettings/Sources/Settings/AboutView.swift
   SuzuSettings/Sources/Settings/SyncView.swift
+  Shared/Sources/NetworkRoutes.swift
   SuzuSettings/Sources/ReleaseMirror.swift
   SuzuSettings/Sources/Models/ModelLibrary.swift
   SuzuSettings/Sources/Models/RangeDownloader.swift

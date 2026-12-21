@@ -26,11 +26,13 @@
 #include <suzu/win/transport/pipe_server.h>
 
 #include "control_dispatcher.h"
+#include "render_service.h"
 #include "core_bridge.h"
 #include "core_queue.h"
 #include "glyph_scan.h"
 #include "server_locks.h"
 #include "server_lifecycle.h"
+#include "server_util.h"
 #include "tray_icon.h"
 #include "device_sync.h"
 #include "update_check.h"
@@ -64,45 +66,6 @@ BOOL WINAPI ConsoleCtrlHandler(DWORD ctrl_type) {
   return FALSE;
 }
 
-std::string GenerateInstanceId() {
-  const DWORD pid = GetCurrentProcessId();
-  const ULONGLONG ticks = GetTickCount64();
-  LARGE_INTEGER qpc{};
-  QueryPerformanceCounter(&qpc);
-  std::ostringstream oss;
-  oss << "suzu-" << pid << "-" << ticks << "-" << qpc.QuadPart;
-  return oss.str();
-}
-
-std::wstring GetServerExeDir() {
-  wchar_t buf[MAX_PATH * 4]{};
-  DWORD n = GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));
-  if (n == 0 || n >= std::size(buf)) {
-    return {};
-  }
-  return std::filesystem::path(buf).parent_path().wstring();
-}
-
-std::wstring GetDefaultSharedDir() {
-  const std::wstring dir = GetServerExeDir();
-  if (dir.empty()) {
-    return {};
-  }
-  return (std::filesystem::path(dir) / L"share").wstring();
-}
-
-void SendError(PipeConnection& conn,
-               uint32_t request_id,
-               ErrorCode code,
-               const std::string& detail) {
-  ErrorResponse err{code, detail};
-  std::vector<uint8_t> payload;
-  if (EncodeErrorResponse(err, payload) == ErrorCode::kOk) {
-    conn.SendFrame(static_cast<uint16_t>(MessageType::kErrorResponse),
-                   request_id, payload, 2000);
-  }
-}
-
 template <typename Fn>
 bool RunOnCoreQueue(CoreQueue& queue, Fn&& fn) {
   auto prom = std::make_shared<std::promise<void>>();
@@ -122,6 +85,24 @@ bool RunOnCoreQueue(CoreQueue& queue, Fn&& fn) {
   }
   return true;
 }
+
+// 设置页的控制请求在核心队列上最多等这么久（比设置程序的 5 秒超时短）。核心线程在部署、同步、
+// 扫描已删除的词时可能一占几十秒：一直等的话设置页每个请求都 5 秒超时，处理线程全卡在这里，
+// 16 个管道连接槽占满后连不走队列的请求也进不来。超时就回“正忙”，还没开始的请求不再执行。
+constexpr auto kControlQueueWait = std::chrono::milliseconds(4000);
+// 限制同时在核心队列里等待/被放弃的控制任务数量，避免轮询把输入队列（128）挤满。
+constexpr int kMaxInflightControls = 4;
+std::atomic<int> g_inflight_controls{0};
+
+struct QueuedControl {
+  std::string action;
+  std::string payload_json;
+  uint32_t status_code = 0;
+  std::string result_json;
+  bool ran = false;
+  std::atomic<bool> abandoned{false};
+  ~QueuedControl() { g_inflight_controls.fetch_sub(1); }
+};
 
 void HandleConnection(PipeConnection& conn,
                       ChannelKind allowed_channel,
@@ -303,18 +284,63 @@ void HandleConnection(PipeConnection& conn,
                                [&]() { dispatcher.TriggerSyncUserData(); });
         }
         if (request_deploy) {
-          (void)core_queue.Enqueue([&]() { dispatcher.TriggerDeployAsync(); });
+          if (!core_queue.Enqueue([&]() { dispatcher.TriggerDeployAsync(); })) {
+            std::fprintf(stderr, "[suzu_server] stage=control deploy_enqueue_failed action=%s\n",
+                         ctrl_req.action.c_str());
+            std::fflush(stderr);
+          }
         }
       } else {
-        const bool queued = RunOnCoreQueue(core_queue, [&]() {
-          dispatcher.DispatchOnQueue(ctrl_req.action, ctrl_req.payload_json,
-                                     ctrl_resp.status_code,
-                                     ctrl_resp.result_json);
+        if (g_inflight_controls.fetch_add(1) >= kMaxInflightControls) {
+          g_inflight_controls.fetch_sub(1);
+          std::fprintf(stderr, "[suzu_server] stage=control inflight_limit action=%s\n",
+                       ctrl_req.action.c_str());
+          std::fflush(stderr);
+          SendError(conn, req_id, ErrorCode::kServerNotReady,
+                    "输入法正忙（正在部署或同步），请稍后重试");
+          continue;
+        }
+        // 任务只持有共享状态：超时返回后它仍可能在核心线程上跑，不能引用这里的局部变量
+        auto job = std::make_shared<QueuedControl>();
+        job->action = ctrl_req.action;
+        job->payload_json = ctrl_req.payload_json;
+        auto done = std::make_shared<std::promise<void>>();
+        std::future<void> fut = done->get_future();
+        const ControlDispatcher* disp = &dispatcher;
+        const bool queued = core_queue.Enqueue([job, done, disp]() {
+          if (!job->abandoned.load()) {
+            disp->DispatchOnQueue(job->action, job->payload_json,
+                                  job->status_code, job->result_json);
+            job->ran = true;
+          }
+          done->set_value();
         });
         if (!queued) {
           SendError(conn, req_id, ErrorCode::kQueueFull, "core queue full");
           continue;
         }
+        if (fut.wait_for(kControlQueueWait) != std::future_status::ready) {
+          job->abandoned.store(true);
+          std::fprintf(stderr, "[suzu_server] stage=control queue_busy action=%s\n", job->action.c_str());
+          std::fflush(stderr);
+          SendError(conn, req_id, ErrorCode::kServerNotReady,
+                    "输入法正忙（正在部署或同步），请稍后重试");
+          continue;
+        }
+        try {
+          fut.get();
+        } catch (...) {
+          SendError(conn, req_id, ErrorCode::kInternalError,
+                    "服务正在退出，请求未执行");
+          continue;
+        }
+        if (!job->ran) {
+          SendError(conn, req_id, ErrorCode::kInternalError,
+                    "请求未能执行");
+          continue;
+        }
+        ctrl_resp.status_code = job->status_code;
+        ctrl_resp.result_json = std::move(job->result_json);
       }
       std::vector<uint8_t> out_payload;
       if (EncodeControlResponse(ctrl_resp, out_payload) != ErrorCode::kOk) {
@@ -995,14 +1021,13 @@ int RunServerMain(int argc, wchar_t** argv) {
       RunOnCoreQueue(core_queue, [&]() { dispatcher.TriggerSyncUserData(); });
     };
     tc.on_notification_click = [settings_exe]() {
-      ShellExecuteW(nullptr, L"open", settings_exe.c_str(), L"--page status", nullptr,
+      ShellExecuteW(nullptr, L"open", settings_exe.c_str(), L"--show-update", nullptr,
                     SW_SHOWNORMAL);
     };
     tc.on_open_user_dir = [user_dir_w]() {
       ShellExecuteW(nullptr, L"open", user_dir_w.c_str(), nullptr, nullptr,
                     SW_SHOWNORMAL);
     };
-    tc.on_exit = []() { RequestStopAll(); };
     // 关机、重启、注销：GUI 进程收不到控制台事件，只有托盘窗口能收到
     // WM_ENDSESSION。先标记计划退出（之后被系统结束也不算 AI 崩溃），
     // 再请服务正常退出并等它把用户词库写完，最多等 4 秒。
@@ -1022,7 +1047,7 @@ int RunServerMain(int argc, wchar_t** argv) {
                          [&tray_icon](const std::wstring& version) {
                            tray_icon.ShowNotification(
                                L"Suzu 有新版本 " + version,
-                               L"点这里打开设置的“状态与诊断”页下载安装。");
+                               L"点这里查看更新。");
                          });
     }
   }
@@ -1043,6 +1068,12 @@ int RunServerMain(int argc, wchar_t** argv) {
     }
   });
 
+  PipeServer render_server(16);
+  render_server.SetAllowSandboxedClients(true);
+  std::thread render_thread([&]() {
+    RunRenderService(render_server, input_pipe_name, dirs.rime);
+  });
+
   const TransportStatus input_status = input_server.Run(
       input_pipe_name,
       [&core_queue, &core_bridge, &dispatcher, policy, instance_id,
@@ -1052,6 +1083,8 @@ int RunServerMain(int argc, wchar_t** argv) {
       },
       on_endpoint_ready);
 
+  render_server.RequestStop();
+  render_thread.join();
   control_server.RequestStop();
   if (control_thread.joinable()) {
     control_thread.join();

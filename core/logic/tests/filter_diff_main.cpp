@@ -82,6 +82,8 @@ int main() {
     host.cfg.v["llm_rerank/mixed_lower_base"] = "false";
     host.cfg.v["llm_rerank/mixed_lower_show"] = "5";
     host.cfg.v["llm_rerank/mixed_lower_first"] = "10.5";
+    // 冻结的 Lua 样例未限制整句数量。新默认值和截断行为由 test_pin_rerank 单独覆盖。
+    host.cfg.v["llm_rerank/sentence_keep"] = "0";
     t::FakeBackend ai;
     ai.score_of = hscore;
     auto st = std::make_unique<SessionState>();

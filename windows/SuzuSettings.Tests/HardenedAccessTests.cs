@@ -136,6 +136,46 @@ public sealed class HardenedAccessTests : IDisposable
     }
 
     [Fact]
+    public async Task Offline_probes_do_nothing_and_preferences_only_reorder_trusted_sources()
+    {
+        var routes = new NetworkRoutes();
+        string path = Path.Combine(_dir, "routes.json");
+        routes.Bind(path);
+        routes.SetResourceRoute(ResourceRoutePreference.EdgeOne);
+        routes.SetModelRoute(ModelRoutePreference.HfMirror);
+        var saved = new NetworkRoutes();
+        saved.Bind(path);
+        Assert.Equal(routes.Snapshot.Config, saved.Snapshot.Config);
+        Assert.Equal(new[] { RouteEndpoint.EdgeOne, RouteEndpoint.Cloudflare }, saved.Snapshot.OrderedMirrorEndpoints());
+        Assert.Equal(new[] { "https://hf-mirror.com", "https://huggingface.co" }, saved.Snapshot.ModelOrigins());
+        int changes = 0;
+        saved.Changed += () => changes++;
+        await saved.ProbeAllAsync();
+        Assert.Equal(0, changes);
+        Assert.Null(saved.Snapshot.LastProbedAt);
+        Assert.False(HardenedAccess.Internet);
+        foreach (RouteEndpoint endpoint in NetworkRouteSnapshot.AllEndpoints)
+        {
+            Uri probe = new(NetworkRoutes.ProbeUrl(endpoint));
+            Assert.Equal("https", probe.Scheme);
+            Assert.Equal(NetworkRoutes.Host(endpoint), probe.Host);
+            Assert.Equal(ReleaseMirror.IsMirror(probe) ? "/blob/" + ModelDownloadService.GrammarSha256 : "/", probe.AbsolutePath);
+        }
+        var automatic = NetworkRouteSnapshot.Initial() with
+        {
+            Statuses = new Dictionary<RouteEndpoint, RouteProbeStatus>
+            {
+                [RouteEndpoint.Cloudflare] = RouteProbeStatus.Unreachable,
+                [RouteEndpoint.EdgeOne] = RouteProbeStatus.Reachable(70),
+                [RouteEndpoint.HuggingFace] = RouteProbeStatus.Unreachable,
+                [RouteEndpoint.HfMirror] = RouteProbeStatus.Reachable(80),
+            }
+        };
+        Assert.Equal(RouteEndpoint.EdgeOne, automatic.OrderedMirrorEndpoints()[0]);
+        Assert.Equal("https://hf-mirror.com", automatic.ModelOrigins()[0]);
+    }
+
+    [Fact]
     public void Dictionary_source_and_grammar_are_pinned()
     {
         Assert.Equal("https://raw.githubusercontent.com/atYuguo/suzu-ime/Hardened/dicts.json", DictService.CatalogUrl);

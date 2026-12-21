@@ -36,6 +36,50 @@ enum BadgeGlyph {
         return out
     }
 
+    /// 方案里自定义的 AI 标志（llm_rerank/badge、badge2）。默认的 ◇◈ 已在下面按字符认，这里只放改过的
+    nonisolated(unsafe) static var customMarks: [String] = []
+
+    /// 按外观开关去掉注释里不显示的部分：text 管拼音等文字，badge 管 AI 标志（◇、◈、❖ 与 customMarks，后面可跟 U+FE0E）。
+    /// 两样都显示时原样返回；只留一样时去掉首尾空格；什么都不剩时返回 nil
+    static func visibleComment(_ comment: String, text: Bool, badge: Bool, custom: [String] = customMarks) -> String? {
+        if text && badge { return comment.isEmpty ? nil : comment }
+        guard text || badge else { return nil }
+        var words = "", marks = ""
+        var restScalars = Array(comment.unicodeScalars)
+        for mark in custom where !mark.isEmpty {
+            let needle = Array(mark.unicodeScalars)
+            var out: [UnicodeScalar] = []
+            var i = 0
+            while i < restScalars.count {
+                if i + needle.count <= restScalars.count,
+                   Array(restScalars[i..<(i + needle.count)]) == needle {
+                    marks.unicodeScalars.append(contentsOf: needle)
+                    i += needle.count
+                    // 自定义标志后若紧跟文本变体选择符 U+FE0E，一并归入标志段
+                    if i < restScalars.count, restScalars[i].value == 0xFE0E {
+                        marks.unicodeScalars.append(restScalars[i])
+                        i += 1
+                    }
+                    out.append(" ")
+                } else {
+                    out.append(restScalars[i])
+                    i += 1
+                }
+            }
+            restScalars = out
+        }
+        var pendingMark = false
+        for u in restScalars {
+            switch u.value {
+            case 0x25C7, 0x25C8, 0x2756: marks.unicodeScalars.append(u); pendingMark = true
+            case 0xFE0E where pendingMark: marks.unicodeScalars.append(u)
+            default: words.unicodeScalars.append(u); pendingMark = false
+            }
+        }
+        let kept = (text ? words : marks).trimmingCharacters(in: .whitespaces)
+        return kept.isEmpty ? nil : kept
+    }
+
     /// ◇、❖、暗标记选择符和组合标记的图片附件
     private static func isBadge(_ c: unichar) -> Bool {
         c == 0x25C7 || c == 0x2756 || c == 0xFE0E || c == 0xFFFC

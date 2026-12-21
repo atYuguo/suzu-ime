@@ -45,7 +45,7 @@ public sealed class ModelDownloadService : IModelDownloadService
             return new[] { dev.TrimEnd('/') };
         }
 #endif
-        return new[] { "https://huggingface.co", "https://hf-mirror.com" };
+        return NetworkRoutes.Shared.Snapshot.ModelOrigins();
     }
 
     /// <summary>
@@ -313,7 +313,9 @@ public sealed class ModelDownloadService : IModelDownloadService
 
         long totalExpected = Math.Max(1, item.SizeBytes + item.VocabSizeBytes);
         string[] hosts = _modelHosts ?? ModelHosts();
-        if (ReadTransferState(modelPath, item.SizeBytes)?.Done != item.SizeBytes)
+        NetworkRouteSnapshot routes = NetworkRoutes.Shared.Snapshot;
+        if (routes.Config.ModelRoute == ModelRoutePreference.Auto && routes.LastProbedAt == null &&
+            ReadTransferState(modelPath, item.SizeBytes)?.Done != item.SizeBytes)
         {
             hosts = await OrderHostsBySpeedAsync(hosts, $"/{item.Repo}/resolve/{item.Revision}/{item.File}", cancellationToken);
         }

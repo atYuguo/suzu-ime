@@ -16,6 +16,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate {
         win.title = String(localized: "Suzu 设置")
         win.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         win.titlebarAppearsTransparent = false
+        win.backgroundColor = SyzygyTheme.windowBackgroundNSColor
         win.toolbarStyle = .unified
         win.setContentSize(NSSize(width: 878, height: 688))
         win.contentMinSize = NSSize(width: 720, height: 520)
@@ -28,10 +29,16 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     static let showGuide = Notification.Name("SuzuSettings.showGuide")
+    static let showAbout = Notification.Name("SuzuSettings.showAbout")
 
     @objc private func openGuide(_ sender: Any?) {
         window?.makeKeyAndOrderFront(nil)
         NotificationCenter.default.post(name: Self.showGuide, object: nil)
+    }
+
+    @objc private func openAbout(_ sender: Any?) {
+        window?.makeKeyAndOrderFront(nil)
+        NotificationCenter.default.post(name: Self.showAbout, object: nil)
     }
 
     func installMainMenu(on app: NSApplication) {
@@ -43,7 +50,7 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let application = submenu("Suzu 设置")
-        application.addItem(withTitle: "关于 Suzu 设置", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        application.addItem(withTitle: "关于 Suzu 设置", action: #selector(openAbout(_:)), keyEquivalent: "").target = self
         application.addItem(.separator())
         let services = NSMenu(title: "服务")
         application.addItem(withTitle: services.title, action: nil, keyEquivalent: "").submenu = services

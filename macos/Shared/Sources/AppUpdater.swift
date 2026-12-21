@@ -158,6 +158,7 @@ enum AppUpdater {
     }
     static let releasesPageURL = URL(string: "\(repoWebURL)/releases")!
     static let stateChangedNotification = Notification.Name("izumiii.suzu.inputmethod.Suzu.updateStateChanged")
+    static let openUpdateSheetNotification = Notification.Name("izumiii.suzu.inputmethod.Suzu.openUpdateSheet")
 
     /// 自动检查间隔：每天最多一次
     static let checkInterval: TimeInterval = 24 * 3600
@@ -201,6 +202,12 @@ enum AppUpdater {
     static func postStateChanged() {
         DistributedNotificationCenter.default().postNotificationName(
             stateChangedNotification, object: nil, userInfo: nil, deliverImmediately: true
+        )
+    }
+
+    static func postOpenUpdateSheet() {
+        DistributedNotificationCenter.default().postNotificationName(
+            openUpdateSheetNotification, object: nil, userInfo: nil, deliverImmediately: true
         )
     }
 

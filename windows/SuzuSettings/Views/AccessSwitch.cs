@@ -37,11 +37,11 @@ internal static class AccessSwitch
                 binding = true;
                 control.IsOn = HardenedAccess.Enabled(feature);
                 binding = false;
-                await new ContentDialog
+                await AppDialog.ShowAsync(new ContentDialog
                 {
                     XamlRoot = control.XamlRoot, Title = "无法保存权限设置",
                     Content = ex.Message, CloseButtonText = "关闭"
-                }.ShowAsync();
+                });
                 return;
             }
             changed?.Invoke();

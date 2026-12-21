@@ -46,8 +46,7 @@ class KeyboardController(
         val targetPage = when {
             restarting && state.panel != Panel.None -> state.pageId
             !forcedAscii -> if (wantsNumbers) Pages.NUMBER else Pages.resolve(Pages.HOME)
-            state.pageId == Pages.NUMBER -> Pages.DEFAULT
-            else -> Pages.resolve(state.pageId)
+            else -> Pages.forForcedAscii(state.pageId)
         }
         if (targetPage != state.pageId) {
             applyPageSwitchSideEffects(targetPage)
@@ -89,8 +88,7 @@ class KeyboardController(
                 switchPage(command.page)
             }
             is KeyCommand.T9Pick -> {
-                val option = state.t9Options.getOrNull(command.slot) ?: return
-                T9.pick(state.rawInput, option)?.let(session::replaceInput)
+                state.t9Options.getOrNull(command.slot)?.let(session::pickT9) ?: return
             }
             KeyCommand.ToggleAscii -> session.toggleAscii()
             KeyCommand.ToggleKeyHints -> prefs.toggleKeyHints()
@@ -139,15 +137,21 @@ class KeyboardController(
         )
     }
 
+    /** 九键开关随部署变了：回到主页面。页面没换时也重绘，26 键页的“九键”键和空格宽度跟着开关变 */
     fun onSchemaChanged() {
-        update(state.copy(pageId = Pages.resolve(Pages.HOME), panel = Panel.None))
+        val page = Pages.resolve(Pages.HOME)
+        val samePage = page == state.pageId
+        update(state.copy(pageId = page, panel = Panel.None, t9Options = t9Options(page, state.rawInput)))
+        if (samePage) renderer.apply(RenderUpdate.Page(page))
     }
 
     /** 输入码变了：九键页上重算拼音栏 */
     fun onRawInput(raw: String) {
-        val options = if (Pages.t9Enabled && state.pageId == Pages.T9) T9.options(raw).take(T9.SLOTS) else emptyList()
-        update(state.copy(rawInput = raw, t9Options = options))
+        update(state.copy(rawInput = raw, t9Options = t9Options(state.pageId, raw)))
     }
+
+    private fun t9Options(page: String, raw: String): List<String> =
+        if (Pages.t9Enabled && page == Pages.T9) T9.options(raw).take(T9.SLOTS) else emptyList()
 
     fun onCandidates(nonEmpty: Boolean) {
         if (!nonEmpty && state.panel == Panel.Candidates) closePanel()
@@ -192,7 +196,8 @@ class KeyboardController(
         val targetId = Pages.resolve(id)
         if (targetId == state.pageId) return
         applyPageSwitchSideEffects(targetId)
-        update(state.copy(pageId = targetId))
+        // 组字中切到九键页：拼音栏按现有输入码马上算出来，不等下一个键
+        update(state.copy(pageId = targetId, t9Options = t9Options(targetId, state.rawInput)))
     }
 
     private fun applyPageSwitchSideEffects(targetId: String) {

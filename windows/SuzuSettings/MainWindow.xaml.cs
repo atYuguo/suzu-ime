@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Numerics;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml.Hosting;
+using Microsoft.UI.Xaml.Input;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI;
@@ -36,6 +37,10 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         Bindings.Update();
 
+        // WinUI 默认点击说明文字或空白不会移走 TextBox 的焦点。
+        Content.AddHandler(UIElement.PointerPressedEvent,
+            new PointerEventHandler(OnShellPointerPressed), true);
+
         SystemBackdrop = new MicaBackdrop();
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
@@ -52,6 +57,25 @@ public sealed partial class MainWindow : Window
             SyzygyTheme.ModeReported -= OnSyzygyModeReported;
         };
         Activated += OnFirstActivated;
+    }
+
+    private void OnShellPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(null).Properties.IsLeftButtonPressed ||
+            FocusManager.GetFocusedElement(Content.XamlRoot) is not
+                (TextBox or NumberBox or PasswordBox or RichEditBox)) return;
+
+        // NumberBox 的编辑区、步进按钮和文本选择手柄都属于编辑器。
+        // 其他交互控件自己处理焦点，避免先转向页面再跳回控件。
+        for (var node = e.OriginalSource as DependencyObject; node != null;
+             node = VisualTreeHelper.GetParent(node))
+        {
+            if (node is TextBox or NumberBox or PasswordBox or RichEditBox ||
+                node is Control { IsTabStop: true } and not ScrollViewer and not Page and not Frame)
+                return;
+            if (node == PageScroller || node == Content) break;
+        }
+        PageScroller.Focus(FocusState.Pointer);
     }
 
     public ShellViewModel ViewModel { get; }
@@ -115,6 +139,11 @@ public sealed partial class MainWindow : Window
                 ShowUpdatePreview();
                 return;
             }
+            if (Program.ShowUpdate)
+            {
+                ShowUpdateFromEntry();
+                return;
+            }
             // 升级后第一次打开：这一版引导还没弹过，直接打开推理模式那一步（全新安装由安装程序以 --page guide 打开整个引导）
             if (Program.StartPage != "guide" && _guideState.NeedsShow()) _ = ShowGuideAsync(SetupGuideViewModel.ModelStep);
         }
@@ -125,11 +154,22 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    /// <summary>--preview-update：切到“状态与诊断”，用内置说明打开更新弹窗。</summary>
+    /// <summary>--preview-update：切到“关于”，用内置说明打开更新弹窗。</summary>
     public void ShowUpdatePreview()
     {
-        SelectPage("status");
-        (ViewModel.PageFor("status") as StatusViewModel)?.ShowUpdatePreview();
+        SelectPage("about");
+        (ViewModel.PageFor("about") as AboutViewModel)?.ShowUpdatePreview();
+    }
+
+    /// <summary>从侧栏更新胶囊或 --show-update 入口切到“关于”并直接弹出更新说明。</summary>
+    public void ShowUpdateFromEntry()
+    {
+        SelectPage("about");
+        if (ViewModel.PageFor("about") is AboutViewModel about)
+        {
+            about.BindUpdateState();
+            about.ShowUpdateCommand.Execute(null);
+        }
     }
 
     /// <summary>选中 Tag 为 tag 的导航项；没有这一项返回 false。</summary>
@@ -167,14 +207,24 @@ public sealed partial class MainWindow : Window
 
     private void OnGuideClick(object sender, RoutedEventArgs e) => _ = ShowGuideAsync();
 
+    private void OnUpdateBannerClick(object sender, RoutedEventArgs e) => ShowUpdateFromEntry();
+
     private FrameworkElement ThemeRoot => (FrameworkElement)Content;
 
     private void InitTheme()
     {
         ThemeRoot.RequestedTheme = ToElementTheme(_themeState.Load());
         ThemeRoot.ActualThemeChanged += (_, _) => UpdateThemeChrome();
-        NavView.PaneOpening += (_, _) => GuideButton.Visibility = Visibility.Visible;
-        NavView.PaneClosing += (_, _) => GuideButton.Visibility = Visibility.Collapsed;
+        NavView.PaneOpening += (_, _) =>
+        {
+            GuideButton.Visibility = Visibility.Visible;
+            UpdateBannerButton.Visibility = ViewModel.HasUpdateBadge ? Visibility.Visible : Visibility.Collapsed;
+        };
+        NavView.PaneClosing += (_, _) =>
+        {
+            GuideButton.Visibility = Visibility.Collapsed;
+            UpdateBannerButton.Visibility = Visibility.Collapsed;
+        };
         UpdateThemeChrome();
     }
 
@@ -203,10 +253,10 @@ public sealed partial class MainWindow : Window
             ThemeRoot.RequestedTheme = ToElementTheme(mode);
             return;
         }
-        // 盖住窗口用的是目标外观的底色（带一点紫）
+        // 盖住窗口用的是目标外观的底色
         var fill = mode == SettingsThemeState.Dark
             ? Windows.UI.Color.FromArgb(255, 28, 26, 38)
-            : Windows.UI.Color.FromArgb(255, 245, 242, 252);
+            : Windows.UI.Color.FromArgb(255, 246, 244, 239);
         double scale = root.XamlRoot?.RasterizationScale ?? 1.0;
         _wipe = DotWipe.Start(WipeLayer, root.ActualWidth, root.ActualHeight, scale, fill,
             () => ThemeRoot.RequestedTheme = ToElementTheme(mode));
@@ -227,7 +277,7 @@ public sealed partial class MainWindow : Window
         ThemeGlyph.Glyph = dark ? "\uE706" : "\uE708";
         ThemeGlyph.Foreground = new SolidColorBrush(dark
             ? Windows.UI.Color.FromArgb(255, 250, 184, 46)
-            : Windows.UI.Color.FromArgb(255, 115, 89, 230));
+            : Windows.UI.Color.FromArgb(255, 79, 128, 207));
         string tip = dark ? "切换到浅色外观" : "切换到深色外观";
         ToolTipService.SetToolTip(ThemeButton, tip);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(ThemeButton, tip);
@@ -264,7 +314,7 @@ public sealed partial class MainWindow : Window
             if (models != null) _ = models.ActivateAsync(CancellationToken.None);
             var guide = new SetupGuideDialog(root, models, startStep);
             _guideState.MarkShown();
-            await guide.ShowAsync();
+            await AppDialog.ShowAsync(guide, queue: true);
             if (guide.OpenModels) SelectPage("models");
         }
         catch (Exception ex)
@@ -295,6 +345,8 @@ public sealed partial class MainWindow : Window
     private void OnNavSelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
         if (args.SelectedItem is not NavigationViewItem item) return;
+        // 切页后整窗点不动时，最后几行能看出切到哪页、当时有没有对话框开着
+        if (Models.DiagnosticsLog.Enabled) Models.DiagnosticsLog.Write("nav", $"{item.Tag}｜{Services.PopupGuard.Describe(this)}");
         _ = ViewModel.SelectSectionAsync(item.Tag?.ToString());
     }
 
@@ -371,6 +423,7 @@ public sealed partial class MainWindow : Window
             FormulaWorkshopViewModel => typeof(FormulaWorkshopPage),
             MigrationViewModel => typeof(MigrationPage),
             StatusViewModel => typeof(StatusPage),
+            AboutViewModel => typeof(AboutPage),
             _ => null,
         };
         // 输入功能、快捷键、AI 与排序是同一个页面类型。Frame 自带的切换动画在同类型页面之间

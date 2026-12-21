@@ -167,7 +167,7 @@ public class UpdateServiceTests
         Assert.False(UpdateService.ShouldNotify(Rel("0.1.23"), cur, new UpdateState { SkippedVersion = "0.1.23" }, now));
         var notified = new UpdateState { LastNotifiedVersion = "0.1.23", LastNotifiedAt = now.AddDays(-2) };
         Assert.False(UpdateService.ShouldNotify(Rel("0.1.23"), cur, notified, now));
-        Assert.False(UpdateService.ShouldNotify(Rel("0.1.24"), cur, notified, now));   // 冷却不分版本
+        Assert.True(UpdateService.ShouldNotify(Rel("0.1.24"), cur, notified, now));   // 新版本不受旧版冷却限制
         Assert.True(UpdateService.ShouldNotify(Rel("0.1.23"), cur, notified with { LastNotifiedAt = now.AddDays(-3) }, now));
     }
 
@@ -244,13 +244,23 @@ internal sealed class NullLauncher : IFolderLauncher
     public bool TryOpenFolder(string? path) => true;
 }
 
-public class StatusUpdateViewModelTests
+public class AboutUpdateViewModelTests : IDisposable
 {
+    private readonly string _root = Directory.CreateTempSubdirectory().FullName;
+
+    public AboutUpdateViewModelTests()
+    {
+        HardenedAccess.TestRoot.Value = _root;
+        HardenedAccess.Set(HardenedAccess.Feature.Internet, true);
+    }
+
+    public void Dispose() => Directory.Delete(_root, true);
+
     private readonly RecordingFeedback _feedback = new();
     private readonly FakeUpdater _updater = new();
 
-    private StatusViewModel Create() =>
-        new(new FakeSettingsService(), _feedback, new CountingBusy(), new FakeStatusSource(), new NullLauncher(), _updater);
+    private AboutViewModel Create() =>
+        new(_feedback, new CountingBusy(), _updater);
 
     private static ReleaseInfo Rel(string v) =>
         new("t", v, "t", "", "https://x/notes", $"suzu-windows-v{v}-preview-x64.msi", "https://x/a.msi", 1, null);
@@ -258,7 +268,7 @@ public class StatusUpdateViewModelTests
     [Fact]
     public async Task Check_then_install_downloads_and_launches_msiexec()
     {
-        StatusViewModel vm = Create();
+        AboutViewModel vm = Create();
         await vm.ActivateAsync(CancellationToken.None);
         Assert.Equal("0.1.22", vm.VersionText);
         Assert.False(vm.HasUpdate);
@@ -281,7 +291,7 @@ public class StatusUpdateViewModelTests
     public async Task Skip_hides_update_and_manual_check_clears_skip()
     {
         _updater.State = new UpdateState { CachedLatest = Rel("0.1.23") };
-        StatusViewModel vm = Create();
+        AboutViewModel vm = Create();
         await vm.ActivateAsync(CancellationToken.None);
         Assert.True(vm.HasUpdate);
 
@@ -298,7 +308,7 @@ public class StatusUpdateViewModelTests
     [Fact]
     public async Task Up_to_date_and_auto_check_toggle_saved()
     {
-        StatusViewModel vm = Create();
+        AboutViewModel vm = Create();
         await vm.ActivateAsync(CancellationToken.None);
         _updater.Latest = Rel("0.1.22");
         await vm.CheckUpdateCommand.ExecuteAsync(null);
@@ -310,11 +320,29 @@ public class StatusUpdateViewModelTests
     }
 
     [Fact]
+    public async Task Cached_update_stays_readable_but_cannot_check_or_download_offline()
+    {
+        _updater.State = new UpdateState { CachedLatest = Rel("0.1.23") };
+        var vm = Create();
+        await vm.ActivateAsync(CancellationToken.None);
+        Assert.True(vm.CanUpdate);
+        HardenedAccess.Set(HardenedAccess.Feature.Internet, false);
+        vm.RefreshAccess();
+        Assert.True(vm.HasUpdate);
+        Assert.False(vm.CanUpdate);
+        Assert.False(vm.CanDownloadInDialog);
+        await vm.InstallUpdateCommand.ExecuteAsync(null);
+        await vm.CheckUpdateCommand.ExecuteAsync(null);
+        Assert.Null(_updater.Launched);
+        Assert.Null(_updater.State.LastCheckedAt);
+    }
+
+    [Fact]
     public async Task Not_installed_disables_updates()
     {
         _updater.InstalledVersion = null;
         _updater.State = new UpdateState { CachedLatest = Rel("0.1.23") };
-        StatusViewModel vm = Create();
+        AboutViewModel vm = Create();
         await vm.ActivateAsync(CancellationToken.None);
         Assert.False(vm.CanUpdate);
         Assert.False(vm.HasUpdate);

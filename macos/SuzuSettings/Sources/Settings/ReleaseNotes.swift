@@ -35,7 +35,7 @@ enum ReleaseNotes {
     }
 
     static func parse(_ markdown: String) -> [Block] {
-        parseLines(markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n"))
+        parseLines(normalizedHTML(markdown.replacingOccurrences(of: "\r\n", with: "\n")).components(separatedBy: "\n"))
     }
 
     private static func parseLines(_ lines: [String]) -> [Block] {
@@ -59,6 +59,13 @@ enum ReleaseNotes {
                 }
                 i += 1
                 blocks.append(.code(body.joined(separator: "\n")))
+                continue
+            }
+            if isHTMLLine(t) {
+                flush()
+                let alt = strippingInlineHTML(t).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !alt.isEmpty { blocks.append(.paragraph(alt)) }
+                i += 1
                 continue
             }
             if let (level, text) = heading(t) { flush(); blocks.append(.heading(level: level, text: text)); i += 1; continue }
@@ -156,7 +163,7 @@ enum ReleaseNotes {
 
     /// 行内格式。图片只留说明文字，不加载
     static func inline(_ s: String) -> AttributedString {
-        let noImages = s.replacingOccurrences(of: #"!\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+        let noImages = strippingInlineHTML(s).replacingOccurrences(of: #"!\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
         let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         return (try? AttributedString(markdown: noImages, options: opts)) ?? AttributedString(noImages)
     }
@@ -243,6 +250,7 @@ struct ReleaseNotesView: View {
 // MARK: - 更新弹窗：顶部版本信息，中间说明可滚动，底部操作区固定
 
 struct UpdateSheet: View {
+    @AppStorage(HardenedAccess.internetKey, store: HardenedAccess.preferences) private var internet = false
     @ObservedObject var store: SettingsStore
     let release: GitHubReleaseInfo
 
@@ -348,7 +356,7 @@ struct UpdateSheet: View {
                     Button("下载并安装") { store.downloadAndInstallUpdate(release) }
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
-                        .disabled(isReady)
+                        .disabled(isReady || !internet)
                 }
             }
         }
@@ -453,4 +461,82 @@ Suzu 1.8.0 迎来新一轮 AI 推理性能优化，在降低输入延迟的同�
 
 系统要求、版本选择及安装方法请参阅 [README](https://github.com/1zumiii/suzu-ime#快速开始)。
 """
+}
+
+// HTML 图片只提取说明文字。缓存的更新说明也不发起网络请求。
+extension ReleaseNotes {
+    // 只认常见的 HTML 标签名，避免把“<5 ms”之类的正文当成标签
+    private static let tagNames = "p|div|span|img|br|hr|a|picture|source|center|details|summary|sub|sup|b|i|em|strong|kbd|video"
+    private static let htmlTag = try! NSRegularExpression(pattern: "</?(?:\(tagNames))\\b[^<>]*/?>", options: .caseInsensitive)
+    private static let imgTag = try! NSRegularExpression(pattern: "<img\\b[^<>]*>", options: .caseInsensitive)
+    private static let htmlComment = try! NSRegularExpression(pattern: "<!--[\\s\\S]*?-->")
+    private static let attr = try! NSRegularExpression(pattern: #"\b([a-zA-Z-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#)
+    /// 逐行解析前的整理：HTML 注释（可跨行）去掉；跨行写的 img 标签并成一行，否则会被拆开当正文显示
+    static func normalizedHTML(_ s: String) -> String {
+        let stripped = replacing(htmlComment, in: s) { _ in "" }
+        return replacing(imgTag, in: stripped) { tag in
+            tag.contains("\n") ? tag.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+                .joined(separator: " ") : tag
+        }
+    }
+
+    /// 整行只有 HTML 标签（如 GitHub 上居中图片用的 <p align="center"><img …></p>）
+    static func isHTMLLine(_ t: String) -> Bool {
+        t.hasPrefix("<") && replacing(htmlTag, in: t) { _ in "" }.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    /// 行内的 HTML 标签：img 换成说明文字，br 换行，其余去掉只留文字
+    static func strippingInlineHTML(_ s: String) -> String {
+        replacing(htmlTag, in: s) { tag in
+            let lower = tag.lowercased()
+            if lower.hasPrefix("<img") { return imageAlt(tag) }
+            if lower.hasPrefix("<br") { return "\n" }
+            return ""
+        }
+    }
+
+    private static func imageAlt(_ tag: String) -> String {
+        for m in attr.matches(in: tag, range: NSRange(tag.startIndex..., in: tag)) {
+            guard group(m, 1, in: tag).lowercased() == "alt" else { continue }
+            for i in 2...4 where m.range(at: i).location != NSNotFound {
+                return decodeEntities(group(m, i, in: tag))
+            }
+        }
+        return ""
+    }
+
+    /// HTML 实体解码：命名实体只认常用的几个，数字实体全认
+    static func decodeEntities(_ s: String) -> String {
+        guard s.contains("&") else { return s }
+        let named = ["amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "nbsp": "\u{00A0}"]
+        let re = try! NSRegularExpression(pattern: "&(#[xX][0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);")
+        return replacing(re, in: s) { ent in
+            let body = String(ent.dropFirst().dropLast())
+            if body.hasPrefix("#") {
+                let hex = body.dropFirst().first.map { $0 == "x" || $0 == "X" } ?? false
+                let digits = body.dropFirst(hex ? 2 : 1)
+                guard let v = UInt32(digits, radix: hex ? 16 : 10), let u = Unicode.Scalar(v) else { return ent }
+                return String(Character(u))
+            }
+            return named[body.lowercased()] ?? ent
+        }
+    }
+
+    private static func group(_ m: NSTextCheckingResult, _ i: Int, in s: String) -> String {
+        guard let r = Range(m.range(at: i), in: s) else { return "" }
+        return String(s[r])
+    }
+
+    private static func replacing(_ re: NSRegularExpression, in s: String, with f: (String) -> String) -> String {
+        var out = ""
+        var last = s.startIndex
+        for m in re.matches(in: s, range: NSRange(s.startIndex..., in: s)) {
+            guard let r = Range(m.range, in: s) else { continue }
+            out += s[last..<r.lowerBound]
+            out += f(String(s[r]))
+            last = r.upperBound
+        }
+        out += s[last...]
+        return out
+    }
 }

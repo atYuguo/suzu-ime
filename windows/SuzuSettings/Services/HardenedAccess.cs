@@ -5,7 +5,7 @@ namespace SuzuSettings.Services;
 // 设置窗口、后台检查和命令行共用。本机的显式授权不通过配置备份或设备同步传播。
 internal static class HardenedAccess
 {
-    internal enum Feature { Internet, OnlineGallery, UnsignedThemes }
+    internal enum Feature { Internet, OnlineGallery, UnsignedThemes, SettingsDiagnostics }
 
 #if SUZU_TESTS
     internal static readonly AsyncLocal<string?> TestRoot = new();
@@ -16,6 +16,7 @@ internal static class HardenedAccess
 #endif
     private static string FileFor(Feature feature) => Path.Combine(StateDir, $"hardened.{feature}.enabled");
     internal static event Action<bool>? InternetChanged;
+    internal static event Action<bool>? DiagnosticsChanged;
 
     public static bool Enabled(Feature feature)
     {
@@ -35,6 +36,7 @@ internal static class HardenedAccess
         }
         else if (File.Exists(path)) File.Delete(path);
         if (feature == Feature.Internet) InternetChanged?.Invoke(enabled);
+        if (feature == Feature.SettingsDiagnostics) DiagnosticsChanged?.Invoke(enabled);
     }
 
     public static bool Internet => Enabled(Feature.Internet);

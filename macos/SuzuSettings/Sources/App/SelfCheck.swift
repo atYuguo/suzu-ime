@@ -271,6 +271,15 @@ private func checkReleaseNotes(in parent: URL) throws {
           String(link.characters).hasSuffix("与 图") else { throw fail("行内链接与图片") }
     let ordered = ReleaseNotes.parse("1. 甲\n2. 乙\n\n```\nx = 1\n```")
     guard ordered == [.list(ordered: true, items: ["甲", "乙"]), .code("x = 1")] else { throw fail("有序列表与代码块") }
+    let image = ReleaseNotes.parse("""
+        <!-- 说明 -->
+        <p align="center"><img
+            src="https://github.com/user-attachments/assets/1" alt="外观 &amp; 预览"></p>
+        <img src="https://other.example/hidden.png">
+        """)
+    guard image == [.paragraph("外观 & 预览")],
+          String(ReleaseNotes.inline("![动图](https://github.com/example/demo.gif)").characters) == "动图"
+    else { throw fail("图片只显示说明文字") }
 
     let dir = parent.appendingPathComponent("update-preview-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -437,6 +446,25 @@ private func checkPleromaChoices(in parent: URL) throws {
 }
 
 private func checkDownloadMirrors(in parent: URL) throws {
+    // 用临时目录和合成的探测结果检查路由，整个自检无需访问外部站点。
+    let routes = NetworkRoutes()
+    let dir = parent.appendingPathComponent("network-test")
+    routes.bind(userDataDir: dir)
+    routes.setModelRoute(.hfMirror)
+    routes.setResourceRoute(.edgeone)
+    let saved = NetworkRouteConfig.load(from: dir)
+    guard saved == NetworkRouteConfig(resourceRoute: .edgeone, modelRoute: .hfMirror),
+          routes.snapshot.orderedMirrorEndpoints() == [.edgeone, .cloudflare],
+          routes.snapshot.modelOrigins.map(\.host) == ["hf-mirror.com", "huggingface.co"],
+          routes.snapshot.lastProbedAt == nil, !routes.snapshot.isProbing,
+          RouteEndpoint.allCases.allSatisfy({ $0.probeURL.scheme == "https" && $0.probeURL.host == $0.host }),
+          RouteEndpoint.edgeone.probeURL.path == "/blob/" + ModelLibrary.grammarSHA256
+    else { throw ModelLibrary.Failure.catalog }
+    var auto = NetworkRouteSnapshot()
+    auto.statuses = [.cloudflare: .unreachable, .edgeone: .reachable(latencyMs: 100),
+                     .huggingface: .unreachable, .hfMirror: .reachable(latencyMs: 80)]
+    guard auto.orderedMirrorEndpoints() == [.edgeone, .cloudflare],
+          auto.modelOrigins.first?.host == "hf-mirror.com" else { throw ModelLibrary.Failure.catalog }
     let sha = ModelLibrary.grammarSHA256
     let urls = ReleaseMirror.blobs(sha.uppercased())
     guard urls.map(\.absoluteString) == ["https://download.suzu-ime.com/blob/\(sha)", "https://mirror.suzu-ime.com/blob/\(sha)"],

@@ -1,5 +1,6 @@
 #include "control_dispatcher.h"
 
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -7,6 +8,7 @@
 
 #include "appearance_store.h"
 #include "device_sync.h"
+#include "logic/shuangpin_schemes.h"
 #include "skin_store.h"
 #include "util/json_lite.h"
 
@@ -39,6 +41,38 @@ std::string TakeCoreString(decltype(&suzu_string_free) free_fn, char* s) {
   std::string out(s);
   if (free_fn) free_fn(s);
   return out;
+}
+
+// 当前生效的双拼方案（suzu_shuangpin/scheme 的取值，0 是全拼）；不知道时返回 -1。
+// 读 rime_ice.schema 里的编译标记 suzu_shuangpin/compiled：
+// 1. config_open("rime_ice") 读的是 rime_ice.yaml，不是编译后的方案文件，必须用 "rime_ice.schema"；
+// 2. suzu_shuangpin/scheme 是标量，会被 runtime_overrides 返回成设置值而不是已部署值；
+//    suzu_shuangpin/compiled 是列表，会被覆盖层忽略，读到的一定是已部署值。
+int ActiveShuangpin(SuzuCore* core,
+                    const suzu::win::server::CoreBridge::ManagementApi* api) {
+  if (core == nullptr || api == nullptr || api->config_get_json == nullptr) return -1;
+  char* j = nullptr;
+  if (api->config_get_json(core, "rime_ice.schema", "schema/schema_id", &j) != SUZU_OK) return -1;
+  TakeCoreString(api->string_free, j);
+  j = nullptr;
+  const SuzuStatus st = api->config_get_json(core, "rime_ice.schema",
+                                             suzu::logic::shuangpin::kCompiledKey, &j);
+  if (st == SUZU_E_NOT_FOUND) return 0;   // 已部署方案里没有双拼编译标记：全拼
+  if (st != SUZU_OK || j == nullptr) return -1;
+  const std::string v = TakeCoreString(api->string_free, j);
+  // suzu_shuangpin/compiled 是 JSON 字符串数组（如 ["flypy"]），取第一个字符串元素与 kSchemes 比对
+  const size_t lb = v.find('[');
+  const size_t q1 = (lb == std::string::npos) ? std::string::npos : v.find('"', lb + 1);
+  if (q1 == std::string::npos) return 0;
+  const size_t q2 = v.find('"', q1 + 1);
+  if (q2 == std::string::npos) return 0;
+  const std::string_view id(v.data() + q1 + 1, q2 - q1 - 1);
+  for (size_t i = 0; i < suzu::logic::shuangpin::kSchemeCount; ++i) {
+    if (id == suzu::logic::shuangpin::kSchemes[i].id) {
+      return static_cast<int>(i + 1);
+    }
+  }
+  return 0;
 }
 
 }  // namespace
@@ -80,7 +114,8 @@ void ControlDispatcher::DispatchOffQueue(const std::string& action,
   out_request_deploy = false;
 
   if (action == "appearance.read") {
-    std::lock_guard<std::mutex> write_lock(write_io_mu_);
+    // 不拿锁：写入是写临时文件再改名，读到的总是完整的一份。以前拿 write_io_mu_，
+    // 导入词库、安装模型期间打开外观页要等满 5 秒才失败。
     out_result_json = ReadAppearanceJson(ctx_.user_dir_utf8);
     return;
   }
@@ -91,7 +126,8 @@ void ControlDispatcher::DispatchOffQueue(const std::string& action,
       out_result_json = "{\"error\":\"当前会话为只读实例，无法写入外观设置\"}";
       return;
     }
-    std::lock_guard<std::mutex> write_lock(write_io_mu_);
+    // 外观单独一把锁，不和导入词库、安装模型这类长操作共用 write_io_mu_
+    std::lock_guard<std::mutex> write_lock(appearance_mu_);
     const std::string prev_json = ReadAppearanceJson(ctx_.user_dir_utf8);
     out_status = WriteAppearanceJson(ctx_.user_dir_utf8, payload_json, out_result_json);
     if (out_status == SUZU_OK) {
@@ -552,11 +588,13 @@ void ControlDispatcher::DispatchOnQueue(const std::string& action,
     SUZU_STRUCT_INIT(SuzuAiStatus, ai);
     bool has_ai_status = false;
     std::string diag_json = "{}";
+    int active_shuangpin = -1;
 
     if (core != nullptr && api != nullptr) {
       if (api->deploy_state) {
         deploy_st = static_cast<int>(api->deploy_state(core));
       }
+      active_shuangpin = ActiveShuangpin(core, api);
       if (api->is_maintaining) {
         maintaining = api->is_maintaining(core);
       }
@@ -577,6 +615,7 @@ void ControlDispatcher::DispatchOnQueue(const std::string& action,
         << ",\"role\":" << suzu::input::json::quote(ctx_.is_writer ? "writer" : "readonly")
         << ",\"core_ready\":" << (bridge_.IsReady() ? "true" : "false")
         << ",\"deploy_state\":" << deploy_st
+        << ",\"active_shuangpin\":" << active_shuangpin
         << ",\"maintenance\":" << (maintaining ? "true" : "false")
         << ",\"ai_state\":" << (has_ai_status ? ai.state : 0)
         << ",\"trip_reason\":" << (has_ai_status ? ai.trip_reason : 0)

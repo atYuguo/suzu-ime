@@ -18,8 +18,10 @@ public static class Program
     /// 不下载、不写更新状态，正式版也可用。
     /// </summary>
     public static bool PreviewUpdate { get; private set; }
+    public static bool ShowUpdate { get; private set; }
 
     public const string PreviewUpdateArg = "--preview-update";
+    public const string ShowUpdateArg = "--show-update";
 
     /// <summary>跑一个无界面命令：输出写到标准输出（接了管道或重定向时可见），有 --result-file 时另写一份。</summary>
     private static int RunCli(string[] args, Func<TextWriter, TextWriter, Task<int>> body)
@@ -80,7 +82,8 @@ public static class Program
         }
         StartPage = PageArg(args);
         PreviewUpdate = args.Contains(PreviewUpdateArg);
-        if (PreviewUpdate) StartPage = "status";
+        ShowUpdate = args.Contains(ShowUpdateArg);
+        if (PreviewUpdate || ShowUpdate) StartPage = "about";
 
 #if SUZU_SETTINGS_TEST_CLI
         // Headless control-channel probe for CI & integration tests ONLY.

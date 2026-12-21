@@ -78,7 +78,7 @@ struct PleromaDownloads: Sendable {
             return [url]
         }
         #endif
-        return [URL(string: "https://huggingface.co")!, URL(string: "https://hf-mirror.com")!]
+        return NetworkRoutes.shared.snapshot.modelOrigins
     }
 
     func cleanup() {

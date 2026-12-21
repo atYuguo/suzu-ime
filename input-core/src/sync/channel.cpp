@@ -1,8 +1,10 @@
 #include "sync/channel.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <mutex>
+#include <vector>
 
 #if defined(_WIN32)
 #include <winsock2.h>
@@ -302,6 +304,70 @@ std::string TcpStream::peer_host() const {
     return {};
 }
 
+namespace {
+
+// 只把明确没用的地址往后挪，其余保持系统给的顺序（getaddrinfo 按 RFC 6724 会把同网段地址排在前面）
+int rank_v4(uint32_t a) {   // 主机字节序
+    if ((a >> 16) == 0xA9FE) return 1;                 // 169.254.0.0/16 链路本地
+    if ((a >> 17) == (0xC612u >> 1)) return 2;         // 198.18.0.0/15 代理的虚拟网卡（fake-ip）
+    return 0;
+}
+
+int rank_v6(const unsigned char * b) {
+    static const unsigned char mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+    if (std::memcmp(b, mapped, 12) == 0)
+        return rank_v4((uint32_t(b[12]) << 24) | (uint32_t(b[13]) << 16) | (uint32_t(b[14]) << 8) | b[15]);
+    if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return 1;          // fe80::/10 链路本地
+    if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0 && b[3] == 0) return 2;   // 2001::/32 Teredo
+    return 0;
+}
+
+int rank_of(const sockaddr * sa) {
+    if (sa->sa_family == AF_INET)
+        return rank_v4(ntohl(reinterpret_cast<const sockaddr_in *>(sa)->sin_addr.s_addr));
+    if (sa->sa_family == AF_INET6)
+        return rank_v6(reinterpret_cast<const unsigned char *>(&reinterpret_cast<const sockaddr_in6 *>(sa)->sin6_addr));
+    return 0;
+}
+
+}  // namespace
+
+int address_rank(const std::string & numeric_ip) {
+    net_init();
+    in_addr v4{};
+    if (inet_pton(AF_INET, numeric_ip.c_str(), &v4) == 1) return rank_v4(ntohl(v4.s_addr));
+    in6_addr v6{};
+    if (inet_pton(AF_INET6, numeric_ip.c_str(), &v6) == 1) return rank_v6(reinterpret_cast<const unsigned char *>(&v6));
+    return 0;
+}
+
+std::vector<std::string> resolve_addresses(const std::string & host, int port, std::string * err) {
+    net_init();
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo * res = nullptr;
+    if (getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &res) != 0 || !res) {
+        if (err) *err = "找不到对方的地址";
+        return {};
+    }
+    std::vector<std::pair<int, std::string>> found;
+    for (addrinfo * a = res; a; a = a->ai_next) {
+        char buf[NI_MAXHOST] = {};
+        if (getnameinfo(a->ai_addr, static_cast<socklen_t>(a->ai_addrlen), buf, sizeof buf, nullptr, 0, NI_NUMERICHOST) != 0)
+            continue;
+        bool dup = false;
+        for (const auto & f : found) dup = dup || f.second == buf;
+        if (!dup) found.emplace_back(rank_of(a->ai_addr), buf);
+    }
+    freeaddrinfo(res);
+    std::stable_sort(found.begin(), found.end(), [](const auto & x, const auto & y) { return x.first < y.first; });
+    std::vector<std::string> out;
+    for (auto & f : found) out.push_back(std::move(f.second));
+    if (out.empty() && err) *err = "找不到对方的地址";
+    return out;
+}
+
 std::unique_ptr<TcpStream> tcp_connect(const std::string & host, int port, int timeout_ms, std::string * err) {
     net_init();
     addrinfo hints{};
@@ -312,8 +378,13 @@ std::unique_ptr<TcpStream> tcp_connect(const std::string & host, int port, int t
         if (err) *err = "找不到对方的地址";
         return nullptr;
     }
+    std::vector<addrinfo *> addrs;
+    for (addrinfo * a = res; a; a = a->ai_next) addrs.push_back(a);
+    std::stable_sort(addrs.begin(), addrs.end(),
+                     [](const addrinfo * x, const addrinfo * y) { return rank_of(x->ai_addr) < rank_of(y->ai_addr); });
     std::unique_ptr<TcpStream> out;
-    for (addrinfo * a = res; a && !out; a = a->ai_next) {
+    for (addrinfo * a : addrs) {
+        if (out) break;
         sock_t s = ::socket(a->ai_family, a->ai_socktype, a->ai_protocol);
         if (s == SUZU_BAD_SOCK) continue;
         if (!set_nonblock(s)) {

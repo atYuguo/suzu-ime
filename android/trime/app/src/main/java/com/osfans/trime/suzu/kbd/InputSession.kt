@@ -10,6 +10,7 @@ import android.view.inputmethod.EditorInfo
 import com.osfans.trime.ime.keyboard.KeyCommand
 import com.osfans.trime.ime.keyboard.Nav
 import com.osfans.trime.ime.keyboard.Pages
+import com.osfans.trime.ime.keyboard.T9
 import com.osfans.trime.suzu.CtxResetDiag
 import com.osfans.trime.suzu.HostDeleteTracker
 import com.osfans.trime.suzu.SuzuAppContext
@@ -34,8 +35,8 @@ interface SessionControl {
     /** 切换中英文，照搬 SuzuKeyboard.toggleAscii（:310） */
     fun toggleAscii()
 
-    /** 用 [input] 替换整段输入码（九键拼音栏选了音节） */
-    fun replaceInput(input: String)
+    /** 九键拼音栏选了音节 [option]：按引擎里最新的输入码改写 */
+    fun pickT9(option: String)
 }
 
 data class SessionConfig(
@@ -541,9 +542,19 @@ class InputSession(
         enqueue {
             val before = engine.snapshot.value
             val nextAscii = !before.asciiMode
+            var pending = before.rawInput.ifEmpty { before.preedit }.ifEmpty { before.composition.text }
+            // 九键一个键对应几个字母，拼音没法确定：输入码达到 2 个键或已有部分选词时先上屏中文首选再切英文；
+            // 只按了 1 个键且未选词时直接清空，避免误上屏单字并记进用户词库。
+            if (Pages.t9Enabled && before.rawInput.any(T9::isDigitKey)) {
+                if (before.composition.selStart == 0 && before.rawInput.count(T9::isDigitKey) < 2) {
+                    engine.clearComposition()
+                } else {
+                    applyEngineOutput(engine.commitComposition().commits)
+                }
+                pending = ""
+            }
             effects.record(Effect.ENGINE_OPTION, "ascii_mode=$nextAscii")
             engine.setOption("ascii_mode", nextAscii)
-            val pending = before.rawInput.ifEmpty { before.preedit }.ifEmpty { before.composition.text }
             if (before.isComposing || pending.isNotEmpty()) {
                 if (pending.isNotEmpty() && current != null) {
                     commitTextToHost(pending)
@@ -600,8 +611,12 @@ class InputSession(
         return Pages.setT9Enabled(on)
     }
 
-    override fun replaceInput(input: String) {
+    override fun pickT9(option: String) {
         enqueue {
+            // 在引擎队列里取输入码：主线程上的状态可能还没跟上刚按的键。部分选词后不改写（会丢掉选好的字，拼音栏此时也是空的）
+            val snap = engine.snapshot.value
+            if (T9.partial(snap.rawInput, snap.composition.text) != null) return@enqueue
+            val input = T9.pick(snap.rawInput, option) ?: return@enqueue
             val result = engine.replaceInput(input)
             applyEngineOutput(result.commits)
         }
@@ -609,9 +624,11 @@ class InputSession(
 
     private fun applySnapshot(raw: EngineSnapshot) {
         val snap = if (Pages.t9Enabled) T9Display.apply(raw) else raw
-        if (snap.rawInput != lastRawInput) {
-            lastRawInput = snap.rawInput
-            onRawInput(snap.rawInput)
+        // 九键部分选词后交给拼音栏的是空串：拼音栏只认整段未确认的输入码
+        val pending = if (Pages.t9Enabled && T9.partial(raw.rawInput, raw.composition.text) != null) "" else snap.rawInput
+        if (pending != lastRawInput) {
+            lastRawInput = pending
+            onRawInput(pending)
         }
         if (snap.preedit != composing) {
             previewText = ""

@@ -38,6 +38,11 @@ public partial class App : Application
 
         _window = window;
         _window.Activate();
+        // 只在本机明确授权时监测设置界面卡顿，随开关启停。
+        void SetWatchdog(bool enabled) => HangWatchdog.SetEnabled(window.DispatcherQueue, enabled);
+        HardenedAccess.DiagnosticsChanged += SetWatchdog;
+        SetWatchdog(HardenedAccess.Enabled(HardenedAccess.Feature.SettingsDiagnostics));
+        PopupGuard.Start(window);
         _ = InitSyzygyThemeAsync();
         // 新用户第一次打开设置：装上默认外观（奶油画室）
         if (s_gallery != null) _ = s_gallery.InstallDefaultThemeIfPendingAsync();
@@ -72,10 +77,12 @@ public partial class App : Application
             : Array.Empty<string>();
         string? page = Program.PageArg(launchArgs);
         bool previewUpdate = launchArgs.Contains(Program.PreviewUpdateArg);
+        bool showUpdate = launchArgs.Contains(Program.ShowUpdateArg);
         _window?.DispatcherQueue.TryEnqueue(() =>
         {
             BringToFront();
             if (previewUpdate) (_window as MainWindow)?.ShowUpdatePreview();
+            else if (showUpdate) (_window as MainWindow)?.ShowUpdateFromEntry();
             else if (page != null) (_window as MainWindow)?.SelectPage(page);
         });
     }
@@ -215,12 +222,19 @@ public partial class App : Application
             new NavSection(
                 "status",
                 "状态与诊断",
-                "查看运行状态、管理更新及维护数据。",
-                new StatusViewModel(service, shell, shell, shell, launcher, updater)
+                "查看运行状态、网络线路及维护数据。",
+                new StatusViewModel(service, shell, shell, shell, launcher)
                 {
-                    UpdateStateChanged = shell.RefreshUpdateBadge,
                     PickBackupSaveFile = pickers.PickBackupSaveFileAsync,
                     PickBackupOpenFile = pickers.PickBackupOpenFileAsync,
+                }),
+            new NavSection(
+                "about",
+                "关于",
+                "版本、更新与项目信息。",
+                new AboutViewModel(shell, shell, updater)
+                {
+                    UpdateStateChanged = shell.RefreshUpdateBadge,
                 }),
         });
         return shell;
