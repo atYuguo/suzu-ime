@@ -53,7 +53,7 @@ public sealed class ShuangpinTests : IDisposable
             scheme == 0 ? "schema:\n  schema_id: rime_ice\n" : $"suzu_shuangpin:\n  scheme: {scheme}\n");
     }
 
-    private async Task<(DynamicSettingsViewModel, FakeSettingsService)> LoadAsync(int value)
+    private async Task<(DynamicSettingsViewModel, FakeSettingsService)> LoadAsync(int value, CancellationToken ct = default)
     {
         var service = new FakeSettingsService
         {
@@ -66,7 +66,7 @@ public sealed class ShuangpinTests : IDisposable
             SaveDelay = TimeSpan.Zero,
             ShuangpinPollInterval = TimeSpan.FromMilliseconds(20),
         };
-        await vm.ActivateAsync(CancellationToken.None);
+        await vm.ActivateAsync(ct);
         await vm.ShuangpinWatch;
         return (vm, service);
     }
@@ -87,11 +87,22 @@ public sealed class ShuangpinTests : IDisposable
         await vm.PendingSave;
         Assert.DoesNotContain("deploy", service.Calls);   // 与 Mac 相同，不自动部署
 
+        Task previousWatch = vm.ShuangpinWatch;
         await vm.DeployShuangpinAsync();
+        await previousWatch;
         Assert.Contains("deploy", service.Calls);
         Assert.True(vm.ShuangpinDeployRequested);
-        WriteCompiled(1);   // 输入法服务部署完成
-        await vm.ShuangpinWatch;
+
+        // 旧轮询已退出。新轮询读完并关闭文件后，在下一次读取前模拟部署完成。
+        void FinishDeployment(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName != nameof(vm.ShuangpinPending)) return;
+            vm.PropertyChanged -= FinishDeployment;
+            WriteCompiled(1);
+        }
+        vm.PropertyChanged += FinishDeployment;
+        await vm.ShuangpinWatch.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, vm.ShuangpinCompiled);
         Assert.False(vm.ShuangpinPending);
         Assert.False(vm.ShuangpinDeployRequested);
     }
@@ -100,15 +111,20 @@ public sealed class ShuangpinTests : IDisposable
     public async Task Switching_back_to_shuangpin_restores_the_previous_scheme()
     {
         WriteCompiled(3);
-        var (vm, _) = await LoadAsync(3);
+        using var activation = new CancellationTokenSource();
+        var (vm, _) = await LoadAsync(3, activation.Token);
         Assert.False(vm.ShuangpinPending);
         vm.SetPinyinMode(false);
+        Task pinyinWatch = vm.ShuangpinWatch;
         Assert.Equal(0, vm.ShuangpinField!.SelectedIndex);
         Assert.True(vm.ShuangpinPending);
         vm.SetPinyinMode(true);
+        Task shuangpinWatch = vm.ShuangpinWatch;
         Assert.Equal(3, vm.ShuangpinField.SelectedIndex);
         vm.SetShuangpinScheme(1);
         Assert.Equal(2, vm.ShuangpinField.SelectedIndex);
         await vm.PendingSave;
+        activation.Cancel();
+        await Task.WhenAll(pinyinWatch, shuangpinWatch, vm.ShuangpinWatch);
     }
 }
