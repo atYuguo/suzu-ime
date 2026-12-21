@@ -600,11 +600,11 @@ public sealed class GalleryViewModelTests : IDisposable
 
     private sealed class NoNetwork : HttpMessageHandler
     {
-        public int Requests { get; private set; }
+        public List<Uri> Requests { get; } = new();
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            Requests++;
+            Requests.Add(request.RequestUri!);
             throw new HttpRequestException("offline");
         }
     }
@@ -628,7 +628,7 @@ public sealed class GalleryViewModelTests : IDisposable
         Assert.NotNull(vm.Library);
         await vm.RefreshAccessAsync();
         await vm.LoadOnlineAsync();
-        Assert.Equal(0, handler.Requests);
+        Assert.Empty(handler.Requests);
         Assert.Empty(vm.OnlineError);
     }
 
@@ -655,7 +655,12 @@ public sealed class GalleryViewModelTests : IDisposable
         var vm = new GalleryViewModel(appearance, online, _feedback, new CountingBusy());
         await vm.ActivateAsync(CancellationToken.None);
         Assert.NotNull(vm.Library);
-        Assert.Equal(1, handler.Requests);
+        Assert.Equal(new[]
+        {
+            OnlineGallery.DefaultCatalogUrl,
+            new Uri("https://download.suzu-ime.com/gallery/catalog.json"),
+            new Uri("https://mirror.suzu-ime.com/gallery/catalog.json"),
+        }, handler.Requests);
         Assert.Equal("无法连接画廊服务器", vm.OnlineError);
 
         await vm.ImportAsync(new[] { Path.Combine(AppContext.BaseDirectory, "Resources", "SakuraNap.zip") }, applySingle: false);
