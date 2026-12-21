@@ -68,7 +68,7 @@ struct ModelLibrary: Sendable {
             switch self {
             case .catalog: return String(localized: "无法读取可下载模型的列表。")
             case .grammarFile: return String(localized: "请选择万象语法模型文件（.gram）。")
-            case .response(let status): return String(localized: "模型服务器返回 HTTP \(status)。请稍后重试。")
+            case .response(let status): return String(localized: "下载服务器返回 HTTP \(status)。请稍后重试。")
             case .integrity: return String(localized: "文件校验失败。请重新下载。")
             case .missing: return String(localized: "模型文件或词表缺失。")
             case .inUse: return String(localized: "请先停用或切换当前模型，再删除文件。")
@@ -109,10 +109,9 @@ struct ModelLibrary: Sendable {
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: staging) }
         let file = staging.appendingPathComponent(Self.grammarFilename)
-        try await download(Self.grammarDownload, to: file, maxSize: Self.grammarApproxSize) {
+        try await Self.downloadVerified([Self.grammarDownload], to: file, size: Self.grammarApproxSize, sha256: Self.grammarSHA256) {
             progress(Double($0) / Double(Self.grammarApproxSize))
         }
-        try Self.verify(file, size: Self.grammarApproxSize, sha256: Self.grammarSHA256)
         try Task.checkCancellation()
         try fm.moveItem(at: file, to: grammarFile)
     }
@@ -265,28 +264,14 @@ struct ModelLibrary: Sendable {
             $0.appendingPathComponent(model.repo).appendingPathComponent("resolve")
                 .appendingPathComponent(model.revision).appendingPathComponent(model.file)
         }
-        var lastError: Error?
-        var downloaded = false
-        for base in await RangeDownloader.orderBySpeed(candidates) {
-            do {
-                try await download(base, to: files.weights, maxSize: model.size) {
-                    progress(Double($0) / total)
-                }
-                try await download(base.deletingLastPathComponent().appendingPathComponent(model.file + ".vocab.txt"),
-                                   to: files.vocab, maxSize: model.vocab_size) {
-                    progress(Double(model.size + $0) / total)
-                }
-                try verify(files, model: model)
-                downloaded = true
-                break
-            } catch {
-                try Task.checkCancellation()
-                lastError = error
-                try? fm.removeItem(at: files.weights)
-                try? fm.removeItem(at: files.vocab)
-            }
+        let sources = await RangeDownloader.orderBySpeed(candidates)
+        try await Self.downloadVerified(sources, to: files.weights, size: model.size, sha256: model.sha256) {
+            progress(Double($0) / total)
         }
-        guard downloaded else { throw lastError ?? Failure.missing }
+        let vocab = sources.map { $0.deletingLastPathComponent().appendingPathComponent(model.file + ".vocab.txt") }
+        try await Self.downloadVerified(vocab, to: files.vocab, size: model.vocab_size, sha256: model.vocab_sha256) {
+            progress(Double(model.size + $0) / total)
+        }
         try Task.checkCancellation()
         try fm.moveItem(at: staging, to: destination)
     }
@@ -299,7 +284,22 @@ struct ModelLibrary: Sendable {
         key.range(of: #"^[A-Za-z0-9_-]+-[0-9a-f]{40}$"#, options: .regularExpression) != nil
     }
 
-    private func download(
+    static func downloadVerified(_ sources: [URL], to destination: URL, size: Int64, sha256: String,
+                                 progress: @escaping @Sendable (Int64) -> Void = { _ in }) async throws {
+        guard size > 0, CatalogModel.isHex(sha256.lowercased(), count: 64) else { throw Failure.integrity }
+        try await ReleaseMirror.first(sources + ReleaseMirror.blobs(sha256)) { url in
+            try HardenedAccess.requireInternet()
+            do {
+                try await download(url, to: destination, maxSize: size, progress: progress)
+                try verify(destination, size: size, sha256: sha256.lowercased())
+            } catch {
+                try? FileManager.default.removeItem(at: destination)
+                throw error
+            }
+        }
+    }
+
+    private static func download(
         _ url: URL,
         to destination: URL,
         maxSize: Int64,
@@ -356,7 +356,7 @@ struct ModelLibrary: Sendable {
     }
 }
 
-private final class ModelDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+private final class ModelDownload: DownloadRedirectPolicy, URLSessionDownloadDelegate, @unchecked Sendable {
     let destination: URL
     let maxSize: Int64
     let report: @Sendable (Int64) -> Void

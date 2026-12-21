@@ -302,6 +302,7 @@ public sealed class DictService : IDictService
     private const uint SlowTimeoutMs = 120000;
 
     private static readonly HttpClient Http = CreateHttpClient();
+    private static readonly HttpClient Mirror = CreateHttpClient(redirect: false);
 
     private readonly string? _pipeName;
 
@@ -310,9 +311,9 @@ public sealed class DictService : IDictService
         _pipeName = pipeName;
     }
 
-    private static HttpClient CreateHttpClient()
+    private static HttpClient CreateHttpClient(bool redirect = true)
     {
-        var client = new HttpClient(new HardenedAccess.Gate()) { Timeout = TimeSpan.FromMinutes(10) };
+        var client = new HttpClient(new HardenedAccess.Gate(redirect: redirect)) { Timeout = TimeSpan.FromMinutes(10) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("SuzuSettings/0.1");
         return client;
     }
@@ -415,6 +416,34 @@ public sealed class DictService : IDictService
         return date;
     }
 
+    private static Task DownloadVerifiedAsync(Uri source, string path, long size, string sha, CancellationToken ct)
+    {
+        if (size <= 0) throw new InvalidDataException("文件大小无效。");
+        return ReleaseMirror.FirstAsync(ReleaseMirror.Blobs(sha).Prepend(source), async url =>
+        {
+            HttpClient client = ReleaseMirror.IsMirror(url) ? Mirror : Http;
+            using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+            response.EnsureSuccessStatusCode();
+            if (response.Content.Headers.ContentLength is long length && length != size)
+                throw new InvalidDataException("词库大小不符。");
+            await using var src = await response.Content.ReadAsStreamAsync(ct);
+            await using var dst = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 131072, useAsync: true);
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            byte[] buffer = new byte[131072];
+            int n;
+            while ((n = await src.ReadAsync(buffer, ct)) > 0)
+            {
+                HardenedAccess.RequireInternet();
+                if (dst.Position + n > size) throw new InvalidDataException("词库大小不符。");
+                hash.AppendData(buffer, 0, n);
+                await dst.WriteAsync(buffer.AsMemory(0, n), ct);
+            }
+            if (dst.Position != size || !Convert.ToHexString(hash.GetHashAndReset()).Equals(sha, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("文件校验没有通过，请重试");
+            return path;
+        }, ct);
+    }
+
     public async Task<string> DownloadPackAsync(DictRemotePack remote, CancellationToken cancellationToken)
     {
         if (!Uri.TryCreate(remote.Url, UriKind.Absolute, out Uri? uri) || uri.Scheme != Uri.UriSchemeHttps)
@@ -427,22 +456,7 @@ public sealed class DictService : IDictService
         string zip = Path.Combine(dir, "pack.zip");
         try
         {
-            using (HttpResponseMessage resp = await Http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken))
-            {
-                resp.EnsureSuccessStatusCode();
-                await using Stream src = await resp.Content.ReadAsStreamAsync(cancellationToken);
-                await using var dst = new FileStream(zip, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 1024, useAsync: true);
-                await src.CopyToAsync(dst, cancellationToken);
-            }
-            string digest;
-            await using (var stream = new FileStream(zip, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, useAsync: true))
-            {
-                digest = Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken)).ToLowerInvariant();
-            }
-            if (new FileInfo(zip).Length != remote.Size || !string.Equals(digest, remote.Sha256, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidDataException("文件校验没有通过，请重试");
-            }
+            await DownloadVerifiedAsync(uri, zip, remote.Size, remote.Sha256, cancellationToken);
             // ExtractToDirectory 拒绝解压到目标目录以外的条目
             string extracted = Path.Combine(dir, "pack");
             ZipFile.ExtractToDirectory(zip, extracted);
@@ -469,23 +483,7 @@ public sealed class DictService : IDictService
         string file = Path.Combine(dir, addon.Id + ".dict.yaml");
         try
         {
-            using (HttpResponseMessage resp = await Http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken))
-            {
-                resp.EnsureSuccessStatusCode();
-                await using Stream src = await resp.Content.ReadAsStreamAsync(cancellationToken);
-                await using var dst = new FileStream(file, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 1024, useAsync: true);
-                await src.CopyToAsync(dst, cancellationToken);
-            }
-            var info = new FileInfo(file);
-            string digest;
-            await using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, useAsync: true))
-            {
-                digest = Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken)).ToLowerInvariant();
-            }
-            if (info.Length != addon.Size || !string.Equals(digest, addon.Sha256, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidDataException("文件校验没有通过，请重试");
-            }
+            await DownloadVerifiedAsync(uri, file, addon.Size, addon.Sha256, cancellationToken);
             return file;
         }
         catch

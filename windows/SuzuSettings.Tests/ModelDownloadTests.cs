@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using SuzuSettings.Models;
 using SuzuSettings.Services;
@@ -10,6 +11,75 @@ namespace SuzuSettings.Tests;
 /// <summary>名录里的模型名、文件名会拼进本地路径，必须挡住路径穿越。</summary>
 public class ModelDownloadTests
 {
+    private sealed class MirrorHandler(string weightsHash, bool corruptBackup) : HttpMessageHandler
+    {
+        public List<Uri> Requests { get; } = new();
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Uri url = request.RequestUri!;
+            Requests.Add(url);
+            if (!ReleaseMirror.IsMirror(url)) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadGateway));
+            bool weights = url.AbsolutePath == "/blob/" + weightsHash;
+            bool bad = url.Host == "download.suzu-ime.com" || corruptBackup;
+            // 大小正确，内容有误。不能沿用错误文件的已完成断点。
+            byte[] bytes = Encoding.ASCII.GetBytes(weights ? bad ? "xxx" : "abc" : bad ? "xx" : "vc");
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) });
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Mirrors_use_separate_pinned_hashes_and_never_accept_same_length_corruption(bool corruptBackup)
+    {
+        string dir = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            string sha = Convert.ToHexString(SHA256.HashData("abc"u8)).ToLowerInvariant();
+            string vocab = Convert.ToHexString(SHA256.HashData("vc"u8)).ToLowerInvariant();
+            var item = new ModelCatalogItem("demo", "Test", "demo.gguf", 3, false, false, "org/model", "rev",
+                VocabSizeBytes: 2, Sha256: sha.ToUpperInvariant(), VocabSha256: vocab);
+            var handler = new MirrorHandler(sha, corruptBackup);
+            using var client = new HttpClient(handler);
+            var service = new ModelDownloadService(dir, null, client);
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                service.DownloadAiModelAsync(item with { Sha256 = new string('g', 64) }, null, default));
+            Assert.Empty(handler.Requests);
+            if (corruptBackup)
+            {
+                await Assert.ThrowsAsync<InvalidDataException>(() => service.DownloadAiModelAsync(item, null, default));
+                Assert.Equal(0, service.PartialProgress(item));
+                Assert.Empty(Directory.GetFiles(dir, "*", SearchOption.AllDirectories));
+            }
+            else
+            {
+                var files = await service.DownloadAiModelAsync(item, null, default);
+                Assert.Equal("abc", File.ReadAllText(files.ModelPath));
+                Assert.Equal("vc", File.ReadAllText(files.VocabPath));
+            }
+            var expected = new List<string> { $"https://download.suzu-ime.com/blob/{sha}", $"https://mirror.suzu-ime.com/blob/{sha}" };
+            if (!corruptBackup) expected.AddRange(new[] { $"https://download.suzu-ime.com/blob/{vocab}", $"https://mirror.suzu-ime.com/blob/{vocab}" });
+            Assert.Equal(expected, handler.Requests.Where(ReleaseMirror.IsMirror).Select(u => u.AbsoluteUri));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task Cancel_prevents_mirror_fallback()
+    {
+        using var cts = new CancellationTokenSource();
+        int calls = 0;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            ReleaseMirror.FirstAsync<string>(ReleaseMirror.Blobs(ModelDownloadService.GrammarSha256), url =>
+            {
+                calls++;
+                cts.Cancel();
+                throw new HttpRequestException();
+            }, cts.Token));
+        Assert.Equal(1, calls);
+    }
+
     [Theory]
     [InlineData(3)]
     [InlineData(8 * 1024 * 1024)]
@@ -27,7 +97,8 @@ public class ModelDownloadTests
         int vocabularyRequests = 0;
         byte[] payload = Enumerable.Repeat((byte)'g', weightsSize).ToArray();
         var model = new ModelCatalogItem("test", "Test", "model.gguf", weightsSize, false, false, "org/model", "revision",
-            VocabSizeBytes: 2);
+            VocabSizeBytes: 2, Sha256: Convert.ToHexString(SHA256.HashData(payload)),
+            VocabSha256: Convert.ToHexString(SHA256.HashData("vc"u8)));
         var service = new ModelDownloadService(dir, new[] { $"http://127.0.0.1:{port}" });
 
         async Task ServeAsync()

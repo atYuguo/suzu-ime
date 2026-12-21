@@ -935,8 +935,16 @@ public class ShellViewModelTests
     }
 }
 
-public class ModelsViewModelTests
+public class ModelsViewModelTests : IDisposable
 {
+    private readonly string _permissions = Directory.CreateTempSubdirectory().FullName;
+    public ModelsViewModelTests()
+    {
+        Services.HardenedAccess.TestRoot.Value = _permissions;
+        Services.HardenedAccess.Set(Services.HardenedAccess.Feature.Internet, true);
+    }
+    public void Dispose() => Directory.Delete(_permissions, true);
+
     private readonly FakeSettingsService _service = new();
     private readonly RecordingFeedback _feedback = new();
     private readonly CountingBusy _busy = new();

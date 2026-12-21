@@ -177,7 +177,8 @@ public class ModelsPleromaTests
         };
     }
 
-    private ModelsViewModel Create() => new(_service, _feedback, _busy, _pickers, _status, _downloader, _pleroma);
+    private ModelsViewModel Create(Func<bool>? confirmInternet = null) =>
+        new(_service, _feedback, _busy, _pickers, _status, _downloader, _pleroma, confirmInternet: confirmInternet);
 
     [Fact]
     public async Task Library_does_not_repeat_models_listed_by_the_catalog()
@@ -562,6 +563,7 @@ public class ModelsPleromaTests
         string folder = Path.Combine(Path.GetTempPath(), "suzu-pleroma-" + Guid.NewGuid().ToString("N"));
         string staging = Path.Combine(folder, "staging");
         Directory.CreateDirectory(staging);
+        HardenedAccess.TestRoot.Value = Path.Combine(folder, "permissions");
         try
         {
             AddGeneralPreset(sophiaAvailable: false);
@@ -590,7 +592,13 @@ public class ModelsPleromaTests
                     Repo = model.Repo, Revision = model.Revision, Available = true,
                 };
             };
-            await test(await Activated(), model, started, complete);
+            int prompts = 0;
+            var vm = Create(() => { prompts++; return true; });
+            await vm.ActivateAsync(CancellationToken.None);
+            Assert.Equal(0, prompts);
+            await test(vm, model, started, complete);
+            Assert.Equal(1, prompts);
+            Assert.True(HardenedAccess.Internet);
         }
         finally
         {

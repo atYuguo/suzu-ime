@@ -1,4 +1,6 @@
+using SuzuSettings.Models;
 using SuzuSettings.Services;
+using SuzuSettings.ViewModels;
 using Xunit;
 
 namespace SuzuSettings.Tests;
@@ -8,6 +10,89 @@ public sealed class HardenedAccessTests : IDisposable
     private readonly string _dir = Directory.CreateTempSubdirectory().FullName;
     public HardenedAccessTests() => HardenedAccess.TestRoot.Value = _dir;
     public void Dispose() => Directory.Delete(_dir, true);
+
+    [Fact]
+    public async Task Guide_and_settings_ask_before_downloading_and_keep_the_choice()
+    {
+        var service = new FakeSettingsService
+        {
+            Models = new() { new("PG200", "PG200", "pg.gguf", 42, false, false, "org/model", "rev", 2) },
+        };
+        var downloader = new FakeModelDownloadService();
+        int prompts = 0;
+        bool consent = false;
+        var models = new ModelsViewModel(service, new RecordingFeedback(), new CountingBusy(), new FakePickers(),
+            new FakeStatusSource { CurrentStatus = FakeSettingsService.Info("writer") }, downloader,
+            confirmInternet: () => { prompts++; return consent; });
+        await models.ActivateAsync(CancellationToken.None);
+        var guide = new SetupGuideViewModel(models, () => true, () => true);
+        try
+        {
+            Assert.Equal(0, prompts);
+            await guide.FeaturedModel!.DownloadCommand.ExecuteAsync(null);
+            await models.DownloadGrammarCommand.ExecuteAsync(null);
+            Assert.Equal(2, prompts);
+            Assert.False(HardenedAccess.Internet);
+            Assert.False(guide.FeaturedModel.IsDownloading);
+            Assert.False(models.IsGrammarDownloading);
+            Assert.Equal(0, downloader.DownloadModelCalls);
+            Assert.Equal(0, downloader.DownloadGrammarCalls);
+
+            consent = true;
+            await guide.FeaturedModel.DownloadCommand.ExecuteAsync(null);
+            Assert.True(HardenedAccess.Internet);
+            Assert.False(HardenedAccess.Gallery);
+            Assert.Equal(1, downloader.DownloadModelCalls);
+            await models.DownloadGrammarCommand.ExecuteAsync(null);
+            Assert.Equal(1, downloader.DownloadGrammarCalls);
+            Assert.Equal(3, prompts);
+
+            HardenedAccess.Set(HardenedAccess.Feature.Internet, false);
+            consent = false;
+            await models.Items.Single().DownloadCommand.ExecuteAsync(null);
+            Assert.Equal(4, prompts);
+            Assert.Equal(1, downloader.DownloadModelCalls);
+            Assert.False(HardenedAccess.Internet);
+        }
+        finally { guide.Detach(); }
+    }
+
+    [Fact]
+    public async Task Declining_a_preset_or_library_download_never_changes_selection_or_starts_a_transfer()
+    {
+        var library = new FakePleromaService
+        {
+            Library = new()
+            {
+                Dir = _dir,
+                Models = new()
+                {
+                    new() { Id = "a", Title = "A", Available = true },
+                    new() { Id = "b", Title = "B", Repo = "org/model", Revision = "rev", File = "b.gguf", Vocab = "v" },
+                },
+                Presets = new() { new() { Id = "preset", DisplayName = "组合", A = "a", B = "b", WeightA = 0.5 } },
+            },
+        };
+        var downloader = new FakeModelDownloadService();
+        int prompts = 0;
+        var models = new ModelsViewModel(new FakeSettingsService(), new RecordingFeedback(), new CountingBusy(), new FakePickers(),
+            new FakeStatusSource { CurrentStatus = FakeSettingsService.Info("writer") }, downloader, library,
+            confirmInternet: () => { prompts++; return false; });
+        await models.ActivateAsync(CancellationToken.None);
+        var guide = new SetupGuideViewModel(models, () => true, () => true);
+        try
+        {
+            Assert.True(guide.ShowPresetDownload);
+            await guide.UsePresetCommand.ExecuteAsync(null);
+            await models.DownloadLibraryModelAsync(library.Library.Models[1]);
+            Assert.Equal(2, prompts);
+            Assert.False(HardenedAccess.Internet);
+            Assert.Equal(0, downloader.DownloadModelCalls);
+            Assert.False(models.IsLibraryDownloading);
+            Assert.Empty(library.Writes);
+        }
+        finally { guide.Detach(); }
+    }
 
     [Fact]
     public async Task Offline_by_default_including_gallery_and_updates()

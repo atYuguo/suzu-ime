@@ -138,8 +138,19 @@ public sealed class OnlineGallery
     /// <summary>读画廊索引。schemaVersion 不是 1 时报“请更新 Suzu”。缺必需字段的条目跳过，不让一项坏数据拖垮整个画廊。</summary>
     public async Task LoadAsync(CancellationToken ct = default)
     {
-        byte[] data = await FetchAsync(CatalogUrl, 4L * 1024 * 1024, ct);
-        Themes = ParseCatalog(data);
+        Uri catalog = CatalogUrl;
+        var sources = IsCustomSource ? new[] { catalog } : ReleaseMirror.Gallery("catalog.json").Prepend(catalog);
+        var themes = await ReleaseMirror.FirstAsync(sources, async url =>
+        {
+            var parsed = ParseCatalog(await FetchAsync(url, 4L * 1024 * 1024, ct));
+            if (url == catalog) return parsed;
+            // 镜像返回的条目必须有内置公钥认可的内容指纹，不能靠同站提供的 ZIP 哈希自证。
+            var signed = parsed.Where(t => t.ClaimsOfficial && ReleaseMirror.ValidHash(t.PackageSha256) &&
+                ReleaseMirror.Gallery(t.PackagePath).Any()).ToList();
+            if (signed.Count == 0) throw new OnlineGalleryException("镜像中没有通过签名校验的外观");
+            return signed;
+        }, ct);
+        if (catalog == CatalogUrl) Themes = themes;
     }
 
     public static IReadOnlyList<GalleryCatalogTheme> ParseCatalog(byte[] data)
@@ -241,12 +252,18 @@ public sealed class OnlineGallery
     /// <summary>下载外观包并核对体积和 SHA-256，返回本地临时文件路径。</summary>
     public async Task<string> DownloadAsync(GalleryCatalogTheme theme, string dir, CancellationToken ct = default)
     {
-        if (theme.PackageSize > AppearanceArchive.MaxBytes || theme.PackageSize < 0) throw new OnlineGalleryException("外观包过大");
+        if (theme.PackageSize > AppearanceArchive.MaxBytes || theme.PackageSize <= 0) throw new OnlineGalleryException("外观包大小无效");
+        if (!ReleaseMirror.ValidHash(theme.PackageSha256)) throw new OnlineGalleryException("外观包 SHA-256 无效");
         Uri url = Resolve(theme.PackagePath) ?? throw new OnlineGalleryException("画廊索引里的外观包地址无效");
-        byte[] data = await FetchAsync(url, AppearanceArchive.MaxBytes, ct);
-        if (data.Length != theme.PackageSize) throw new OnlineGalleryException("下载的外观包不完整或已被改动");
-        string hex = Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
-        if (hex != theme.PackageSha256.ToLowerInvariant()) throw new OnlineGalleryException("下载的外观包不完整或已被改动");
+        var sources = IsCustomSource ? new[] { url } : ReleaseMirror.Gallery(theme.PackagePath).Prepend(url);
+        byte[] data = await ReleaseMirror.FirstAsync(sources, async source =>
+        {
+            byte[] bytes = await FetchAsync(source, theme.PackageSize, ct);
+            if (bytes.Length != theme.PackageSize ||
+                !Convert.ToHexString(SHA256.HashData(bytes)).Equals(theme.PackageSha256, StringComparison.OrdinalIgnoreCase))
+                throw new OnlineGalleryException("下载的外观包不完整或已被改动");
+            return bytes;
+        }, ct);
         Directory.CreateDirectory(dir);
         string file = Path.Combine(dir, ".download-" + Guid.NewGuid().ToString("D") + ".zip");
         await File.WriteAllBytesAsync(file, data, ct);
@@ -285,14 +302,15 @@ public sealed class OnlineGallery
         if (!IsWebUrl(url.AbsoluteUri, out _)) throw new OnlineGalleryException("下载源须为 HTTPS 地址");
         using HttpResponseMessage res = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
         if (res.StatusCode != System.Net.HttpStatusCode.OK) throw new OnlineGalleryException($"画廊服务器返回 {(int)res.StatusCode}");
-        if (res.Content.Headers.ContentLength is long len && len > limit) throw new OnlineGalleryException("外观包过大");
+        const string overLimit = "下载的数据不完整或大小超出预期";
+        if (res.Content.Headers.ContentLength is long len && len > limit) throw new OnlineGalleryException(overLimit);
         await using Stream s = await res.Content.ReadAsStreamAsync(ct);
         using var buffer = new MemoryStream();
         byte[] chunk = new byte[81920];
         int n;
         while ((n = await s.ReadAsync(chunk, ct)) > 0)
         {
-            if (buffer.Length + n > limit) throw new OnlineGalleryException("外观包过大");
+            if (buffer.Length + n > limit) throw new OnlineGalleryException(overLimit);
             buffer.Write(chunk, 0, n);
         }
         return buffer.ToArray();

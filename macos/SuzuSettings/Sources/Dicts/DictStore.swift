@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 /// 用户导入词库（ime-151）。导入、启用、定位都写在用户目录的 suzu_dicts/ 里，由核心合并出下一份词库；
@@ -209,24 +208,19 @@ final class DictStore: ObservableObject {
 
     /// 下载到临时目录并核对大小和 SHA-256，返回文件路径（调用方删掉所在目录）
     nonisolated static func download(_ addon: Addon) async throws -> URL {
-        guard let url = URL(string: addon.url) else { throw DownloadFailure.integrity }
+        guard let url = URL(string: addon.url), url.scheme == "https" else { throw DownloadFailure.integrity }
         try HardenedAccess.requireInternet()
-        let (tmp, response) = try await URLSession.shared.download(from: url)
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            try? FileManager.default.removeItem(at: tmp)
-            throw URLError(.badServerResponse)
-        }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("suzu-dict-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("suzu-dict-\(UUID().uuidString)")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let file = dir.appendingPathComponent("\(addon.id).dict.yaml")
-        try FileManager.default.moveItem(at: tmp, to: file)
-        let data = try Data(contentsOf: file)
-        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        guard data.count == addon.size, digest == addon.sha256.lowercased() else {
-            try? FileManager.default.removeItem(at: dir)
-            throw DownloadFailure.integrity
+        do {
+            try await ModelLibrary.downloadVerified([url], to: file, size: Int64(addon.size), sha256: addon.sha256)
+            return file
+        } catch {
+            try? fm.removeItem(at: dir)
+            throw error
         }
-        return file
     }
 
     /// 编译中或出错时状态行要突出显示
@@ -442,25 +436,16 @@ final class DictStore: ObservableObject {
 
     /// 下载到 staging 并核对大小和 SHA-256，解压到 staging/pack，返回解压目录
     nonisolated static func downloadPack(_ remote: RemotePack, into staging: URL) async throws -> URL {
-        guard let url = URL(string: remote.url) else { throw DownloadFailure.integrity }
-        let fm = FileManager.default
-        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
-        try HardenedAccess.requireInternet()
-        let (tmp, response) = try await URLSession.shared.download(from: url)
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            try? fm.removeItem(at: tmp)
-            throw URLError(.badServerResponse)
-        }
+        guard let url = URL(string: remote.url), url.scheme == "https" else { throw DownloadFailure.integrity }
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
         let zip = staging.appendingPathComponent("pack.zip")
-        try fm.moveItem(at: tmp, to: zip)
+        try await ModelLibrary.downloadVerified([url], to: zip, size: Int64(remote.size), sha256: remote.sha256)
         return try unpack(remote, zip: zip, into: staging)
     }
 
     nonisolated static func unpack(_ remote: RemotePack, zip: URL, into staging: URL) throws -> URL {
         let fm = FileManager.default
-        let data = try Data(contentsOf: zip)
-        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        guard data.count == remote.size, digest == remote.sha256.lowercased() else { throw DownloadFailure.integrity }
+        try ModelLibrary.verify(zip, size: Int64(remote.size), sha256: remote.sha256.lowercased())
         let dir = staging.appendingPathComponent("pack", isDirectory: true)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")

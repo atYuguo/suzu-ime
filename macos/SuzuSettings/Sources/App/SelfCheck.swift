@@ -56,6 +56,7 @@ func runSelfCheck(dirPath: String) -> Int32 {
             return 1
         }
         try checkModelLibrary(in: dirURL)
+        try checkDownloadMirrors(in: dirURL)
         try checkRangeDownloader(in: dirURL)
         try checkDictPackUpdate(in: dirURL)
         try checkSettingsBackup(in: dirURL)
@@ -398,6 +399,29 @@ private func checkPleromaChoices(in parent: URL) throws {
     let revised = PleromaCombination(a: pair.a, b: pair.b, weightA: 0.7)
     let missingIDs = ["pg200", "sophia"]
     let planned = store.plan(for: pair) == .download(missingIDs) && store.choose(pair) == .download(missingIDs)
+    // 模拟向导、模型管理与语法下载。授权测试使用独立偏好，不能改动用户的联网开关。
+    let suite = "suzu-model-check-\(UUID().uuidString)"
+    let preferences = UserDefaults(suiteName: suite)!
+    defer { preferences.removePersistentDomain(forName: suite) }
+    var prompts = 0
+    let models = ModelStore(userDataDir: user) {
+        HardenedAccess.requestModelDownload(in: preferences) { prompts += 1; return false }
+    }
+    let missing = store.missingModels(for: pair)
+    models.downloadForCombination(missing, in: store, use: pair)
+    models.download(missing[0], in: store)
+    models.download(oldModels[0])
+    models.downloadGrammar()
+    let started = models.use(oldModels[0])
+    guard !started, prompts == 5, !models.isBusy, models.error == nil, store.awaitingDownload == nil,
+          !preferences.bool(forKey: HardenedAccess.internetKey),
+          HardenedAccess.requestModelDownload(in: preferences, confirm: { prompts += 1; return true }),
+          HardenedAccess.requestModelDownload(in: preferences, confirm: { prompts += 1; return false }),
+          prompts == 6, preferences.bool(forKey: HardenedAccess.internetKey),
+          !preferences.bool(forKey: HardenedAccess.galleryKey) else {
+        throw NSError(domain: "SuzuSettingsSelfCheck", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: "Model download consent failed"])
+    }
     store.expectDownload(for: pair)
     store.downloadFinished(for: revised, succeeded: true)
     let keptForOther = store.awaitingDownload == pair
@@ -410,6 +434,35 @@ private func checkPleromaChoices(in parent: URL) throws {
         throw NSError(domain: "SuzuSettingsSelfCheck", code: 1,
                       userInfo: [NSLocalizedDescriptionKey: "Pleroma combination wrote a stale or unconfirmed choice"])
     }
+}
+
+private func checkDownloadMirrors(in parent: URL) throws {
+    let sha = ModelLibrary.grammarSHA256
+    let urls = ReleaseMirror.blobs(sha.uppercased())
+    guard urls.map(\.absoluteString) == ["https://download.suzu-ime.com/blob/\(sha)", "https://mirror.suzu-ime.com/blob/\(sha)"],
+          ReleaseMirror.blobs("../bad").isEmpty, ReleaseMirror.gallery("themes/../bad").isEmpty,
+          ReleaseMirror.gallery("https://other.example/foo").isEmpty,
+          ReleaseMirror.gallery("themes/theme.zip").count == 2 else { throw ModelLibrary.Failure.catalog }
+    let done = DispatchSemaphore(value: 0)
+    let file = parent.appendingPathComponent("mirror-check")
+    defer { try? FileManager.default.removeItem(at: file) }
+    Task.detached {
+        do {
+            let expected = SHA256.hash(data: Data("abc".utf8)).map { String(format: "%02x", $0) }.joined()
+            let accepted = try await ReleaseMirror.first(urls) { url in
+                try Data((url == urls[0] ? "bad" : "abc").utf8).write(to: file)
+                try ModelLibrary.verify(file, size: 3, sha256: expected)
+                return url
+            }
+            guard accepted == urls[1] else { return }
+            do {
+                try await ReleaseMirror.first(urls) { url in
+                    if url == urls[0] { throw CancellationError() }
+                }
+            } catch is CancellationError { done.signal() }
+        } catch { return }
+    }
+    guard done.wait(timeout: .now() + 5) == .success else { throw ModelLibrary.Failure.integrity }
 }
 
 func checkModelLibrary(in parent: URL) throws {

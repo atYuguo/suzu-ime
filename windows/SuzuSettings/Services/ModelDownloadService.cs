@@ -16,6 +16,8 @@ public sealed class ModelDownloadService : IModelDownloadService
     private static readonly HttpClient Normal = CreateHttpClient(new HardenedAccess.Gate());
     // 仅供安装器中用户主动勾选的这一次下载，不改变全局开关。
     private static readonly HttpClient ExplicitDownload = CreateHttpClient(new HttpClientHandler());
+    private static readonly HttpClient Mirror = CreateHttpClient(new HardenedAccess.Gate(redirect: false));
+    private static readonly HttpClient InstallerMirror = CreateHttpClient(new HttpClientHandler { AllowAutoRedirect = false });
     private readonly HttpClient _http = Normal;
 
     private static HttpClient CreateHttpClient(HttpMessageHandler handler)
@@ -84,7 +86,7 @@ public sealed class ModelDownloadService : IModelDownloadService
     internal static ModelDownloadService ForInstaller() => new(ExplicitDownload);
     private ModelDownloadService(HttpClient http) => _http = http;
 
-    internal ModelDownloadService(string stagingDir, string[] modelHosts) : this(ExplicitDownload)
+    internal ModelDownloadService(string stagingDir, string[]? modelHosts, HttpClient? http = null) : this(http ?? ExplicitDownload)
     {
         _stagingDir = stagingDir;
         _modelHosts = modelHosts;
@@ -296,6 +298,10 @@ public sealed class ModelDownloadService : IModelDownloadService
             throw new InvalidOperationException("模型名录里的模型名或文件名不合法，已拒绝下载。");
         }
 
+        if (item.SizeBytes <= 0 || item.VocabSizeBytes <= 0 ||
+            !ReleaseMirror.ValidHash(item.Sha256) || !ReleaseMirror.ValidHash(item.VocabSha256))
+            throw new InvalidDataException("模型名录缺少文件大小或 SHA-256，已拒绝下载。");
+
         RequireNetworkAccess();
         string stagingDir = StagingDir;
         CleanupStaleRuns(stagingDir);
@@ -312,48 +318,38 @@ public sealed class ModelDownloadService : IModelDownloadService
             hosts = await OrderHostsBySpeedAsync(hosts, $"/{item.Repo}/resolve/{item.Revision}/{item.File}", cancellationToken);
         }
 
-        Exception? lastError = null;
-        foreach (string host in hosts)
+        IEnumerable<Uri> Sources(string remote, string sha)
         {
-            try
-            {
-                string modelUrl = $"{host}/{item.Repo}/resolve/{item.Revision}/{item.File}";
-                string vocabUrl = $"{host}/{item.Repo}/resolve/{item.Revision}/{vocabRemote}";
-
-                await DownloadFileAsync(
-                    modelUrl,
-                    modelPath,
-                    item.SizeBytes,
-                    bytes => progress?.Report(Math.Clamp((double)bytes / totalExpected, 0, 0.98)),
-                    cancellationToken,
-                    resumable: true);
-
-                await DownloadFileAsync(
-                    vocabUrl,
-                    vocabPath,
-                    item.VocabSizeBytes,
-                    bytes => progress?.Report(Math.Clamp((double)(item.SizeBytes + bytes) / totalExpected, 0, 1.0)),
-                    cancellationToken,
-                    resumable: true);
-
-                progress?.Report(1.0);
-                return (modelPath, vocabPath);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                // 用户取消：已下的部分留在暂存目录，再点下载接着下（几天后自动清掉）
-                throw;
-            }
-            catch (Exception ex)
-            {
-                lastError = ex;
-            }
+            var urls = hosts.Select(host => new Uri($"{host}/{item.Repo}/resolve/{item.Revision}/{remote}"));
+            // 开发、测试时指定的独立服务器不向外回退。
+            return _modelHosts == null && hosts.Length > 1 ? urls.Concat(ReleaseMirror.Blobs(sha)) : urls;
         }
 
-        // 已下的部分留着，再点下载接着下
-        throw new InvalidOperationException(
-            $"从 HuggingFace 与镜像站下载均失败：{lastError?.Message ?? "网络异常"}。已下载的部分会保留，再点下载会接着下。", lastError);
+        await DownloadVerifiedAsync(Sources(item.File, item.Sha256), modelPath, item.SizeBytes, item.Sha256,
+            bytes => progress?.Report(Math.Clamp((double)bytes / totalExpected, 0, 0.98)), cancellationToken, resumable: true);
+        await DownloadVerifiedAsync(Sources(vocabRemote, item.VocabSha256), vocabPath, item.VocabSizeBytes, item.VocabSha256,
+            bytes => progress?.Report(Math.Clamp((double)(item.SizeBytes + bytes) / totalExpected, 0, 1.0)), cancellationToken, resumable: true);
+
+        progress?.Report(1.0);
+        return (modelPath, vocabPath);
     }
+
+    // 换源时保留可续传的内容，但完整文件的校验失败必须连同断点丢弃。
+    private Task DownloadVerifiedAsync(IEnumerable<Uri> urls, string path, long size, string sha, Action<long> progress,
+        CancellationToken ct, bool resumable = false) =>
+        ReleaseMirror.FirstAsync(urls, async url =>
+        {
+            RequireNetworkAccess();
+            await DownloadFileAsync(url.AbsoluteUri, path, size, progress, ct, resumable);
+            if (new FileInfo(path).Length != size ||
+                !string.Equals(await ComputeSha256Async(path, ct), sha, StringComparison.OrdinalIgnoreCase))
+            {
+                File.Delete(path + PartialStateSuffix);
+                File.Delete(path);
+                throw new InvalidDataException("下载的文件大小或 SHA-256 与名录不符，已拒绝安装。");
+            }
+            return path;
+        }, ct);
 
     // 锁定万象 LTS 附件 875041727，绝不依赖在线返回的摘要。
     public const long GrammarKnownSize = 383_924_268;
@@ -401,17 +397,10 @@ public sealed class ModelDownloadService : IModelDownloadService
 
         try
         {
-            await DownloadFileAsync(
-                GrammarDirectUrl,
-                tmpPath,
-                GrammarKnownSize,
-                bytes => progress?.Report(Math.Clamp((double)bytes / GrammarKnownSize, 0, 1.0)),
-                cancellationToken);
-
-            if (new FileInfo(tmpPath).Length != GrammarKnownSize ||
-                !string.Equals(await ComputeSha256Async(tmpPath, cancellationToken), GrammarSha256, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("万象语法模型与已审查版本不符，已拒绝安装。");
-
+            await DownloadVerifiedAsync(ReleaseMirror.Blobs(GrammarSha256).Prepend(new Uri(GrammarDirectUrl)),
+                tmpPath, GrammarKnownSize, GrammarSha256,
+                bytes => progress?.Report(Math.Clamp((double)bytes / GrammarKnownSize, 0, 1.0)), cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             File.Move(tmpPath, targetPath, overwrite: true);
             progress?.Report(1.0);
             return GetGrammarStatus(userDir);
@@ -548,7 +537,7 @@ public sealed class ModelDownloadService : IModelDownloadService
         {
             long actual = new FileInfo(destPath).Length;
             if (actual != expectedSize)
-                throw new InvalidOperationException($"下载不完整：收到 {actual} 字节，应为 {expectedSize} 字节。");
+                throw new InvalidDataException($"下载不完整：收到 {actual} 字节，应为 {expectedSize} 字节。");
             SegmentState complete = SegmentState.Fresh(expectedSize, 1);
             complete.Pos[0] = expectedSize;
             SaveTransferState(complete, destPath + PartialStateSuffix);
@@ -687,7 +676,7 @@ public sealed class ModelDownloadService : IModelDownloadService
 
         if (state.Done != size)
         {
-            throw new InvalidOperationException($"下载不完整：收到 {state.Done} 字节，应为 {size} 字节。");
+            throw new InvalidDataException($"下载不完整：收到 {state.Done} 字节，应为 {size} 字节。");
         }
         if (resumable) SaveState(force: true);
         else File.Delete(statePath);
@@ -701,7 +690,13 @@ public sealed class ModelDownloadService : IModelDownloadService
         t.CancelAfter(StallTimeout);
         try
         {
-            return await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, t.Token);
+            HttpClient client = _http;
+            if (ReleaseMirror.IsMirror(req.RequestUri))
+            {
+                if (_http == Normal) client = Mirror;
+                else if (_http == ExplicitDownload) client = InstallerMirror;
+            }
+            return await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, t.Token);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -757,7 +752,7 @@ public sealed class ModelDownloadService : IModelDownloadService
             written += read;
             if (expectedSize > 0 && written > expectedSize)
             {
-                throw new InvalidOperationException("下载文件体积超出预期，已中止。");
+                throw new InvalidDataException("下载文件体积超出预期，已中止。");
             }
             onBytes?.Invoke(written);
         }
@@ -766,11 +761,11 @@ public sealed class ModelDownloadService : IModelDownloadService
         // 连接中途断开时 ReadAsync 也可能正常返回 0，必须核对长度，否则半截文件会被当成功。
         if (written == 0)
         {
-            throw new InvalidOperationException("下载到的文件是空的。");
+            throw new InvalidDataException("下载到的文件是空的。");
         }
         if (declared.HasValue && written != declared.Value)
         {
-            throw new InvalidOperationException($"下载不完整：收到 {written} 字节，应为 {declared.Value} 字节。");
+            throw new InvalidDataException($"下载不完整：收到 {written} 字节，应为 {declared.Value} 字节。");
         }
     }
 

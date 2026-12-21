@@ -9,6 +9,22 @@ internal static class AccessSwitch
     {
         control.IsOn = HardenedAccess.Enabled(feature);
         bool binding = false;
+        if (feature == HardenedAccess.Feature.Internet)
+        {
+            // 在“状态与诊断”上方打开向导时，同步向导里给出的授权。
+            void Refresh(bool enabled)
+            {
+                binding = true;
+                control.IsOn = enabled;
+                binding = false;
+            }
+            control.Loaded += (_, _) =>
+            {
+                Refresh(HardenedAccess.Internet);
+                HardenedAccess.InternetChanged += Refresh;
+            };
+            control.Unloaded += (_, _) => HardenedAccess.InternetChanged -= Refresh;
+        }
         control.Toggled += async (_, _) =>
         {
             if (binding) return;

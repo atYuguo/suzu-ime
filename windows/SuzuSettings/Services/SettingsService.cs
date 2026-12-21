@@ -248,7 +248,9 @@ public sealed class SettingsService : ISettingsService
                     Repo: item.TryGetProperty("repo", out var rp) ? rp.GetString() ?? "" : "",
                     Revision: item.TryGetProperty("revision", out var rv) ? rv.GetString() ?? "" : "",
                     VocabSizeBytes: item.TryGetProperty("vocab_size", out var vs) ? vs.GetInt64() : 0,
-                    VocabInstalled: item.TryGetProperty("vocab_installed", out var vi) && vi.GetBoolean()));
+                    VocabInstalled: item.TryGetProperty("vocab_installed", out var vi) && vi.GetBoolean(),
+                    Sha256: item.TryGetProperty("sha256", out var sha) ? sha.GetString() ?? "" : "",
+                    VocabSha256: item.TryGetProperty("vocab_sha256", out var vsha) ? vsha.GetString() ?? "" : ""));
             }
             return list;
         }

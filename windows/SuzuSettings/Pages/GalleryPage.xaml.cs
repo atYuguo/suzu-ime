@@ -124,13 +124,19 @@ public sealed partial class GalleryPage : Page
 
     public GalleryViewModel? ViewModel { get; private set; }
 
+    private void UpdateInternetControls(bool enabled)
+    {
+        SourceButton.IsEnabled = HardenedAccess.Gallery;
+        OnlineSwitch.IsEnabled = enabled;
+        AccessHint.Text = (enabled ? "" : "请先在“状态与诊断”中允许访问互联网。") +
+            "仅在信任来源时允许未签名外观。此选项也适用于导入本地外观包。";
+    }
+
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
-        SourceButton.IsEnabled = HardenedAccess.Gallery;
-        OnlineSwitch.IsEnabled = HardenedAccess.Internet;
-        AccessHint.Text = (HardenedAccess.Internet ? "" : "请先在“状态与诊断”中允许访问互联网。") +
-            "仅在信任来源时允许未签名外观。此选项也适用于导入本地外观包。";
+        UpdateInternetControls(HardenedAccess.Internet);
+        HardenedAccess.InternetChanged += UpdateInternetControls;
         _navigated = true;
         SyzygyTheme.Changed += OnSyzygyChanged;
         if (ViewModel != null) ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
@@ -148,6 +154,7 @@ public sealed partial class GalleryPage : Page
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         _navigated = false;
+        HardenedAccess.InternetChanged -= UpdateInternetControls;
         SyzygyTheme.Changed -= OnSyzygyChanged;
         _draggingId = null;
         DropOverlay.Visibility = Visibility.Collapsed;

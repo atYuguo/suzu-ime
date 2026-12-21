@@ -116,6 +116,7 @@ set(SUZU_SETTINGS_SOURCES
   SuzuSettings/Sources/Settings/ShortcutsView.swift
   SuzuSettings/Sources/Settings/StatusView.swift
   SuzuSettings/Sources/Settings/SyncView.swift
+  SuzuSettings/Sources/ReleaseMirror.swift
   SuzuSettings/Sources/Models/ModelLibrary.swift
   SuzuSettings/Sources/Models/RangeDownloader.swift
   SuzuSettings/Sources/Models/ModelStore.swift

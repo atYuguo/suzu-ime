@@ -153,14 +153,26 @@ final class OnlineGallery: ObservableObject {
     }
 
     func load() async {
+        let source = catalogURL
         phase = .loading
         do {
-            let data = try await fetch(catalogURL, limit: 4 * 1024 * 1024)
-            let catalog = try JSONDecoder().decode(GalleryCatalog.self, from: data)
-            guard catalog.schemaVersion == 1 else { throw OnlineGalleryError.unsupportedCatalog }
-            themes = catalog.themes
+            let loaded = try await fetchVerified(source, path: "catalog.json", limit: 4 * 1024 * 1024) { data, mirrored in
+                let catalog = try JSONDecoder().decode(GalleryCatalog.self, from: data)
+                guard catalog.schemaVersion == 1 else { throw OnlineGalleryError.unsupportedCatalog }
+                guard mirrored else { return catalog.themes }
+                // 镜像的索引不能自行授权外观。只保留能用内置公钥验过内容指纹的条目。
+                let signed = catalog.themes.filter {
+                    $0.claimsOfficial && CatalogModel.isHex($0.package.sha256.lowercased(), count: 64)
+                        && !ReleaseMirror.gallery($0.package.path).isEmpty
+                }
+                guard !signed.isEmpty else { throw OnlineGalleryError.signatureMismatch }
+                return signed
+            }
+            guard source == catalogURL else { return }
+            themes = loaded
             phase = .loaded
         } catch {
+            guard source == catalogURL else { return }
             phase = .failed(error.localizedDescription)
         }
     }
@@ -205,12 +217,25 @@ final class OnlineGallery: ObservableObject {
     }
 
     private func fetch(_ url: URL, limit: Int) async throws -> Data {
+        try await fetchVerified(url, path: nil, limit: limit) { data, _ in data }
+    }
+
+    // 自定义画廊与没有预期哈希的预览图始终走同源 HTTPS。
+    private func fetchVerified<T: Sendable>(_ url: URL, path: String?, limit: Int,
+                                             verify: (Data, Bool) throws -> T) async throws -> T {
         try HardenedAccess.requireInternet(gallery: true)
+        let source = catalogURL
         let target = url.absoluteURL
         guard target.scheme == "https", target.host != nil, target.host == catalogURL.host,
               target.port == catalogURL.port, target.user == nil, target.password == nil
         else { throw OnlineGalleryError.badStatus(0) }
-        return try await Self.read(target, session: session, limit: limit)
+        let mirrors = isCustomSource ? [] : path.map(ReleaseMirror.gallery) ?? []
+        return try await ReleaseMirror.first([target] + mirrors) { next in
+            guard source == catalogURL else { throw CancellationError() }
+            try HardenedAccess.requireInternet(gallery: true)
+            let data = try await Self.read(next, session: session, limit: limit)
+            return try verify(data, next != target)
+        }
     }
 
     // 画廊不跟随重定向，接收时就执行大小上限，避免把超大的响应先读入内存。
@@ -235,10 +260,14 @@ final class OnlineGallery: ObservableObject {
         defer { downloading.remove(theme.id) }
         guard (1...ThemeArchive.limit).contains(theme.package.size) else { throw OnlineGalleryError.tooLarge }
         guard let url = URL(string: theme.package.path, relativeTo: catalogURL) else { throw OnlineGalleryError.badStatus(0) }
-        let data = try await fetch(url, limit: theme.package.size)
-        guard data.count == theme.package.size else { throw OnlineGalleryError.sizeMismatch }
-        let hex = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        guard hex == theme.package.sha256.lowercased() else { throw OnlineGalleryError.hashMismatch }
+        let sha = theme.package.sha256.lowercased()
+        guard CatalogModel.isHex(sha, count: 64) else { throw OnlineGalleryError.hashMismatch }
+        let data = try await fetchVerified(url, path: theme.package.path, limit: theme.package.size) { bytes, _ in
+            guard bytes.count == theme.package.size else { throw OnlineGalleryError.sizeMismatch }
+            let hex = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            guard hex == sha else { throw OnlineGalleryError.hashMismatch }
+            return bytes
+        }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let file = dir.appendingPathComponent(".download-\(UUID().uuidString.lowercased()).zip")
         try data.write(to: file, options: .atomic)

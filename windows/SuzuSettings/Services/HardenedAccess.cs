@@ -15,6 +15,7 @@ internal static class HardenedAccess
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Suzu", "state");
 #endif
     private static string FileFor(Feature feature) => Path.Combine(StateDir, $"hardened.{feature}.enabled");
+    internal static event Action<bool>? InternetChanged;
 
     public static bool Enabled(Feature feature)
     {
@@ -33,9 +34,18 @@ internal static class HardenedAccess
             File.WriteAllText(path, "1");
         }
         else if (File.Exists(path)) File.Delete(path);
+        if (feature == Feature.Internet) InternetChanged?.Invoke(enabled);
     }
 
     public static bool Internet => Enabled(Feature.Internet);
+    internal static bool RequestModelDownload(Func<bool>? confirm)
+    {
+        if (Internet) return true;
+        if (confirm?.Invoke() != true) return false;
+        Set(Feature.Internet, true);
+        return Internet;
+    }
+
     public static bool Gallery => Internet && Enabled(Feature.OnlineGallery);
     public static bool AllowUnsigned => Enabled(Feature.UnsignedThemes);
     public const string UnsignedMessage = "外观包未签名。如信任来源，请在“方寸画廊”中允许安装未签名外观。";

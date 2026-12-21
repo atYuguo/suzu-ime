@@ -210,9 +210,8 @@ struct SingleCatalogRow: View {
                 Button(available ? "使用" : "下载") {
                     if !inCatalog, let shared {
                         pleroma.useSingle(shared.id)
-                    } else {
+                    } else if store.use(model) {
                         pleroma.yieldToCatalog()
-                        store.use(model)
                     }
                 }
                 .disabled(store.isBusy)

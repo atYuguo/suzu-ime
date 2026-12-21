@@ -95,6 +95,19 @@ public partial class App : Application
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
 
+    // 使用引导和模型管理本身就是 ContentDialog，不能在同一 XamlRoot 上叠加第二个。
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int MessageBoxW(IntPtr owner, string text, string caption, uint type);
+
+    private static bool ConfirmModelInternet(IntPtr owner)
+    {
+        const uint yesNo = 0x04, question = 0x20, defaultNo = 0x100;
+        const int yes = 6;
+        return owner != IntPtr.Zero && MessageBoxW(owner,
+            "允许 Suzu 访问互联网并下载模型？\n\n开启后将立即下载所选模型，也允许应用更新和词库等功能联网。此设置会保留，可随时在“状态与诊断”中关闭。",
+            "Suzu 设置", yesNo | question | defaultNo) == yes;
+    }
+
     // input-core 设置表（settings.cpp）里快捷键字段的分组名
     private const string ShortcutsGroup = "快捷键";
 
@@ -189,7 +202,8 @@ public partial class App : Application
                 "模型",
                 "管理本地 AI 推理模式与语法模型。",
                 WatchSyzygy(new ModelsViewModel(service, shell, shell, pickers, shell, downloader,
-                    new PleromaService(Program.CustomControlPipe), launcher))),
+                    new PleromaService(Program.CustomControlPipe), launcher,
+                    confirmInternet: () => ConfirmModelInternet(pickers.WindowHandle)))),
             new NavSection(
                 "migration",
                 "同步与迁移",

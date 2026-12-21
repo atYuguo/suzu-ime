@@ -356,13 +356,14 @@ public sealed class GalleryTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Unavailable_gallery_never_contacts_a_fallback_source(bool custom)
+    public async Task Unavailable_gallery_uses_mirrors_only_for_the_official_source(bool custom)
     {
         var handler = new FakeHandler();
         var online = new OnlineGallery(new HttpClient(handler), null, Path.Combine(_dir, "state"));
         if (custom) online.SetSource(Catalog);
         await Assert.ThrowsAsync<OnlineGalleryException>(() => online.LoadAsync());
-        Assert.Equal(online.CatalogUrl.AbsolutePath, Assert.Single(handler.Requests));
+        Assert.Equal(custom ? new[] { Catalog.AbsolutePath } :
+            new[] { OnlineGallery.DefaultCatalogUrl.AbsolutePath, "/gallery/catalog.json", "/gallery/catalog.json" }, handler.Requests);
     }
 
     [Fact]
@@ -409,6 +410,33 @@ public sealed class GalleryTests : IDisposable
         Assert.Equal("1.0.0", update.From);
         Assert.Equal("9.0.0", Assert.IsType<OnlineThemeStatus.NeedsAppUpdate>(online.StatusOf(online.Themes[1], lib)).MinVersion);
         Assert.False(lib.IsVerifiedOfficial(lib.Items.Single()));   // 没签名的照常安装，不算官方
+    }
+
+    [Fact]
+    public async Task Gallery_mirror_requires_a_signed_entry_and_a_matching_archive()
+    {
+        byte[] bytes = File.ReadAllBytes(Res("SakuraNap.zip"));
+        string sig = AppearanceArchive.Read(Res("SakuraNap.zip")).Signature!;
+        var handler = new FakeHandler();
+        handler.Files["/gallery/catalog.json"] = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schemaVersion = 1,
+            themes = new[]
+            {
+                ThemeJson("ok", "signed.zip", bytes, SakuraDigest, sig),
+                ThemeJson("unsigned", "unsigned.zip", bytes, null, null),
+                ThemeJson("traversal", "../outside.zip", bytes, SakuraDigest, sig),
+            }
+        });
+        var online = new OnlineGallery(new HttpClient(handler), null, Path.Combine(_dir, "state"));
+        await online.LoadAsync();
+        var entry = Assert.Single(online.Themes);
+        Assert.Equal("ok", entry.Id);
+        handler.Files["/gallery/packages/signed.zip"] = new byte[bytes.Length];
+        await Assert.ThrowsAsync<OnlineGalleryException>(() => online.DownloadAsync(entry, _dir));
+        handler.Files["/gallery/packages/signed.zip"] = bytes;
+        string path = await online.DownloadAsync(entry, _dir);
+        Assert.Equal(bytes, File.ReadAllBytes(path));
     }
 
     [Fact]

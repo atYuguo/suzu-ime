@@ -126,15 +126,11 @@ struct PleromaDownloads: Sendable {
         let shared = Self.intact(installedVocab, size: model.vocab_size, sha256: model.vocab_sha256)
         let total = Double(model.size + model.vocab_size)
         do {
-            try await fetch(model, remote: model.file, to: weights, size: model.size) { progress(Double($0) / total) }
+            try await fetch(model, remote: model.file, to: weights, size: model.size, sha256: model.sha256) { progress(Double($0) / total) }
             if !shared {
-                try await fetch(model, remote: model.vocab_remote, to: vocabulary, size: model.vocab_size) {
+                try await fetch(model, remote: model.vocab_remote, to: vocabulary, size: model.vocab_size, sha256: model.vocab_sha256) {
                     progress(Double(model.size + $0) / total)
                 }
-            }
-            try ModelLibrary.verify(weights, size: model.size, sha256: model.sha256)
-            if !shared {
-                try ModelLibrary.verify(vocabulary, size: model.vocab_size, sha256: model.vocab_sha256)
             }
             try Task.checkCancellation()
             if !shared {
@@ -174,18 +170,22 @@ struct PleromaDownloads: Sendable {
         return stagingRoot.appendingPathComponent("\(model.id)-\(hash)", isDirectory: true)
     }
 
-    private func fetch(_ model: PleromaModel, remote: String, to target: URL, size: Int64,
+    private func fetch(_ model: PleromaModel, remote: String, to target: URL, size: Int64, sha256: String,
                        progress: @escaping @Sendable (Int64) -> Void) async throws {
         let complete = target.appendingPathExtension("complete")
-        if FileManager.default.fileExists(atPath: complete.path), ModelLibrary.Files.fileSize(target) == size {
-            progress(size)
-            return
-        }
-        try? FileManager.default.removeItem(at: complete)
-        let urls = Self.hosts.map { $0.appendingPathComponent("\(model.repo)/resolve/\(model.revision)/\(remote)") }
-        var lastError: Error = ModelLibrary.Failure.catalog
-        for url in urls {
+        if FileManager.default.fileExists(atPath: complete.path) {
+            if Self.intact(target, size: size, sha256: sha256) {
+                progress(size)
+                return
+            }
             try Task.checkCancellation()
+            try? FileManager.default.removeItem(at: target)
+            try? FileManager.default.removeItem(at: complete)
+        }
+        let urls = Self.hosts.map { $0.appendingPathComponent("\(model.repo)/resolve/\(model.revision)/\(remote)") }
+        let mirrors = urls.count > 1 ? ReleaseMirror.blobs(sha256) : []
+        try await ReleaseMirror.first(urls + mirrors) { url in
+            try HardenedAccess.requireInternet()
             do {
                 let configuration = URLSessionConfiguration.ephemeral
                 configuration.timeoutIntervalForRequest = timeout
@@ -194,13 +194,13 @@ struct PleromaDownloads: Sendable {
                 if !segmented {
                     try await ModelLibrary.downloadUnsegmented(url, to: target, maxSize: size, progress: progress)
                 }
+                try ModelLibrary.verify(target, size: size, sha256: sha256)
                 try Data().write(to: complete, options: .atomic)
-                return
-            } catch {
-                try Task.checkCancellation()
-                lastError = error
+            } catch ModelLibrary.Failure.integrity {
+                // 不能把错误文件的断点带到下一个源。
+                try? FileManager.default.removeItem(at: target)
+                throw ModelLibrary.Failure.integrity
             }
         }
-        throw lastError
     }
 }

@@ -798,6 +798,7 @@ public sealed partial class ModelsViewModel
     internal Task DownloadLibraryModelAsync(PleromaModel m) =>
         GuardedAsync(async () =>
         {
+            if (m.CanDownload && !IsLibraryDownloading && !HardenedAccess.RequestModelDownload(_confirmInternet)) return;
             if (await DownloadLibraryAssetAsync(m)) await CommitDraftIfReadyAsync();
         });
 
@@ -941,6 +942,8 @@ public sealed partial class ModelsViewModel
         {
             List<PleromaModel> missing = MissingModels(p);
             if (missing.Count > 0 && IsLibraryDownloading) return;
+            // 一次授权覆盖本次选择的组合。拒绝时保留原来的选择，下载中关闭联网也不再询问。
+            if (missing.Count > 0 && !HardenedAccess.RequestModelDownload(_confirmInternet)) return;
             ManagerMessage = "";
             var intent = new FusionIntent(p.A, p.B, p.WeightA, showDraft: missing.Count > 0 && Draft != null, p);
             SetFusionIntent(intent);

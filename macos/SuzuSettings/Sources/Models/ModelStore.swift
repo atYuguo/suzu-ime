@@ -1,6 +1,15 @@
 import AppKit
 import SwiftUI
 
+extension HardenedAccess {
+    static func requestModelDownload(in defaults: UserDefaults = preferences, confirm: () -> Bool) -> Bool {
+        if defaults.bool(forKey: internetKey) { return true }
+        guard confirm() else { return false }
+        defaults.set(true, forKey: internetKey)
+        return defaults.bool(forKey: internetKey)
+    }
+}
+
 @MainActor
 final class ModelStore: ObservableObject {
     private struct Operation {
@@ -30,10 +39,13 @@ final class ModelStore: ObservableObject {
     let models: [CatalogModel]
     let catalogError: String?
     private let library: ModelLibrary
+    private let requestInternet: @MainActor () -> Bool
     var userDataDir: URL { library.userDataDir }
 
-    init(userDataDir: URL, rimeDir: URL? = nil) {
+    init(userDataDir: URL, rimeDir: URL? = nil,
+         requestInternet: @escaping @MainActor () -> Bool = { HardenedAccess.requestModelDownload(confirm: ModelStore.confirmInternet) }) {
         library = ModelLibrary(userDataDir: userDataDir, rimeDir: rimeDir)
+        self.requestInternet = requestInternet
         do {
             models = try ModelLibrary.loadCatalog()
             catalogError = nil
@@ -125,13 +137,14 @@ final class ModelStore: ObservableObject {
         return rimeDir
     }
 
-    func use(_ model: CatalogModel) {
+    @discardableResult
+    func use(_ model: CatalogModel) -> Bool {
         if legacyModelID == model.id && !cached.contains(model.id) {
             useLegacy()
-            return
+            return true
         }
         let library = library
-        start(title: model.title, target: model.id, downloading: !cached.contains(model.id)) { progress in
+        return start(title: model.title, target: model.id, downloading: !cached.contains(model.id)) { progress in
             try await library.prepare(model, progress: progress)
         } finish: { store in
             store.select(.managed(model.directoryName), message: String(localized: "已切换到 \(model.title)。"))
@@ -199,6 +212,15 @@ final class ModelStore: ObservableObject {
         feedback = message
     }
 
+    private static func confirmInternet() -> Bool {
+        let alert = NSAlert()
+        alert.messageText = String(localized: "允许 Suzu 访问互联网并下载模型？")
+        alert.informativeText = String(localized: "开启后将立即下载所选模型，也允许应用更新和词库等功能联网。此设置会保留，可随时在“状态与诊断”中关闭。")
+        alert.addButton(withTitle: String(localized: "开启并下载"))
+        alert.addButton(withTitle: String(localized: "保持关闭")).keyEquivalent = "\u{1b}"
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
     @discardableResult
     private func start(
         title: String,
@@ -209,6 +231,8 @@ final class ModelStore: ObservableObject {
         failed: (@MainActor (ModelStore) -> Void)? = nil
     ) -> Bool {
         guard !isBusy else { return false }
+        // 设置页和使用引导共用。拒绝时不进入忙碌状态，也不设置等待启用的组合。
+        guard !downloading || requestInternet() else { return false }
         let next = Operation(title: title, target: target, downloading: downloading)
         operation = next
         progress = 0
@@ -261,7 +285,7 @@ final class ModelStore: ObservableObject {
     func downloadForCombination(_ models: [PleromaModel], in pleroma: PleromaStore, use combination: PleromaCombination) {
         let downloads = pleroma.downloads
         let title = models.map(\.pickerTitle).joined(separator: "、")
-        let started = start(title: title, target: Self.combinationTarget, downloading: true) { progress in
+        let started = start(title: title, target: Self.combinationTarget, downloading: !models.isEmpty) { progress in
             try await downloads.install(models, progress: progress)
         } finish: { _ in
             pleroma.downloadFinished(for: combination, succeeded: true)

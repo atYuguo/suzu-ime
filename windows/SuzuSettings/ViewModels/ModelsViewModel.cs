@@ -135,6 +135,7 @@ public sealed partial class ModelsViewModel : PageViewModelBase
     private readonly IPickerService _pickers;
     private readonly IStatusSource? _status;
     private readonly IModelDownloadService? _downloader;
+    private readonly Func<bool>? _confirmInternet;
     private CancellationToken _activeToken;
 
     public ModelsViewModel(
@@ -145,13 +146,15 @@ public sealed partial class ModelsViewModel : PageViewModelBase
         IStatusSource? status = null,
         IModelDownloadService? downloader = null,
         IPleromaService? pleroma = null,
-        IFolderLauncher? launcher = null)
+        IFolderLauncher? launcher = null,
+        Func<bool>? confirmInternet = null)
         : base(feedback, busy)
     {
         _service = service;
         _pickers = pickers;
         _status = status;
         _downloader = downloader;
+        _confirmInternet = confirmInternet;
         _pleroma = pleroma;
         _launcher = launcher;
     }
@@ -325,6 +328,7 @@ public sealed partial class ModelsViewModel : PageViewModelBase
                 return;
             }
 
+            if (!HardenedAccess.RequestModelDownload(_confirmInternet)) return;
             card.IsDownloading = true;
             card.DownloadProgress = card.PartialProgress;
             using var cts = new CancellationTokenSource();
@@ -425,6 +429,7 @@ public sealed partial class ModelsViewModel : PageViewModelBase
                 return;
             }
 
+            if (!HardenedAccess.RequestModelDownload(_confirmInternet)) return;
             IsGrammarDownloading = true;
             GrammarDownloadProgress = 0;
             try

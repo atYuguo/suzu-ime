@@ -3,7 +3,7 @@ import Foundation
 /// 按 HTTP Range 分段下载，最多同时下载 8 段。各段写入同一文件的不同位置。
 /// 每段断线后最多从断点重试 3 次。启用续传时将断点保存到磁盘。
 /// 服务器不按 Range 返回 206 时由调用方改走单连接。
-final class RangeDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+final class RangeDownloader: DownloadRedirectPolicy, URLSessionDataDelegate, @unchecked Sendable {
     static let maxSegments = 8
     static let minSegmentBytes: Int64 = 4 * 1024 * 1024
     static let maxRetries = 3
@@ -74,6 +74,8 @@ final class RangeDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendab
             let start = Int64(index) * per
             let end = min(size, start + per) - 1
             let checkpoint = destination.appendingPathExtension("range-\(index)")
+            // 校验失败会丢弃目标文件。旧的断点不能在下次部分下载后重新生效。
+            if resumes && existingSize == 0 { try? FileManager.default.removeItem(at: checkpoint) }
             let saved = (try? String(contentsOf: checkpoint, encoding: .utf8)).flatMap(Int64.init)
             let position = resumes ? (saved.flatMap {
                 (start...end + 1).contains($0) && $0 <= existingSize ? $0 : nil
