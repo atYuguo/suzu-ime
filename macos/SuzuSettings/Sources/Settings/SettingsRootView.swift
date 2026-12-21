@@ -249,6 +249,7 @@ struct SettingsRootView: View {
             syncInitialThemeOnAppear()
             guard !didCheckGuide else { return }
             didCheckGuide = true
+            gallery.installDefaultThemeIfPending(to: store)
             if CommandLine.arguments.contains("--preview-update") {
                 selection = .status
                 store.showUpdatePreview()

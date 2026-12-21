@@ -70,6 +70,13 @@ std::vector<std::string> split_tab(const std::string & line) {
 }
 
 constexpr int kColumns = 11;
+#ifdef __ANDROID__
+constexpr char kMappingEnabled[] = "1";
+#else
+// 上游 v2.2.0 即使没有用户操作也会写入 "1"。桌面端用独立标记保存本机授权，
+// 只改变本地 peers.tsv 的取值，设备之间仍交换布尔值。
+constexpr char kMappingEnabled[] = "hardened";
+#endif
 
 std::vector<Peer> load(const fs::path & file) {
     std::vector<Peer> out;
@@ -108,18 +115,20 @@ std::vector<Peer> load(const fs::path & file) {
         if (c.size() > 12) p.cold = c[12] != "0";
         if (c.size() > 13) p.recent = c[13] != "0";
         if (c.size() > 14) p.hostname = c[14];
+        if (c.size() > 15) p.mapping = c[15] == kMappingEnabled;
         out.push_back(std::move(p));
     }
     return out;
 }
 
 bool save(const fs::path & file, const std::vector<Peer> & peers) {
-    std::string t = "# id\tname\tplatform\tpub\tuserdb\trole\tpaired_ms\tlast_ms\tlast_ok\tlast_error\thave\taddr\tcold\trecent\thostname\n";
+    std::string t = "# id\tname\tplatform\tpub\tuserdb\trole\tpaired_ms\tlast_ms\tlast_ok\tlast_error\thave\taddr\tcold\trecent\thostname\tmapping\n";
     for (const Peer & p : peers) {
         t += p.id + "\t" + clean(p.name) + "\t" + clean(p.platform) + "\t" + (p.paired ? to_hex(p.pub) : std::string()) + "\t" +
              (p.userdb ? "1" : "0") + "\t" + (p.host ? (p.config ? "host" : "host-off") : "client") + "\t" + std::to_string(p.paired_ms) + "\t" +
              std::to_string(p.last_ms) + "\t" + (p.last_ok ? "1" : "0") + "\t" + clean(p.last_error) + "\t" + clean(p.have) + "\t" + clean(p.addr) +
-             "\t" + (p.cold ? "1" : "0") + "\t" + (p.recent ? "1" : "0") + "\t" + clean(p.hostname) + "\n";
+             "\t" + (p.cold ? "1" : "0") + "\t" + (p.recent ? "1" : "0") + "\t" + clean(p.hostname) + "\t" +
+             (p.mapping ? kMappingEnabled : "0") + "\n";
     }
     return write_atomic(file, t, false);
 }
@@ -207,6 +216,9 @@ bool Store::remove(const std::string & id) {
         if (p.id == id && p.paired) {
             p.paired = false;
             p.pub = {};
+#ifndef __ANDROID__
+            p.mapping = false;   // 解除配对也撤销候选映射授权
+#endif
             p.have.clear();   // 对方的快照已随解除配对删掉，重配后要重新收一份
             changed = true;
         }

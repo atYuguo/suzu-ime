@@ -9,6 +9,8 @@ import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import com.osfans.trime.ime.keyboard.KeyCommand
 import com.osfans.trime.ime.keyboard.Nav
+import com.osfans.trime.ime.keyboard.Pages
+import com.osfans.trime.suzu.CtxResetDiag
 import com.osfans.trime.suzu.HostDeleteTracker
 import com.osfans.trime.suzu.SuzuAppContext
 import kotlinx.coroutines.CancellationException
@@ -31,6 +33,9 @@ interface SessionControl {
 
     /** 切换中英文，照搬 SuzuKeyboard.toggleAscii（:310） */
     fun toggleAscii()
+
+    /** 用 [input] 替换整段输入码（九键拼音栏选了音节） */
+    fun replaceInput(input: String)
 }
 
 data class SessionConfig(
@@ -61,6 +66,8 @@ class InputSession(
     private val onCommitted: (String) -> Unit = {},
     private val onSchemaChanged: () -> Unit = {},
     private val observer: SessionObserver = SessionObserver.NoOp,
+    /** 输入码变了（九键拼音栏用） */
+    private val onRawInput: (String) -> Unit = {},
 ) : SessionUnderTest, SessionControl {
     private data class EngineJob(
         val generation: Int,
@@ -81,6 +88,12 @@ class InputSession(
     private var previewText: String = ""
     private var selectionIndex: Int = 0
     private var lastOwnEditAt: Long = 0L
+    private var lastKeyAt: Long = 0L
+
+    private fun diagReset(reason: Int, deltaStart: Int = 0, selLen: Int = selEnd - selStart) {
+        val now = clock.uptimeMillis()
+        CtxResetDiag.record(reason, composing.isNotEmpty(), deltaStart, selLen, now - lastOwnEditAt, now - lastKeyAt, now)
+    }
 
     // 宿主最近一次报告的选区，startInput 时取输入框给的初值（可能为 -1，表示不知道）
     private var selStart: Int = 0
@@ -93,6 +106,7 @@ class InputSession(
     private var lastNotifiedComposing: Boolean = false
     private var lastAppliedComposition: Composition = Composition()
     private var lastAppliedOptions: Map<String, Boolean> = emptyMap()
+    private var lastRawInput: String = ""
     private var asciiTipsJob: Job? = null
     private val preferenceHistory = mutableListOf<String>()
 
@@ -116,12 +130,14 @@ class InputSession(
                 }
             }
         }
+        enqueue { if (syncT9()) onSchemaChanged() }
         scope.launch {
             engine.outOfBand.collect { event ->
                 enqueue {
                     engine.refresh()
+                    val t9Changed = syncT9()
                     applySnapshot(engine.snapshot.value)
-                    if (event == OutOfBand.SchemaChanged) {
+                    if (event == OutOfBand.SchemaChanged || t9Changed) {
                         onSchemaChanged()
                     }
                     if (event == OutOfBand.Deployed) {
@@ -140,6 +156,7 @@ class InputSession(
         selEnd = editor.selEnd
         hostDeletes.clear()
         enqueueOption("ai_no_log", editor.isRestricted)
+        diagReset(if (restarting) CtxResetDiag.RESTART else CtxResetDiag.START)
         enqueueOption("ai_ctx_reset", true)
         if (restarting) {
             composing = ""
@@ -181,7 +198,8 @@ class InputSession(
         val jumped = SuzuAppContext.cursorJumped(oldStart, newStart, now - lastOwnEditAt)
         // 自己发出的退格正好落在预计落点：核心按键时已按会话历史截断，这里不再作废。
         // 有待核对的退格而光标落在别处（含输入法自己编辑的时间窗内），说明截断不对应宿主，立即作废
-        val contextStale = when (hostDeletes.onSelection(generation, oldStart, oldEnd, newStart, newEnd, now)) {
+        val deleteCheck = hostDeletes.onSelection(generation, oldStart, oldEnd, newStart, newEnd, now)
+        val contextStale = when (deleteCheck) {
             HostDeleteTracker.Result.LANDED -> false
             HostDeleteTracker.Result.MISMATCH -> true
             HostDeleteTracker.Result.NONE ->
@@ -190,6 +208,13 @@ class InputSession(
         selStart = newStart
         selEnd = newEnd
         if (contextStale) {
+            val reason = when {
+                deleteCheck == HostDeleteTracker.Result.MISMATCH -> CtxResetDiag.DELETE_MISMATCH
+                jumped && newStart == 0 -> CtxResetDiag.JUMP_TO_ZERO
+                jumped -> CtxResetDiag.JUMP
+                else -> CtxResetDiag.SELECTION
+            }
+            diagReset(reason, newStart - oldStart, newEnd - newStart)
             enqueueOption("ai_ctx_reset", true)
         }
         val hasComposition = composingStart != composingEnd
@@ -216,6 +241,7 @@ class InputSession(
     }
 
     override fun onKey(command: KeyCommand) {
+        lastKeyAt = clock.uptimeMillis()
         when (command) {
             is KeyCommand.Char -> {
                 val c = command.char
@@ -568,7 +594,25 @@ class InputSession(
         applySnapshot(engine.snapshot.value)
     }
 
-    private fun applySnapshot(snap: EngineSnapshot) {
+    /** 从已部署的方案读九键标记；变了返回 true（页面布局随之重建） */
+    private suspend fun syncT9(): Boolean {
+        val on = runCatching { engine.t9Compiled() }.getOrDefault(Pages.t9Enabled)
+        return Pages.setT9Enabled(on)
+    }
+
+    override fun replaceInput(input: String) {
+        enqueue {
+            val result = engine.replaceInput(input)
+            applyEngineOutput(result.commits)
+        }
+    }
+
+    private fun applySnapshot(raw: EngineSnapshot) {
+        val snap = if (Pages.t9Enabled) T9Display.apply(raw) else raw
+        if (snap.rawInput != lastRawInput) {
+            lastRawInput = snap.rawInput
+            onRawInput(snap.rawInput)
+        }
         if (snap.preedit != composing) {
             previewText = ""
             editor.setComposingText(snap.preedit)
@@ -709,6 +753,7 @@ class InputSession(
      */
     private fun noteHostDelete() {
         if (!hostDeletes.noteDelete(generation, selStart, selEnd, contextText, clock.uptimeMillis())) {
+            diagReset(CtxResetDiag.DELETE_UNKNOWN)
             enqueueOption("ai_ctx_reset", true)
         }
     }
@@ -734,7 +779,7 @@ class InputSession(
     }
 
     companion object {
-        private const val MAX_CONTEXT_CHARS = 60
+        private const val MAX_CONTEXT_CHARS = 160
         private const val ASCII_TIPS_DURATION_MS = 1000L
         const val PREF_COLOR_MODE = "color_mode"
         const val PREF_KEY_BACKGROUND = "key_background"

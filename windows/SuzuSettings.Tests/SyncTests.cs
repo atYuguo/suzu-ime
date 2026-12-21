@@ -26,6 +26,11 @@ public sealed class SyncTests
         SyncPeer p = Assert.Single(s.Peers);
         Assert.True(p.Host);
         Assert.False(p.Cold);
+        Assert.False(p.Mapping);
+        Assert.DoesNotContain("候选映射", SyncViewModel.OptionsSummary(p));
+        SyncPeer enabled = Assert.Single(SyncJson.Parse(StateJson.Replace("\"recent\":true", "\"recent\":true,\"mapping\":true"))!.Peers);
+        Assert.True(enabled.Mapping);
+        Assert.Contains("候选映射", SyncViewModel.OptionsSummary(enabled));
         Assert.Equal("192.168.1.5:47321", p.Addr);
         Assert.Equal(new[] { "Mac", "Pixel" }, s.Nearby.Select(n => n.Name));   // 按名称排序
         Assert.Contains("sz02", s.Busy);
@@ -41,7 +46,7 @@ public sealed class SyncTests
     [Fact]
     public void TextHelpers()
     {
-        var p = new SyncPeer("sz02", "Mac", "macos", true, true, false, false, true, 0, false, "", "");
+        var p = new SyncPeer("sz02", "Mac", "macos", true, true, false, false, false, true, 0, false, "", "");
         DateTimeOffset now = DateTimeOffset.FromUnixTimeMilliseconds(10_000_000);
         Assert.Equal("还没有同步过 · 不在附近", SyncViewModel.StatusText(p, nearbyOn: true, isNear: false, now));
         Assert.Equal("还没有同步过", SyncViewModel.StatusText(p, nearbyOn: true, isNear: true, now));

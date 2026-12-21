@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -5,8 +6,9 @@ namespace SuzuSettings.Services;
 
 /// <summary>
 /// 更新说明（GitHub Release 的 Markdown）。与 macOS 的 ReleaseNotes.swift、安卓的 ReleaseNotes.kt 同一套块解析：
-/// 只认发布说明实际用到的写法：标题、段落、列表、引用、分隔线、表格和代码块；行内认粗体、斜体、代码和链接。
-/// 不加载远程图片（只显示说明文字），不执行 HTML，不用 WebView2：设置程序为一篇说明拉起浏览器内核不划算。
+/// 只认发布说明实际用到的写法：标题、段落、列表、引用、分隔线、表格、代码块和图片；行内认粗体、斜体、代码和链接。
+/// 图片一律只显示说明文字，查看缓存的发布说明时也不会向图片服务器发起请求。
+/// 其余 HTML 标签一律去掉、不执行，不用 WebView2：设置程序为一篇说明拉起浏览器内核不划算。
 /// </summary>
 public static class ReleaseNotes
 {
@@ -88,6 +90,20 @@ public static class ReleaseNotes
                 blocks.Add(new Code(string.Join("\n", body)));
                 continue;
             }
+            if (IsHtmlLine(t))
+            {
+                Flush();
+                foreach (Match img in ImgTag.Matches(t)) AddCaption(blocks, ImageAlt(img.Value));
+                i++;
+                continue;
+            }
+            if (MdImage.Match(t) is { Success: true } md)
+            {
+                Flush();
+                AddCaption(blocks, md.Groups[1].Value);
+                i++;
+                continue;
+            }
             if (HeadingOf(t) is { } h) { Flush(); blocks.Add(h); i++; continue; }
             if (IsRule(t)) { Flush(); blocks.Add(new Rule()); i++; continue; }
             if (t.StartsWith('>'))
@@ -158,6 +174,45 @@ public static class ReleaseNotes
         return blocks;
     }
 
+    // ---------------------------------------------------------------- 图片与 HTML
+
+    // 只认常见的 HTML 标签名，避免把“<5 ms”之类的正文当成标签
+    private const string HtmlTagNames =
+        "p|div|span|img|br|hr|a|picture|source|center|details|summary|sub|sup|b|i|em|strong|kbd|video";
+
+    private static readonly Regex HtmlTag = new($@"</?(?:{HtmlTagNames})\b[^<>]*/?>", RegexOptions.IgnoreCase);
+    private static readonly Regex ImgTag = new(@"<img\b[^<>]*>", RegexOptions.IgnoreCase);
+    private static readonly Regex Attr = new(@"\b([a-zA-Z-]+)\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s""'>]+))");
+    private static readonly Regex MdImage = new(@"^\[?!\[([^\]]*)\]\(\s*\S+?\s*(?:""[^""]*"")?\)(?:\]\([^)]*\))?$");
+
+    /// <summary>整行只有 HTML 标签（如 GitHub 上居中图片用的 &lt;p align="center"&gt;&lt;img …&gt;&lt;/p&gt;）。</summary>
+    private static bool IsHtmlLine(string t) => t.StartsWith('<') && HtmlTag.Replace(t, "").Trim().Length == 0;
+
+    private static string ImageAlt(string tag)
+    {
+        foreach (Match a in Attr.Matches(tag))
+        {
+            if (!a.Groups[1].Value.Equals("alt", StringComparison.OrdinalIgnoreCase)) continue;
+            string v = a.Groups[2].Success ? a.Groups[2].Value : a.Groups[3].Success ? a.Groups[3].Value : a.Groups[4].Value;
+            return WebUtility.HtmlDecode(v);
+        }
+        return "";
+    }
+
+    private static void AddCaption(List<Block> blocks, string alt)
+    {
+        if (alt.Trim().Length > 0) blocks.Add(new Paragraph(alt.Trim()));
+    }
+
+    /// <summary>行内的 HTML 标签：img 换成说明文字，br 换行，其余去掉只留文字。</summary>
+    private static string StripInlineHtml(string s) => HtmlTag.Replace(s, m =>
+    {
+        string tag = m.Value;
+        if (tag.StartsWith("<img", StringComparison.OrdinalIgnoreCase)) return ImageAlt(tag);
+        if (tag.StartsWith("<br", StringComparison.OrdinalIgnoreCase)) return "\n";
+        return "";
+    });
+
     private static Heading? HeadingOf(string t)
     {
         int hashes = 0;
@@ -209,11 +264,11 @@ public static class ReleaseNotes
 
     private const string EscapableChars = "\\`*_{}[]()#+-.!|>~";
 
-    /// <summary>行内格式。图片只留说明文字，不加载；反斜杠转义按字面显示。</summary>
+    /// <summary>行内格式。段落中间的图片只留说明文字，不加载；HTML 标签去掉；反斜杠转义按字面显示。</summary>
     public static IReadOnlyList<Span> Inline(string s)
     {
         var spans = new List<Span>();
-        ParseInline(s, new Style(false, false, null), spans);
+        ParseInline(StripInlineHtml(s), new Style(false, false, null), spans);
         return spans;
     }
 

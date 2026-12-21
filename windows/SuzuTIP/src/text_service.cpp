@@ -133,7 +133,7 @@ class RepositionEditSession final : public ITfEditSession {
   ITfContextView* view_;
 };
 
-// Read-only edit session to read up to 64 UTF-16 code units before the cursor.
+// Read-only edit session to read up to kContextReadChars UTF-16 code units before the cursor.
 class ReadContextEditSession final : public ITfEditSession {
  public:
   ReadContextEditSession(TextService* owner,
@@ -1338,11 +1338,11 @@ void TextService::ReadContextBeforeCursorInEditSession(
   if (SUCCEEDED(sel.range->Clone(&before)) && before != nullptr) {
     before->Collapse(ec, TF_ANCHOR_START);
     LONG shifted = 0;
-    before->ShiftStart(ec, -64, &shifted, nullptr);
-    wchar_t buf[65]{};
+    before->ShiftStart(ec, -kContextReadChars, &shifted, nullptr);
+    wchar_t buf[kContextReadChars + 1]{};
     ULONG got = 0;
-    if (SUCCEEDED(before->GetText(ec, 0, buf, 64, &got)) && got > 0) {
-      transport::WideToUtf8(std::wstring_view(buf, got), out_utf8);
+    if (SUCCEEDED(before->GetText(ec, 0, buf, kContextReadChars, &got)) && got > 0) {
+      transport::WideToUtf8(std::wstring_view(buf, got).substr(buf[0] >= 0xDC00 && buf[0] <= 0xDFFF ? 1 : 0), out_utf8);  // 起点切在代理对中间时丢掉孤立的后半，否则整段转换失败
     }
     before->Release();
   }

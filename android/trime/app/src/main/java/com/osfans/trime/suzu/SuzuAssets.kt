@@ -16,6 +16,7 @@ import com.osfans.trime.R
 import com.osfans.trime.receiver.RimeIntentReceiver
 import com.osfans.trime.data.base.DataManager
 import com.osfans.trime.util.appContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -226,6 +227,47 @@ object SuzuAssets {
     }
 
     private suspend fun downloadGrammar() {
+        // 延迟竞速：先问 GitHub API，1 秒还没结果再加读 Suzu 镜像记下的大小和哈希；文件也会在 GitHub 下载失败时改从镜像取
+        val (digest, size, date) = ReleaseMirror.hedged(
+            listOf<() -> Triple<String, Long, String>>({ githubGrammar() }) +
+                ReleaseMirror.catalogUrls("grammar.json").map { url -> { mirroredGrammarFrom(url) } },
+        )
+        coroutineContext.ensureActive()
+        userDir.mkdirs()
+        val partDigest = userDir.resolve(GRAMMAR_PART_DIGEST)
+        if (!partDigest.isFile || partDigest.readText() != digest) {
+            val part = userDir.resolve("$GRAMMAR_FILE.part")
+            check(!part.exists() || part.delete()) { appContext.getString(R.string.suzu_file_save_failed) }
+            partDigest.writeText(digest)
+        }
+        val target = userDir.resolve(GRAMMAR_FILE)
+        set(SuzuAsset.Grammar, State.Downloading(0, size))
+        download(RemoteFile(GRAMMAR_FILE, GRAMMAR_DOWNLOAD, digest, size), target) { done ->
+            set(SuzuAsset.Grammar, State.Downloading(done, size))
+        }
+        writeGrammarInfo(target, "", date, digest)
+        partDigest.delete()
+    }
+
+    private fun mirroredGrammarFrom(url: String): Triple<String, Long, String> {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15_000
+            readTimeout = 30_000
+        }
+        val o = try {
+            check(conn.responseCode == HttpURLConnection.HTTP_OK)
+            conn.inputStream.bufferedReader().use { JSONObject(it.readText()) }
+        } finally {
+            conn.disconnect()
+        }
+        val digest = o.optString("sha256")
+        val size = o.optLong("size")
+        check(o.optString("name") == GRAMMAR_FILE && SHA256_HEX.matches(digest) && size >= MIN_GRAMMAR_BYTES)
+        return Triple(digest, size, o.optString("updated_at").take(10))
+    }
+
+    /** 摘要、大小、更新日期 */
+    private fun githubGrammar(): Triple<String, Long, String> {
         val conn = (URL(GRAMMAR_RELEASE_API).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 30_000
@@ -248,21 +290,7 @@ object SuzuAssets {
         check(checksum.startsWith("sha256:") && SHA256_HEX.matches(digest) && size >= MIN_GRAMMAR_BYTES) {
             appContext.getString(R.string.suzu_grammar_metadata_unavailable)
         }
-        coroutineContext.ensureActive()
-        userDir.mkdirs()
-        val partDigest = userDir.resolve(GRAMMAR_PART_DIGEST)
-        if (!partDigest.isFile || partDigest.readText() != digest) {
-            val part = userDir.resolve("$GRAMMAR_FILE.part")
-            check(!part.exists() || part.delete()) { appContext.getString(R.string.suzu_file_save_failed) }
-            partDigest.writeText(digest)
-        }
-        val target = userDir.resolve(GRAMMAR_FILE)
-        set(SuzuAsset.Grammar, State.Downloading(0, size))
-        download(RemoteFile(GRAMMAR_FILE, GRAMMAR_DOWNLOAD, digest, size), target) { done ->
-            set(SuzuAsset.Grammar, State.Downloading(done, size))
-        }
-        writeGrammarInfo(target, "", asset?.optString("updated_at").orEmpty().take(10), digest)
-        partDigest.delete()
+        return Triple(digest, size, asset?.optString("updated_at").orEmpty().take(10))
     }
 
     private fun writeGrammarInfo(target: File, name: String, date: String, digest: String) {
@@ -490,11 +518,32 @@ object SuzuAssets {
         appContext.sendBroadcast(Intent(RimeIntentReceiver.ACTION_DEPLOY).setPackage(appContext.packageName))
     }
 
-    /** 下载到 [target]。sha256 对不上时删掉临时文件，下次从头下载 */
+    /**
+     * 下载到 [target]。sha256 对不上时删掉临时文件，下次从头下载。
+     * GitHub、Hugging Face 都连不上时按哈希改从 Suzu 的 Cloudflare 镜像下载；已下的部分是同一个文件，接着续传。
+     */
     suspend fun download(file: RemoteFile, target: File, dictionary: Boolean = false, progress: (Long) -> Unit) {
+        try {
+            downloadFrom(file.url, file, target, dictionary, progress)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            for (url in (ReleaseMirror.alternates(file.url).drop(1) + ReleaseMirror.blobUrls(file.sha256)).filter { it != file.url }) {
+                try {
+                    return downloadFrom(url, file, target, dictionary, progress)
+                } catch (m: Exception) {
+                    if (m is CancellationException) throw m
+                    Timber.i("Mirror download failed: %s", m.message)
+                }
+            }
+            throw e
+        }
+    }
+
+    private suspend fun downloadFrom(url: String, file: RemoteFile, target: File, dictionary: Boolean, progress: (Long) -> Unit) {
         val part = File(target.parentFile, target.name + ".part")
         var have = if (part.isFile) part.length() else 0L
-        val conn = if (dictionary) DictCatalog.openDownload(file.url, have) else (URL(file.url).openConnection() as HttpURLConnection).apply {
+        // 名录里的地址每次跳转都要检查；镜像地址是自己的域名，文件最后照样核对大小与哈希
+        val conn = if (dictionary && url == file.url) DictCatalog.openDownload(url, have) else (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 30_000
             instanceFollowRedirects = true

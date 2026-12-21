@@ -246,7 +246,7 @@ JValue feat_json(const RFeat & x) {
 JValue params_json(const UnifiedParams & p) {
     JValue o = JValue::object();
     const double v[] = {p.alpha, p.beta, p.dw_unknown, p.mu, p.fb, p.pg, p.cg, p.fp, p.lam_max, p.lam_ctx_full,
-                        p.lam_short, p.top_gate, p.short_chars, p.short_gate, p.nc_min_chars, p.stick};
+                        p.lam_short, p.top_gate, p.short_chars, p.short_gate, p.nc_min_chars, p.stick, p.qa};
     const auto & n = UnifiedParams::names();
     for (size_t i = 0; i < n.size(); i++) o.set(n[i], JValue::number(v[i]));
     return o;
@@ -634,7 +634,7 @@ struct RerankFilter::Impl {
             x.t = c.text;
             x.o = pos[i];
             x.ty = c.type;
-            if (is_finite(c.quality)) x.q = c.quality;
+            if (is_finite(c.quality)) x.q = x.f.q = c.quality;
             auto it = scores.find(c.text);
             if (it != scores.end() && valid_score(it->second)) x.f.s = it->second;
             auto mi = mrank.find(c.text);
@@ -1166,7 +1166,16 @@ struct RerankFilter::Impl {
         };
 
         const std::string context = strip_spaces(f.context_text());
-        if (rp) rp->set("c", JValue::str(tail_chars(context, 30)));
+        if (rp) {
+#ifdef __ANDROID__
+            rp->set("c", JValue::str(context));
+            rp->set("cv", JValue::integer(2));
+#else
+            // Hardened 只放宽推理窗口。可选的明文回放仍只保留末尾 30 字，不能标成完整上文（cv=2）。
+            rp->set("c", JValue::str(utf8_last(context, 30)));
+#endif
+            rp->set("cw", JValue::integer(llm ? llm->context_chars() : 0));
+        }
         const int kmax = cand_limit(!all.empty() && all[0].type == "sentence");
         std::vector<std::string> cands;
         for (size_t i = 0; i < all.size() && static_cast<int>(i) < kmax; i++) cands.push_back(all[i].text);
@@ -1462,7 +1471,7 @@ const FilterConfig & RerankFilter::config() {
     return *cfg_;
 }
 
-std::string RerankFilter::context_text() { return session_context(host_, st_, ai_); }
+std::string RerankFilter::context_text() { return live_context(host_, st_, ai_); }
 
 bool RerankFilter::is_fuzzy(const Cand & c, const std::string & input) {
     Impl im(*this, config());

@@ -280,6 +280,9 @@ int run_a(const fs::path & root, pid_t child) {
     CHECK(wait_synced(1));
     CHECK(field(g_ev.last_synced, "userdb_sent") == "true");
     CHECK(field(g_ev.last_synced, "config_sent") == "true");
+    CHECK(field(g_ev.last_synced, "mapping_sent") == "false");
+    CHECK(field(g_ev.last_synced, "mapping_received") == "false");
+    CHECK(!fs::exists(user / "suzu_sync" / "mapping_state.tsv"));
     query_translation(live);
 
     // 已有可读的旧快照，但本次后台合并失败。不能发送旧快照，也不能向任一端报成功。

@@ -103,7 +103,7 @@ object AppUpdater {
     suspend fun check(context: Context): Result =
         withContext(Dispatchers.IO) {
             runCatching {
-                val latest = fetchLatest(supportsI8mm())
+                val latest = fetchLatestOrMirror(supportsI8mm())
                 // 只在成功拿到结果后才记检查时间，断网失败时下次打开还会重查
                 prefs(context).edit { putLong(PREF_LAST_CHECK, System.currentTimeMillis()) }
                 if (latest != null && compareVersions(latest.version, currentVersion) > 0) {
@@ -117,6 +117,16 @@ object AppUpdater {
                 Result.Failed(it.message ?: it.javaClass.simpleName)
             }
         }
+
+    /** GitHub 整个连不上（超时、断网、被干扰）时改读 Cloudflare 镜像的清单 */
+    /** 延迟竞速：先问 GitHub，1 秒还没结果再加读 Suzu 镜像的清单，先拿到的就用；两边都失败时报 GitHub 的错误 */
+    private fun fetchLatestOrMirror(i8mm: Boolean): Release? =
+        ReleaseMirror.hedgedBlocking(
+            listOf(
+                { fetchLatest(i8mm) },
+                { ReleaseMirror.fetch(i8mm) ?: error("Mirror manifest unavailable") },
+            ),
+        )
 
     /**
      * 先读公开发布页 releases/latest 的跳转得到最新正式版的 tag，本地比较版本号；只有发现新版本才调用 API 取更新说明与附件。
@@ -406,11 +416,19 @@ object AppUpdater {
                 withContext(Dispatchers.IO) {
                     if (!target.isFile || sha256(target) != release.apk.sha256) {
                         target.delete()
-                        SuzuAssets.download(release.apk, target) { done ->
+                        val progress: (Long) -> Unit = { done ->
                             val pct = if (release.apk.size > 0) (done * 100 / release.apk.size).toInt() else null
                             scope.launch(Dispatchers.Main) {
                                 dialog.update(activity.getString(R.string.suzu_update_downloading_progress), pct)
                             }
+                        }
+                        try {
+                            SuzuAssets.download(release.apk, target, progress = progress)
+                        } catch (e: Exception) {
+                            // GitHub 下载失败时同名 APK 改从 Cloudflare 镜像下载，已下的部分接着续传，最后照样核对 sha256
+                            if (e is CancellationException || !release.apk.url.startsWith("https://github.com/")) throw e
+                            val mirror = ReleaseMirror.fetch(supportsI8mm())?.apk?.takeIf { it.name == release.apk.name } ?: throw e
+                            SuzuAssets.download(mirror.copy(sha256 = release.apk.sha256.ifEmpty { mirror.sha256 }), target, progress = progress)
                         }
                     }
                     val archive = packageArchiveInfo(activity, target)

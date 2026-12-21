@@ -10,6 +10,7 @@ import com.osfans.trime.R
 import android.os.Build
 import android.util.AtomicFile
 import com.osfans.trime.BuildConfig
+import com.osfans.trime.suzu.ReleaseMirror
 import com.osfans.trime.util.appContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -208,7 +209,7 @@ object DictCatalog {
                 return
             }
             runCatching {
-                val text = connection(URI(CATALOG_URL), 10_000).let { conn ->
+                fun fetch(url: String) = connection(URI(url), 10_000).let { conn ->
                     try {
                         check(conn.responseCode == HttpURLConnection.HTTP_OK)
                         conn.inputStream.use(::readText)
@@ -216,6 +217,11 @@ object DictCatalog {
                         conn.disconnect()
                     }
                 }
+                // raw.githubusercontent.com 连不上时读 Suzu 镜像上的同一份名录
+                // 延迟竞速：先读 GitHub，1 秒还没结果再加读镜像；读到的不是有效名录（拦截页等）算失败
+                val text = ReleaseMirror.hedgedBlocking(
+                    (listOf(CATALOG_URL) + ReleaseMirror.catalogUrls(FILE)).map { url -> { fetch(url).also { checkNotNull(parse(it)) } } },
+                )
                 val parsed = parse(text) ?: return
                 synchronized(this) {
                     val file = cache

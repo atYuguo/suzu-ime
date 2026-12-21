@@ -342,7 +342,7 @@ void RerankProcessor::host_edit(EditKey kind, int count) {
 
 void RerankProcessor::trigger_prepare() {
     if (host_.get_option("ascii_mode")) return;
-    const std::string cur = strip_spaces(session_context(host_, st_, ai_));
+    const std::string cur = strip_spaces(live_context(host_, st_, ai_));
     if (ai_ && cur != st_.last_prep_ctx) {
         // prepare 返回 true 才表示预解码真的排上了；模型还没加载好时只触发加载并返回 false
         if (ai_->prepare(cur)) st_.last_prep_ctx = cur;
@@ -563,13 +563,13 @@ void RerankProcessor::on_option(const std::string & name) {
     }
     if (name == "ai_ctx_reset" && host_.get_option(name)) {
         host_.set_option(name, false);
+        if (input_log_) input_log_->note_reset(host_.get_option("ai_no_log"), st_);   // 清空前记，带上清掉了什么
         st_.formula_ctx.clear();
         reset_history();
         st_.hist_trust = CtxTrust::Dirty;
         st_.caret_known = false;
         st_.commit_base = host_.commit_history();
         shared().filter_cache.reset();
-        if (input_log_) input_log_->note_reset(host_.get_option("ai_no_log"));
     }
     if (name == "suzu_fix_lookup" && ai_ && ai_->has_lookup()) fix_lookup_option();
 }
@@ -992,7 +992,7 @@ KeyResult AppContext::process_key(const KeyInfo & key) {
         }
         return KeyResult::Noop;
     }
-    prepare_text(session_context(host_, st_, ai_));
+    prepare_text(live_context(host_, st_, ai_));
     if (!ai_->is_ready()) st_.app_last_prep.reset();
     return KeyResult::Noop;
 }

@@ -13,7 +13,7 @@
 
 ## 二、积累语料
 
-所有记录均以明文保存在本机，可随时停止记录并清空。记录开关为用户目录中的空文件（Mac 为 `~/Library/Rime`，手机为应用的 `files/rime`）。手机上也可在“设置 → 高级 → 诊断记录”中开关，切换后自动重新部署。密码框、数字框、电话框和无痕模式下不记录。
+所有记录均以明文保存在本机，可随时停止记录并清空。记录开关为用户目录中的空文件（macOS 为 `~/Library/Application Support/Suzu`，Windows 为 `%LOCALAPPDATA%\Suzu\rime`，Android 为应用的 `files/rime`）。手机上也可在“设置 → 高级 → 诊断记录”中开关，切换后自动重新部署。密码框、数字框、电话框和无痕模式下不记录。
 
 | 开关文件 | 产生的文件 | 内容 |
 |---|---|---|
@@ -21,7 +21,9 @@
 | `select_corpus.enabled` | `select_corpus.tsv`、`select_replay.jsonl` | 训练样本（明文），见下。`select_replay.jsonl` 记录同一批样本的打分细节，供 `tools/replay.py` 离线换参数重排 |
 | `input_log.enabled` | `input_log.jsonl` | 输入事件流（明文）：选词、上屏、删除与失步，用于校准排序参数。超过 2 MB 分卷压缩，分卷默认保留 30 天 |
 
-`select_corpus.tsv` 每行 10 列，制表符分隔：
+Hardened 桌面版的推理上文窗口最多约 96 字。`select_replay.jsonl` 仅在开启语料记录时写入，其中的 `rp.c` 最多保存末尾 30 个字符，可能包含光标前的文字和分段选词中尚未上屏的部分。`rp.cw` 是模型使用的窗口大小。macOS 不生成 `inline_diag.tsv` 和 `inline_diag_ring.tsv`。
+
+`select_corpus.tsv` 每行 11 列，制表符分隔：
 
 | 列 | 含义 |
 |---|---|

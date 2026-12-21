@@ -62,6 +62,7 @@ add_library(suzu_input_core SHARED
   src/skin/skin_image.cpp
   src/sync/userdb_sync.cpp
   src/sync/habits_sync.cpp
+  src/sync/mapping_sync.cpp
   src/sync/crypto.cpp
   src/sync/store.cpp
   src/sync/channel.cpp
@@ -225,6 +226,21 @@ if(SUZU_INPUT_CORE_TESTS)
       endif()
       add_test(NAME suzu_deleted_words_test
         COMMAND suzu_deleted_words_test "${CMAKE_CURRENT_BINARY_DIR}/test-scratch/deleted-words")
+      # 分段选词取已选段（ime-229）：真实 librime 会话，用到 librime 的 C++ 接口（官方 Windows 版导出不全，只在 POSIX 上）
+      if(NOT WIN32)
+        add_executable(suzu_confirmed_text_test tests/confirmed_text_test.cpp)
+        target_include_directories(suzu_confirmed_text_test PRIVATE
+          "${CMAKE_CURRENT_SOURCE_DIR}/src" "${SUZU_REPO_ROOT}/core" "${CMAKE_CURRENT_BINARY_DIR}/generated/rime_cxx"
+          "${SUZU_RIME_SOURCE_DIR}/src" "${SUZU_RIME_SOURCE_DIR}/include" "${SUZU_RIME_SOURCE_DIR}/deps/marisa-trie/include"
+          ${_suzu_boost_includes})
+        target_compile_definitions(suzu_confirmed_text_test PRIVATE BOOST_ALL_NO_LIB)
+        target_link_libraries(suzu_confirmed_text_test PRIVATE suzu::librime)
+        if(APPLE)
+          set_target_properties(suzu_confirmed_text_test PROPERTIES BUILD_RPATH "${SUZU_RIME_LIB_DIR};${SUZU_RIME_LIB_DIR}/rime-plugins")
+        endif()
+        add_test(NAME suzu_confirmed_text_test
+          COMMAND suzu_confirmed_text_test "${CMAKE_CURRENT_BINARY_DIR}/test-scratch/confirmed-text")
+      endif()
       # 设备同步：两个进程各带一个 Rime 在本机回环上配对、同步（fork，只在 POSIX 上）
       if(NOT WIN32)
         add_executable(suzu_sync_rime_test tests/sync_rime_test.cpp)
@@ -280,7 +296,7 @@ if(SUZU_INPUT_CORE_TESTS)
   add_executable(suzu_sync_unit_tests
     tests/sync_unit_tests.cpp src/util/json_lite.cpp
     src/settings/settings.cpp src/settings/settings_sync.cpp
-    src/sync/userdb_sync.cpp src/sync/habits_sync.cpp src/sync/crypto.cpp src/sync/store.cpp src/sync/channel.cpp src/sync/session.cpp
+    src/sync/userdb_sync.cpp src/sync/habits_sync.cpp src/sync/mapping_sync.cpp src/sync/crypto.cpp src/sync/store.cpp src/sync/channel.cpp src/sync/session.cpp
     src/sync/service.cpp third_party/monocypher/monocypher.c)
   suzu_utf8_codepage(suzu_sync_unit_tests)
   target_include_directories(suzu_sync_unit_tests PRIVATE

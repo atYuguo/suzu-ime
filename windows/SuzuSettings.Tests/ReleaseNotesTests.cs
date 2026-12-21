@@ -69,6 +69,51 @@ public class ReleaseNotesTests
         // 只认网页链接
         Assert.All(Inline("[x](file:///C:/a.exe)"), s => Assert.Null(s.Link));
     }
+
+    // v2.1.0、v2.0.0 开头的居中图片：GitHub 网页用 HTML 写，以前整段当正文原样显示
+    [Fact]
+    public void Html_images_only_show_captions()
+    {
+        IReadOnlyList<Block> v210 = Parse("""
+            <p align="center">
+              <img width="75%" alt="方寸画廊预览" src="https://github.com/user-attachments/assets/b32f490f-3de9-47e8-824d-bed577740eef" />
+            </p>
+
+            Suzu 2.1.0 新增方寸画廊。
+            """);
+        Assert.Equal(
+            new Block[]
+            {
+                new Paragraph("方寸画廊预览"),
+                new Paragraph("Suzu 2.1.0 新增方寸画廊。"),
+            },
+            v210);
+
+        Paragraph gif = Assert.IsType<Paragraph>(Assert.Single(Parse(
+            "<p align=\"center\"><img src=\"https://raw.githubusercontent.com/1zumiii/suzu-ime/main/docs/fangcun-hero.gif\" width=\"395\" alt=\"樱下小憩 &amp; 星夜\"></p>")));
+        Assert.Equal("樱下小憩 & 星夜", gif.Text);
+    }
+
+    [Fact]
+    public void Markdown_images_never_expose_remote_urls()
+    {
+        Assert.Equal(new Block[] { new Paragraph("动图") },
+            Parse("![动图](https://raw.githubusercontent.com/a/b/main/x.gif)"));
+        Assert.Equal(new Block[] { new Paragraph("图") },
+            Parse("[![图](https://github.com/user-attachments/assets/1)](https://github.com/1zumiii/suzu-ime)"));
+        // 非 GitHub、非 https：只留说明文字，没有说明就不显示
+        Assert.Equal(new Block[] { new Paragraph("外站图") }, Parse("<img src=\"https://example.com/a.png\" alt=\"外站图\">"));
+        Assert.Empty(Parse("![](http://raw.githubusercontent.com/a.png)"));
+        Assert.Empty(Parse("![](https://raw.githubusercontent.com/a/b/main/x.gif)"));
+    }
+
+    [Fact]
+    public void Inline_html_is_stripped_but_comparisons_stay()
+    {
+        Assert.Equal("甲\n乙 图 粗", string.Concat(Inline("甲<br>乙 <img src=\"https://x/a.png\" alt=\"图\"> <b>粗</b>").Select(s => s.Text)));
+        Assert.Equal("延迟 <5 ms，a<b", string.Concat(Inline("延迟 <5 ms，a<b").Select(s => s.Text)));
+        Assert.Equal(new Block[] { new Paragraph("<5 ms 也算正文") }, Parse("<5 ms 也算正文"));
+    }
 }
 
 public class UpdateDialogViewModelTests

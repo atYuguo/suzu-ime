@@ -8,6 +8,10 @@
 
 - `core/logic/rerank_filter.cpp`、`core/logic/rerank_processor.cpp`：经本仓库早期的 Lua 脚本 `ai_rerank_filter.lua`、`ai_rerank_processor.lua`，移植自原项目的 `llm_filter.lua`、`llm_processor.lua`。
 
+## Windows 候选字体
+
+Windows 安装包内置[霞鹜新晰黑 v1.309](https://github.com/lxgw/LxgwNeoXiHei/releases/tag/v1.309)。[IPA Font License 1.0](windows/Installer/fonts/LXGWNeoXiHei-LICENSE.md) 随字体一起放在安装目录的 `share\fonts` 下。
+
 ## Android 端
 
 `android/trime/` 从 [osfans/trime](https://github.com/osfans/trime) 的上游提交 `ad5a14be` 分叉后独立维护。上游按 GPL-3.0 许可，版权归 Rime community，作者名单见 `android/trime/AUTHORS`。该目录保留上游的许可证 `android/trime/LICENSE` 与各文件的版权声明，改版源码与 APK 同样按 GPL-3.0 分发。

@@ -563,7 +563,7 @@ SUZU_CORE_API void suzu_sync_destroy(SuzuSync *sync);
 SUZU_CORE_API SuzuStatus suzu_sync_start(SuzuSync *sync, int32_t port, int32_t *out_port);
 /* {"id","name","platform","port"}；结果由 suzu_string_free 释放。 */
 SUZU_CORE_API SuzuStatus suzu_sync_identity_json(SuzuSync *sync, char **out_json);
-/* [{"id","name","platform","userdb","role","config","paired_ms","last_ms","last_ok","last_error","addr"}]：role 为本机的角色
+/* [{"id","name","platform","userdb","cold","recent","mapping","role","config","paired_ms","last_ms","last_ok","last_error","addr"}]：role 为本机的角色
  * （"host" / "client"），config 为主机是否把配置同步给连接方。结果由 suzu_string_free 释放。 */
 SUZU_CORE_API SuzuStatus suzu_sync_peers_json(SuzuSync *sync, char **out_json);
 /* 向对方发起配对，后台进行，结果见事件。as_host 为真时本机做主机（本机的配置同步给对方），否则对方做主机。 */
@@ -573,7 +573,8 @@ SUZU_CORE_API SuzuStatus suzu_sync_confirm(SuzuSync *sync, const char *peer_id, 
 /* 立即与已配对设备同步，结果见 "synced" 事件。依次尝试给定地址、上次连通的地址和已知的 .local 主机名。
  * 没有可用地址时返回 SUZU_E_NOT_FOUND。 */
 SUZU_CORE_API SuzuStatus suzu_sync_now(SuzuSync *sync, const char *peer_id, const char *host, int32_t port);
-/* 修改同步内容：{"userdb": bool, "config": bool}，只改给出的项；config 只有主机能改，连接方改返回 SUZU_E_VALIDATION。 */
+/* 只改给出的布尔项。userdb、cold、recent、mapping 须双方开启，mapping 在 Hardened 桌面端默认关闭。
+ * config 只有主机能改，连接方改返回 SUZU_E_VALIDATION。 */
 SUZU_CORE_API SuzuStatus suzu_sync_set_peer(SuzuSync *sync, const char *peer_id, const char *prefs_json);
 /* 取消配对：从信任列表删掉，之后对方连不进来。 */
 SUZU_CORE_API SuzuStatus suzu_sync_forget(SuzuSync *sync, const char *peer_id);

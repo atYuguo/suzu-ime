@@ -124,6 +124,56 @@ public class CandidateMappingTests : IDisposable
     }
 
     [Fact]
+    public async Task Saving_keeps_entries_synced_in_while_the_page_was_open()
+    {
+        CandidateMappingStore.Save(_dir, new[] { new CandidateMapping("haha", "😄"), new CandidateMapping("hehe", "😁") });
+        var vm = new CandidateMappingViewModel(new RecordingFeedback(), new CountingBusy(), null, () => _dir);
+        await vm.ActivateAsync(CancellationToken.None);
+
+        // 页面开着时同步写进了别的设备的映射
+        CandidateMappingStore.Save(_dir, new[]
+        {
+            new CandidateMapping("haha", "😄"), new CandidateMapping("hehe", "😁"), new CandidateMapping("xixi", "🤭"),
+        });
+
+        // 改一条：同步进来的 xixi 不能被旧列表覆盖掉
+        vm.Rows[0].BeginEdit();
+        vm.Rows[0].EditCandidates = "😄 😆";
+        await vm.Rows[0].CommitAsync();
+        Assert.Equal(new[]
+        {
+            new CandidateMapping("haha", "😄 😆"), new CandidateMapping("hehe", "😁"), new CandidateMapping("xixi", "🤭"),
+        }, CandidateMappingStore.Load(_dir));
+        Assert.Equal(3, vm.Rows.Count);
+
+        // 再同步删掉 hehe，页面上没刷新就删 haha：只删 haha，不把 hehe 写回去
+        CandidateMappingStore.Save(_dir, new[] { new CandidateMapping("haha", "😄 😆"), new CandidateMapping("xixi", "🤭") });
+        vm.Rows[0].BeginEdit();
+        vm.Rows[0].Cancel();
+        await vm.Rows[0].RemoveAsync();
+        Assert.Equal(new[] { new CandidateMapping("xixi", "🤭") }, CandidateMappingStore.Load(_dir));
+    }
+
+    [Fact]
+    public void Apply_matches_by_key_when_sync_changed_the_candidates()
+    {
+        // 别的设备给 haha 加了 😂，本机页面还是旧的 haha 😁
+        var current = new List<CandidateMapping> { new("haha", "😁 😂") };
+        var old = new CandidateMapping("haha", "😁");
+        // 改：换掉 😁，同步加进来的 😂 留着
+        Assert.Equal(new[] { new CandidateMapping("haha", "😄 😂") },
+            CandidateMappingStore.Apply(current, old, new CandidateMapping("haha", "😄")));
+        // 删：只删 😁
+        Assert.Equal(new[] { new CandidateMapping("haha", "😂") }, CandidateMappingStore.Apply(current, old, null));
+        // 改键：旧键留下同步来的候选，新键另起一行
+        Assert.Equal(new[] { new CandidateMapping("haha", "😂"), new CandidateMapping("hehe", "😁") },
+            CandidateMappingStore.Apply(current, old, new CandidateMapping("hehe", "😁")));
+        // 同步改掉的候选全是页面上原有的：删后整行去掉
+        Assert.Empty(CandidateMappingStore.Apply(new List<CandidateMapping> { new("haha", "😁") }, new CandidateMapping("haha", "😁 😂"), null));
+        Assert.Equal(2, CandidateMappingStore.Apply(current, null, new CandidateMapping("xixi", "🤭")).Count);
+    }
+
+    [Fact]
     public async Task Invalid_commit_keeps_editing_and_file_untouched()
     {
         CandidateMappingStore.Save(_dir, new[] { new CandidateMapping("haha", "😄") });

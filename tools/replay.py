@@ -64,7 +64,7 @@ def stage1(g, inp, p):
 
 U_DEFAULTS = {"alpha": 0.05, "beta": 0, "dw_unknown": 3000, "mu": 0.6, "fb": 0, "pg": 1.5, "cg": 3.0, "fp": 3.0,
               "lam_max": 1.0, "lam_ctx_full": 4, "lam_short": 0.5, "top_gate": 1.5,
-              "short_chars": 3, "short_gate": 2.5, "nc_min_chars": 6, "stick": 1.5}
+              "short_chars": 3, "short_gate": 2.5, "nc_min_chars": 6, "stick": 1.5, "qa": 5}
 
 
 def han_count(t):
@@ -72,6 +72,8 @@ def han_count(t):
     return sum(1 for c in t or "" if "\u4e00" <= c <= "\u9fff" or "\u3400" <= c <= "\u4dbf")
 
 
+# rp["c"]：cv 为 2 起是送进模型前的完整上文（清洗后，最多约 129 字），cw 是模型实际用的窗口（字，0 为不知道）；
+# 没有 cv 的旧记录和 Hardened 桌面版只留末尾 30 字
 def ctx_han(rp):
     """算 λ 用的上文汉字数。新记录有 hn（过滤器实际用的数，整段上文、最多 30），
     旧记录只能从 c（末 30 个字符）重算，上文末尾标点多时会比当时少。"""
@@ -126,6 +128,8 @@ def u_score(e, p, lam, smax):
         t -= p["fp"]
     if e.get("stk") == 1:
         t += p.get("stick", 0)
+    if p.get("qa") and e.get("q") is not None:
+        t += p["qa"] * e["q"]
     return t
 
 
@@ -282,6 +286,9 @@ def evaluate(rec, over, base_w1):
                 p["short_chars"] = 0
             if "nc_min_chars" not in rp["ucfg"]:
                 p["nc_min_chars"] = 0
+            # ime-224 之前的记录没有 qa：当时没有 Rime quality 项
+            if "qa" not in rp["ucfg"]:
+                p["qa"] = 0
         p.update({k: v for k, v in over.items() if k != "mode"})
         return unified_top(rec, p)
     p = base_params(rp)
