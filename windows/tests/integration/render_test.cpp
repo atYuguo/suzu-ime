@@ -112,12 +112,25 @@ struct RenderTest {
     CHECK(!w.view_ && IsWindowVisible(w.hwnd_) && w.dib_w_ > 0);
     w.Hide();
     w.test_pipe_ = pipe + render::kSuffix;
-    Pump(520);
+    // The server's ready event covers the input/control pipes only. On a cold
+    // runner the separate renderer can still miss the first frame deadline.
+    // Respect the TIP's backoff and only retry a valid, hidden GDI fallback.
     using Clock = std::chrono::steady_clock;
-    auto start = Clock::now();
-    w.Update(snap, {}, false);
-    double first = std::chrono::duration<double, std::milli>(Clock::now()-start).count();
-    CHECK(w.view_ && w.sequence_ && w.pending_show_ && !IsWindowVisible(w.hwnd_));
+    double first = 0;
+    for (int attempt = 1; attempt <= 4; ++attempt) {
+      const auto now = GetTickCount64();
+      if (now < w.retry_after_) Pump(static_cast<DWORD>(w.retry_after_ - now));
+      const auto begin = Clock::now();
+      w.Update(snap, {}, false);
+      first = std::chrono::duration<double, std::milli>(Clock::now() - begin).count();
+      CHECK(w.hwnd_ && w.pending_show_ && !IsWindowVisible(w.hwnd_));
+      if (w.view_) break;
+      CHECK(!w.pipe_.IsConnected() && w.bits_ && w.dib_w_ > 0 && w.dib_h_ > 0);
+      std::fprintf(stderr, "host=%zu renderer startup attempt %d used fallback after %.2fms\n",
+                   sizeof(void*) * 8, attempt, first);
+      w.Hide();  // Cancel the pending-show timer before waiting for the next attempt.
+    }
+    CHECK(w.view_ && w.sequence_);
     w.Reposition(anchor);
     CHECK(IsWindowVisible(w.hwnd_));
     RECT rc{};
@@ -142,7 +155,7 @@ struct RenderTest {
     std::vector<double> times;
     for (int i = 0; i < 30; ++i) {
       snap.highlighted = i % 5;
-      start = Clock::now();
+      const auto start = Clock::now();
       w.Update(snap, anchor);
       times.push_back(std::chrono::duration<double, std::milli>(Clock::now()-start).count());
       CHECK(w.view_ && w.view_->layout.request == w.request_);
