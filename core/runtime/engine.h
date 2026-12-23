@@ -225,6 +225,27 @@ using WaitObserver = std::function<void(WaitOutcome)>;
 // 超时任务算完的通知：调用方已超时返回（abandoned）的打分、生成或词图任务在后台算完，且队列里没有更新的请求。
 // 结果已进缓存，调用方按同样的输入再请求一次就能直接拿到
 using LateResultObserver = std::function<void()>;
+using TaggedLateResultObserver = std::function<void(int32_t)>;
+
+// 在调用线程一次候选重排的范围内，给提交的任务附上本键令牌。并发的后台功能不继承令牌。
+// 立即选词时可指定只读缓存，避免补刷再排队或等待下一轮请求。
+class RefreshScope {
+public:
+    explicit RefreshScope(int32_t token, bool cache_only = false);
+    ~RefreshScope();
+    RefreshScope(const RefreshScope &) = delete;
+    RefreshScope & operator=(const RefreshScope &) = delete;
+    bool deferred() const { return deferred_; }
+
+private:
+    friend class Engine;
+    static thread_local RefreshScope * current_;
+    static bool cache_only() { return current_ && current_->cache_only_; }
+    RefreshScope * previous_;
+    int32_t token_;
+    bool cache_only_;
+    bool deferred_ = false;
+};
 
 class Engine {
 public:
@@ -308,6 +329,8 @@ public:
     void set_wait_observer(WaitObserver observer);
     // 超时任务在后台算完后在工作线程上回调（不持引擎的锁），空函数表示不观察。回调里不要再调用本引擎的请求接口
     void set_late_result_observer(LateResultObserver observer);
+    // 与上面共用一个观察者，参数为任务提交时的 RefreshScope 令牌（无令牌为 0）。
+    void set_tagged_late_result_observer(TaggedLateResultObserver observer);
 
     // ---- AI 熔断用的闸门。两者都不卸载模型，也不碰工作线程上的模型资源
     // 暂停 ms 毫秒：期间请求立即以 Busy 返回，预解码不排队，已放弃的排队任务丢掉。<= 0 取消暂停
@@ -386,7 +409,7 @@ private:
     void clear_prep_track_locked();
     static void fail_job_locked(ScoreJob & job);
     void fail_queue_locked();
-    std::shared_ptr<const LateResultObserver> late_observer_for_locked(const ScoreJob & job);
+    std::shared_ptr<const TaggedLateResultObserver> late_observer_for_locked(const ScoreJob & job);
     void notify_wait(WaitOutcome outcome);
     bool paused_locked() const;
     // SUZU_SYNC_AI（快速回放）：词典索引还在后台读时等它读完，让生成、词图与词频的结果不随时序变化
@@ -512,7 +535,7 @@ private:
 
     std::mutex observer_mu_;
     std::shared_ptr<const WaitObserver> observer_;
-    std::shared_ptr<const LateResultObserver> late_observer_;
+    std::shared_ptr<const TaggedLateResultObserver> late_observer_;
 
     double pause_until_ms_ = 0;
     bool fault_ = false;

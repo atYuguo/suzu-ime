@@ -223,6 +223,9 @@ void on_rime_notification(void * context_object, RimeSessionId session_id, const
 // 超时补刷的时限与次数：最后一键之后这么久内、每键至多刷新这么多次。时限过后用户可能已在看候选，不再换顺序
 constexpr int64_t kRefreshWindowMs = 400;
 constexpr int kRefreshMax = 3;
+#if defined(SUZU_FCITX5) && defined(SUZU_HAS_AI)
+constexpr auto kSpaceWait = std::chrono::milliseconds(12);
+#endif
 
 int64_t ms_since(std::chrono::steady_clock::time_point t) {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t).count();
@@ -245,12 +248,22 @@ void note_refreshable_locked(RimeCoreState * st, const SuzuSession * owner, bool
 // 按原输入重算候选。令牌过期、超出时限或次数、用户已操作候选（翻页、移动高亮、移动光标、部分选词）时不重算。
 // 调用方已持有 rime_mu
 bool refresh_candidates_locked(RimeCoreState * st, const SuzuSession * owner, RimeApi * api, RimeSessionId id,
-                               int32_t token) {
+                               int32_t token, [[maybe_unused]] bool selecting = false) {
     {
-        std::lock_guard<std::mutex> lk(st->refresh_mu);
+        std::unique_lock<std::mutex> lk(st->refresh_mu);
         if (!st->refresh_owner || st->refresh_owner != owner || token != st->refresh_token ||
             st->refresh_count >= kRefreshMax || ms_since(st->refresh_key_time) > kRefreshWindowMs)
             return false;
+#if defined(SUZU_FCITX5) && defined(SUZU_HAS_AI)
+        // 工作线程只需 refresh_mu 就能唤醒我们。rime_mu 始终由当前按键持有，
+        // 等待期间另一个按键或刷新命令不能改写组合，也不依赖前端的事件循环。
+        if (selecting && !st->refresh_posted && st->refresh_deferred) {
+            const auto deadline = std::min(st->refresh_key_time + std::chrono::milliseconds(kRefreshWindowMs),
+                                           std::chrono::steady_clock::now() + kSpaceWait);
+            st->refresh_ready.wait_until(lk, deadline, [&] { return st->refresh_posted; });
+        }
+        if (!st->refresh_posted || ms_since(st->refresh_key_time) > kRefreshWindowMs) return false;
+#endif
         st->refresh_count++;
         st->refresh_posted = false;
     }
@@ -263,6 +276,9 @@ bool refresh_candidates_locked(RimeCoreState * st, const SuzuSession * owner, Ri
     const char * in = api->get_input(id);
     if (!in || !*in) return false;
     if (api->get_caret_pos(id) != std::strlen(in)) return false;
+#if defined(SUZU_FCITX5) && defined(SUZU_HAS_AI)
+    if (!owner->last || !owner->last->raw_input || *owner->last->raw_input != in) return false;
+#endif
     // 输入不变时 set_input 会沿用已翻译的段落，不重算。切换一个内部选项：librime 收到选项变化后
     // 撤掉未确认的段落并重新翻译（RefreshNonConfirmedComposition），过滤器随之按原输入重跑，命中缓存
     api->set_option(id, kRefreshOption, !api->get_option(id, kRefreshOption));
@@ -515,6 +531,20 @@ SnapshotData capture_locked(RimeSessionState *, RimeApi * api, RimeSessionId id,
     return capture_snapshot_locked(api, id, handled);
 }
 #endif
+
+// 只为本键新生成的候选及其后续补刷登记任务。释放键和过期的刷新命令不能清掉仍在等的标记。
+SnapshotData capture_key_locked(RimeCoreState * st, RimeSessionState * ss, RimeApi * api, RimeSessionId id,
+                                bool handled, bool refreshable) {
+#if defined(SUZU_FCITX5) && defined(SUZU_HAS_AI)
+    if (refreshable && st->core->event_callback) {
+        suzu::RefreshScope scope(st->refresh_token);
+        auto data = capture_locked(ss, api, id, handled);
+        st->refresh_deferred = scope.deferred();
+        return data;
+    }
+#endif
+    return capture_locked(ss, api, id, handled);
+}
 
 }  // namespace
 
@@ -802,8 +832,22 @@ SnapshotData rime_session_process_key(RimeCoreState * core_state, RimeSessionSta
     }
 #if defined(SUZU_NATIVE_PIPELINE)
     bool handled = false;
-    if (native::NativeSession * n = native_for_locked(session_state, api, id)) {
-        n->after_rime();   // 会话刚建或上次之后 Rime 有变化时先对齐列表，拦截的键要按它选
+    native::NativeSession * n = native_for_locked(session_state, api, id);
+    if (n) n->after_rime();   // 会话刚建或上次之后 Rime 有变化时先对齐列表，拦截的键要按它选
+#if defined(SUZU_FCITX5) && defined(SUZU_HAS_AI)
+    if (keycode == ' ' && modifiers == 0 && !secure_input && n && n->untouched() &&
+        owner->last && owner->last->composing && owner->last->ai_state == SUZU_AI_READY &&
+        owner->last->page_no == 0 && owner->last->highlighted == 0 &&
+        owner->last->preedit_sel_start == 0 && owner->last->raw_input &&
+        api->get_caret_pos(id) == owner->last->raw_input->size() && api->get_option(id, "ai_rerank")) {
+        // 这里只同步已算完的候选，不执行选词。空格仍由下面的 before_key 处理一次。
+        suzu::RefreshScope cached(core_state->refresh_token, /*cache_only=*/true);
+        if (refresh_candidates_locked(core_state, owner, api, id, core_state->refresh_token, /*selecting=*/true))
+            n->after_rime();
+    }
+    if (!(modifiers & (1 << 30))) suzu::shared_engine().cancel_pending_typo();
+#endif
+    if (n) {
         const std::optional<bool> pre = n->before_key(keycode, modifiers);
         handled = pre ? *pre : api->process_key(id, keycode, modifiers) != False;
     } else {
@@ -818,11 +862,13 @@ SnapshotData rime_session_process_key(RimeCoreState * core_state, RimeSessionSta
     core_state->global_ascii_punct = api->get_option(id, "ascii_punct") != False;
     core_state->has_global_ascii_punct = true;
     // 在生成候选前登记，避免快速完成的异步任务把通知发给上一键。释放键保留原令牌。
+    bool refreshable = false;
     if (!(modifiers & (1 << 30))) {
         const bool editing = (keycode >= 'a' && keycode <= 'z') || keycode == '\'' || keycode == 0xff08;
-        note_refreshable_locked(core_state, owner, editing && handled && !secure_input);
+        refreshable = editing && handled && !secure_input;
+        note_refreshable_locked(core_state, owner, refreshable);
     }
-    SnapshotData snap = capture_locked(session_state, api, id, handled);
+    SnapshotData snap = capture_key_locked(core_state, session_state, api, id, handled, refreshable);
     if (!snap.composing || snap.preedit.empty()) note_refreshable_locked(core_state, owner, false);
 #if !defined(SUZU_NO_INPUT_RECORDING)
     diag_after_key_locked(core_state, session_state, api, id, keycode, modifiers, handled, snap);
@@ -888,7 +934,7 @@ SuzuStatus rime_session_command(RimeCoreState * core_state, RimeSessionState * s
                 break;
         }
         if (done) {
-            out_data = capture_locked(session_state, api, id, ok);
+            out_data = capture_key_locked(core_state, session_state, api, id, ok, ok && command == SUZU_CMD_REFRESH);
             return SUZU_OK;
         }
     }
@@ -947,17 +993,22 @@ SuzuStatus rime_session_command(RimeCoreState * core_state, RimeSessionState * s
     return SUZU_OK;
 }
 
-void rime_core_on_late_result(RimeCoreState * st) {
+void rime_core_on_late_result(RimeCoreState * st, int32_t token) {
     if (!st || !st->core || !st->core->events) return;
-    int32_t token = 0;
     {
         std::lock_guard<std::mutex> lk(st->refresh_mu);
+#if defined(SUZU_FCITX5) && defined(SUZU_HAS_AI)
+        if (token != st->refresh_token) return;
+#endif
         if (!st->refresh_owner || st->refresh_posted || st->refresh_count >= kRefreshMax ||
             ms_since(st->refresh_key_time) > kRefreshWindowMs)
             return;
         st->refresh_posted = true;
         token = st->refresh_token;
     }
+#if defined(SUZU_FCITX5) && defined(SUZU_HAS_AI)
+    st->refresh_ready.notify_one();
+#endif
     st->core->events->post(SUZU_EVENT_CANDIDATES_STALE, nullptr, std::to_string(token));
 }
 
@@ -1010,6 +1061,7 @@ SuzuStatus rime_session_select_schema(RimeCoreState * core_state, RimeSessionSta
     RimeApi * api = rime();
     if (!api || id == 0) return SUZU_E_NOT_READY;
     if (!api->select_schema(id, schema_id)) return SUZU_E_NOT_FOUND;
+    note_refreshable_locked(core_state, session_state->owner, false);
     out_data = capture_locked(session_state, api, id, /*handled=*/true);
     return SUZU_OK;
 }
@@ -1406,7 +1458,7 @@ SuzuStatus rime_core_init(SuzuCore *, RimeCoreStatePtr & out_state) {
     return SUZU_OK;
 }
 void rime_core_shutdown(RimeCoreState *) {}
-void rime_core_on_late_result(RimeCoreState *) {}
+void rime_core_on_late_result(RimeCoreState *, int32_t) {}
 SuzuStatus rime_core_deploy(RimeCoreState *, bool) { return SUZU_E_NOT_IMPLEMENTED; }
 SuzuDeployState rime_core_deploy_state(const RimeCoreState *) { return SUZU_DEPLOY_IDLE; }
 SuzuStatus rime_core_sync_user_data(RimeCoreState *, std::shared_ptr<UserSyncResult>) { return SUZU_E_NOT_IMPLEMENTED; }

@@ -215,7 +215,8 @@ extern "C" SuzuStatus suzu_core_create(const SuzuCoreConfig * config, SuzuCore *
 #if defined(SUZU_HAS_AI)
     // 超时补刷：模型结果超时后在后台算完时，通知前端重算候选
     suzu::input::RimeCoreState * rime_state = core->rime.get();
-    suzu::shared_engine().set_late_result_observer([rime_state] { suzu::input::rime_core_on_late_result(rime_state); });
+    suzu::shared_engine().set_tagged_late_result_observer(
+        [rime_state](int32_t token) { suzu::input::rime_core_on_late_result(rime_state, token); });
 #endif
     *out_core = core.release();
     return SUZU_OK;
@@ -419,9 +420,6 @@ extern "C" SuzuStatus suzu_session_deactivate(SuzuSession * session, const SuzuS
 extern "C" SuzuStatus suzu_session_process_key(SuzuSession * session, int32_t keycode, int32_t modifiers,
                                                const SuzuSnapshot ** out_snapshot) {
     if (!session) return SUZU_E_INVALID_ARGUMENT;
-#if defined(SUZU_HAS_AI) && defined(SUZU_FCITX5)
-    if (!(modifiers & (1 << 30))) suzu::shared_engine().cancel_pending_typo();
-#endif
     int32_t ctx_source = SUZU_CONTEXT_NONE;
     std::string ctx_text;
     read_host_context(session, ctx_source, ctx_text);

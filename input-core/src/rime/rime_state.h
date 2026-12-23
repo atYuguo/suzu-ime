@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -66,6 +67,10 @@ struct RimeCoreState {
     std::chrono::steady_clock::time_point refresh_key_time;
     int refresh_count = 0;                         // 本令牌已刷新的次数
     bool refresh_posted = false;                   // 本令牌已发出事件、还没刷新
+#if defined(SUZU_FCITX5) && defined(SUZU_HAS_AI)
+    std::condition_variable refresh_ready;
+    bool refresh_deferred = false;                 // 本轮确有打分、生成或词图在后台续算（rime_mu）
+#endif
 
     // 用户导入词库：部署后在单独的线程里验证新装的合并词库，通过才切换（dicts/user_dicts.h）
     std::mutex dicts_mu;

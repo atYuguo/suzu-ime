@@ -304,6 +304,15 @@ Engine::Engine() {
 
 Engine::~Engine() { shutdown(); }
 
+thread_local RefreshScope * RefreshScope::current_ = nullptr;
+
+RefreshScope::RefreshScope(int32_t token, bool cache_only)
+    : previous_(current_), token_(token), cache_only_(cache_only) {
+    current_ = this;
+}
+
+RefreshScope::~RefreshScope() { current_ = previous_; }
+
 EngineConfig Engine::config() const {
     std::lock_guard<std::mutex> lk(mu_);
     return cfg_;
@@ -645,7 +654,9 @@ bool Engine::wait_job(std::unique_lock<std::mutex> & lk, const std::shared_ptr<S
     if (cfg_.refresh_fused() && !job->background && !job->is_typo && budget_ms > 0 && !sync_ai()) {
         const auto handoff = std::min(job->t0 + std::chrono::milliseconds(cfg_.fused_refresh_ms),
                                       job->t0 + (deadline - job->t0) / 2);
-        if (job->done_cv.wait_until(lk, handoff, pred) || Clock::now() >= deadline) return false;
+        if (job->done_cv.wait_until(lk, handoff, pred)) return false;
+        if (auto * scope = RefreshScope::current_) scope->deferred_ = true;
+        if (Clock::now() >= deadline) return false;
         job->abandoned = true;   // 有更新的请求时可以抢占，否则完成后通知补刷
         stats_.deferred++;
         return true;
@@ -734,6 +745,7 @@ std::shared_ptr<Engine::ScoreJob> Engine::begin_score(const std::string & contex
         res->cache_hit = true;
         return nullptr;
     }
+    if (RefreshScope::cache_only()) { res->status = ScoreStatus::Busy; return nullptr; }
     if (state_ != EngineState::Ready) { stats_.skip_loading++; res->status = ScoreStatus::Loading; return nullptr; }
     job->submitted = Clock::now();
     // 每层词元少时耗时由解码次数决定，每层词元多时由词元数决定，取两者中大的
@@ -862,6 +874,7 @@ std::shared_ptr<Engine::ScoreJob> Engine::begin_generate(const std::string & con
         res->cache_hit = true;
         return nullptr;
     }
+    if (RefreshScope::cache_only()) { res->status = ScoreStatus::Busy; return nullptr; }
     if (state_ != EngineState::Ready) { res->status = ScoreStatus::Loading; return nullptr; }
     job->submitted = Clock::now();
     if (enqueue) {
@@ -1055,6 +1068,10 @@ LatticeResult Engine::lattice_decode_impl(const std::string & context, const std
         }
     }
     if (main_hit && (!want_plain || plain_hit)) return res;
+    if (RefreshScope::cache_only()) {
+        if (!main_hit) res.status = ScoreStatus::Busy;
+        return res;
+    }
 
     if (main_hit && want_plain && !plain_hit) {
         const double left = budget_ms - ms_between(t0, Clock::now());
@@ -1260,14 +1277,21 @@ void Engine::set_wait_observer(WaitObserver observer) {
 }
 
 void Engine::set_late_result_observer(LateResultObserver observer) {
-    std::shared_ptr<const LateResultObserver> p;
-    if (observer) p = std::make_shared<const LateResultObserver>(std::move(observer));
+    if (!observer) return set_tagged_late_result_observer(nullptr);
+    set_tagged_late_result_observer([cb = std::move(observer)](int32_t) { cb(); });
+}
+
+void Engine::set_tagged_late_result_observer(TaggedLateResultObserver observer) {
+    std::shared_ptr<const TaggedLateResultObserver> p;
+    if (observer) p = std::make_shared<const TaggedLateResultObserver>(std::move(observer));
     std::lock_guard<std::mutex> lk(observer_mu_);
     late_observer_ = std::move(p);
 }
 
-std::shared_ptr<const LateResultObserver> Engine::late_observer_for_locked(const ScoreJob & job) {
+std::shared_ptr<const TaggedLateResultObserver> Engine::late_observer_for_locked(const ScoreJob & job) {
     if (cfg_.fused_refresh_ms > 0 && !cfg_.refresh_fused()) return {};
+    if (job.refresh_token && (job.wgen != weights_gen_ || state_ != EngineState::Ready || fault_ || paused_locked()))
+        return {};
     if (job.is_typo && job.async && pending_typo_.get() != &job) return {};
     if (job.background || (!job.abandoned && !job.async) || !job.ok || !score_queue_.empty()) return {};
     std::lock_guard<std::mutex> lk(observer_mu_);
@@ -1306,6 +1330,7 @@ void Engine::drop_abandoned_locked() {
 
 // 入队并限制积压：工作线程慢或卡住时，每次按键都会留下一个已放弃的任务，超过上限就先丢掉它们
 void Engine::push_job_locked(const std::shared_ptr<ScoreJob> & job) {
+    if (auto * scope = RefreshScope::current_) job->refresh_token = scope->token_;
     constexpr size_t kMaxQueued = 4;
     if (score_queue_.size() >= kMaxQueued) drop_abandoned_locked();
     if (job->background) {
@@ -1542,7 +1567,7 @@ void Engine::worker_main() {
             if (!aborted) {
                 if (auto observer = late_observer_for_locked(*job)) {
                     lk.unlock();
-                    (*observer)();
+                    (*observer)(job->refresh_token);
                     lk.lock();
                 }
             }
@@ -2456,12 +2481,12 @@ void Engine::run_lattice(const std::shared_ptr<ScoreJob> & job) {
                     break;
                 }
                 // 插队任务若也已超时且结果有效、队空，照常发补刷通知
-                std::shared_ptr<const LateResultObserver> late_cb;
+                std::shared_ptr<const TaggedLateResultObserver> late_cb;
                 {
                     std::lock_guard<std::mutex> lk(mu_);
                     late_cb = late_observer_for_locked(*fg_job);
                 }
-                if (late_cb) (*late_cb)();
+                if (late_cb) (*late_cb)(fg_job->refresh_token);
             }
             if (cancelled) break;
 
@@ -2707,7 +2732,10 @@ TypoResult Engine::typo_decode(const std::string & context, const std::string & 
     const Clock::time_point deadline =
         t0 + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double, std::milli>(budget_ms));
     TypoResult res;
+    std::unique_lock<std::mutex> lk(mu_, std::defer_lock);
     auto finish = [&](ScoreStatus s) {
+        // 熔断器恢复时会回查 job_running()，所有返回路径都必须在锁外通知。
+        if (lk.owns_lock()) lk.unlock();
         res.status = s;
         const WaitOutcome wo = (policy == WaitPolicy::AsyncRefresh && s == ScoreStatus::Timeout) ? WaitOutcome::Deferred
                                                                                                   : wait_outcome(s);
@@ -2724,30 +2752,31 @@ TypoResult Engine::typo_decode(const std::string & context, const std::string & 
     std::shared_ptr<const Vocab> vocab;
     std::shared_ptr<const LexiconSnapshot> lex;
     int chars = 30;
-    {
-        std::lock_guard<std::mutex> lk(mu_);
-        last_use_ms_ = now_ms();
-        if (!enabled_) return finish(ScoreStatus::Disabled);
-        if (fault_) return finish(ScoreStatus::Fault);
-        if (paused_locked()) return finish(ScoreStatus::Busy);
-        if (state_ != EngineState::Ready) {
-            request_load_locked();
-            return finish(state_ == EngineState::Loading ? ScoreStatus::Loading : ScoreStatus::NoModel);
-        }
-        vocab = vocab_;
-        lex = lexicon_;
-        chars = effective_context_chars(cfg_.context_chars);
+    lk.lock();
+    last_use_ms_ = now_ms();
+    if (!enabled_) return finish(ScoreStatus::Disabled);
+    if (fault_) return finish(ScoreStatus::Fault);
+    if (paused_locked()) return finish(ScoreStatus::Busy);
+    if (state_ != EngineState::Ready) {
+        request_load_locked();
+        return finish(state_ == EngineState::Loading ? ScoreStatus::Loading : ScoreStatus::NoModel);
     }
+    vocab = vocab_;
+    lex = lexicon_;
+    chars = effective_context_chars(cfg_.context_chars);
+    lk.unlock();
     if (!lex || !vocab) return finish(ScoreStatus::NoLexicon);
     TokenSeq ctx = vocab->encode(context);
     if (chars > 0 && (int)ctx.size() > chars) ctx.erase(ctx.begin(), ctx.end() - chars);
     ctx.insert(ctx.begin(), kBosToken);
 
-    // 锁外构词图（不可变快照只读）
-    auto tl = std::make_shared<TypoLattice>(lex->typo_lattice(input, max_homophones, 0, Keyboard(), opt));
-    if (tl->lat.empty() || tl->syls.empty()) return finish(ScoreStatus::NotApplicable);
-
+    // 锁外构词图（不可变快照只读）。空格上屏只查询已完成的纠错，无需再建一遍词图。
     auto job = std::make_shared<ScoreJob>();
+    if (!RefreshScope::cache_only()) {
+        auto tl = std::make_shared<TypoLattice>(lex->typo_lattice(input, max_homophones, 0, Keyboard(), opt));
+        if (tl->lat.empty() || tl->syls.empty()) return finish(ScoreStatus::NotApplicable);
+        job->typo_lat = std::move(tl);
+    }
     job->t0 = t0;
     job->is_lattice = true;
     job->is_typo = true;
@@ -2755,7 +2784,6 @@ TypoResult Engine::typo_decode(const std::string & context, const std::string & 
     job->beam = beam;
     job->beam_corr = beam_corr;
     job->lex_key = lex->cache_key();
-    job->typo_lat = std::move(tl);
     job->vocab = vocab;
     if (!head.empty()) {
         // 只收模型词表里的字：英文、数字、符号或词表外字的首位不比，调用方退回精确池分差
@@ -2764,51 +2792,46 @@ TypoResult Engine::typo_decode(const std::string & context, const std::string & 
         for (Token t : h) if (t <= kBosToken || vocab->is_unknown(t)) good = false;
         if (good) job->typo_head = std::move(h);
     }
-    {
-        std::unique_lock<std::mutex> lk(mu_);
-        if (state_ != EngineState::Ready || vocab_ != vocab || lexicon_ != lex) return finish(ScoreStatus::Loading);
-        if (fault_) return finish(ScoreStatus::Fault);
-        if (paused_locked()) return finish(ScoreStatus::Busy);
-        job->submitted = Clock::now();
-        job->weight_a = cfg_.weight_a;
-        job->wgen = weights_gen_;
-        if (cfg_.refresh_fused() && !sync_ai()) {
-            // 补刷可能来自同一键的打分、词图或纠错。首选变化时须重新算 head_margin。
-            const auto & prev = pending_typo_;
-            ScoreStatus status = ScoreStatus::Pending;
-            if (prev && prev->key == input && prev->ctx == job->ctx && prev->typo_head == job->typo_head &&
-                prev->lex_key == job->lex_key && prev->wgen == job->wgen && prev->vocab == job->vocab &&
-                prev->beam == beam && prev->beam_corr == beam_corr) {
-                if (prev->done) {
-                    status = prev->ok ? ScoreStatus::Ok : ScoreStatus::Error;
-                    if (prev->ok) res = prev->typo_out;
-                }
-            } else {
-                job->key = input;
-                job->async = true;
-                pending_typo_ = job;
-                typo_due_ = t0 + std::chrono::milliseconds(105);
-                cv_.notify_all();
+    lk.lock();
+    if (state_ != EngineState::Ready || vocab_ != vocab || lexicon_ != lex) return finish(ScoreStatus::Loading);
+    if (fault_) return finish(ScoreStatus::Fault);
+    if (paused_locked()) return finish(ScoreStatus::Busy);
+    job->submitted = Clock::now();
+    job->weight_a = cfg_.weight_a;
+    job->wgen = weights_gen_;
+    if (cfg_.refresh_fused() && !sync_ai()) {
+        // 补刷可能来自同一键的打分、词图或纠错。首选变化时须重新算 head_margin。
+        const auto & prev = pending_typo_;
+        ScoreStatus status = ScoreStatus::Pending;
+        if (prev && prev->key == input && prev->ctx == job->ctx && prev->typo_head == job->typo_head &&
+            prev->lex_key == job->lex_key && prev->wgen == job->wgen && prev->vocab == job->vocab &&
+            prev->beam == beam && prev->beam_corr == beam_corr) {
+            if (prev->done) {
+                status = prev->ok ? ScoreStatus::Ok : ScoreStatus::Error;
+                if (prev->ok) res = prev->typo_out;
             }
-            lk.unlock();
-            return finish(status);
+        } else if (!RefreshScope::cache_only()) {
+            job->key = input;
+            job->async = true;
+            if (auto * scope = RefreshScope::current_) job->refresh_token = scope->token_;
+            pending_typo_ = job;
+            typo_due_ = t0 + std::chrono::milliseconds(105);
+            cv_.notify_all();
+        } else {
+            status = ScoreStatus::Busy;
         }
-        push_job_locked(job);
-        cv_.notify_all();
+        return finish(status);
     }
-    std::unique_lock<std::mutex> lk(mu_);
+    if (RefreshScope::cache_only()) return finish(ScoreStatus::Busy);
+    push_job_locked(job);
+    cv_.notify_all();
     wait_job(lk, job, deadline, budget_ms);
     if (!job->done) {
         job->abandoned = true;
-        lk.unlock();
         return finish(ScoreStatus::Timeout);
     }
-    if (!job->ok) {
-        lk.unlock();
-        return finish(ScoreStatus::Error);
-    }
+    if (!job->ok) return finish(ScoreStatus::Error);
     res = std::move(job->typo_out);
-    lk.unlock();
     return finish(ScoreStatus::Ok);
 }
 

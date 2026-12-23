@@ -106,6 +106,14 @@ if(BUILD_TESTING)
   add_test(NAME suzu-fcitx5 COMMAND "${Python3_EXECUTABLE}" -I
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/run.py" "${CMAKE_BINARY_DIR}" "${CMAKE_INSTALL_PREFIX}"
     "${CMAKE_INSTALL_LIBDIR}" "${CMAKE_INSTALL_DATADIR}")
+  # Link the core objects directly so the test can inject delays without exporting test hooks.
+  add_executable(suzu-space tests/space.cpp $<TARGET_OBJECTS:suzu_input_core>)
+  target_include_directories(suzu-space PRIVATE ../input-core/include)
+  target_link_libraries(suzu-space PRIVATE suzu::librime suzu_pipeline suzu_addons suzu_runtime suzu_logic)
+  add_dependencies(suzu-space suzu-data)
+  add_test(NAME suzu-space COMMAND "${Python3_EXECUTABLE}" -I -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/space.py" "$<TARGET_FILE:suzu-space>"
+    "${CMAKE_BINARY_DIR}/rime")
 endif()
 
 

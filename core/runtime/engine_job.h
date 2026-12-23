@@ -18,6 +18,7 @@ struct Engine::ScoreJob {
     bool done = false;
     bool abandoned = false;    // 等待方已超时返回
     bool async = false;        // 主动异步提交，仍需完成并通知补刷
+    int32_t refresh_token = 0; // 在前台提交时确定，不能在工作线程上按当前输入倒推
     bool ok = false;
     std::vector<double> scores;
     bool is_lattice = false;
