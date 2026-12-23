@@ -131,6 +131,9 @@ class Controls:
                 8: "正在启用…",
             }.get(state, "安装后请注销并重新登录，让 GNOME 识别扩展。" if info is not None
                   else "未连接 GNOME Shell 50，将使用 Fcitx 候选窗。")
+            if info and info.get("version") == 1:
+                status = "GNOME 仍在使用旧版扩展，请注销并重新登录以加载新版候选窗。"
+                can_enable = enabled = False
             item.set_subtitle(status)
             enable.set_visible(can_enable)
             retry.set_visible(not enabled)

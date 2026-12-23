@@ -18,7 +18,7 @@ PROBE = """
         const path = GLib.get_home_dir() + '/';
         this.frameCount = (this.frameCount || 0) + 1;
         GLib.file_set_contents(path + 'probe', JSON.stringify([this.seq, this.left,
-            this.top, this.width, this.height, this.frameCount, this.hits.map(h => h[4])]));
+            this.top, this.width, this.height, this.units, r, this.frameCount, this.hits.map(h => h[4])]));
         if (GLib.file_test(path + 'select', GLib.FileTest.EXISTS)) {
             const index = Number(fileText(path + 'select'));
             const hit = this.hits.find(h => h[4] === (index === -3 ? 0 : index));
@@ -121,7 +121,7 @@ def session(home):
 
     Gio.Settings.new("org.gnome.shell").set_string("welcome-dialog-last-shown-version", "99.0")
     shell = subprocess.Popen(["gnome-shell", "--wayland", "--headless", "--no-x11",
-                              "--virtual-monitor", "1280x800", "--wayland-display", "wayland-suzu"])
+                              "--virtual-monitor", "1600x1000", "--wayland-display", "wayland-suzu"])
     fcitx = None
     try:
         wait(lambda: owner("org.gnome.Shell", shell), 16)
@@ -134,9 +134,15 @@ def session(home):
         wait(lambda: shell_extension().get("state") in (1, 3))
         assert shell_extension()["state"] == 1, shell_extension().get("error")
         window = Gtk.Window(title="Suzu synthetic test", default_width=500, default_height=300)
-        window.set_child(Gtk.Entry())
+        from appearance_preview import Preview
+        preview = Preview({}, home, animate=False)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        content.append(Gtk.Entry())
+        content.append(preview)
+        window.set_child(content)
         window.present()
-        wait(window.get_mapped)
+        wait(lambda: preview.picture.texture is not None)
+        preview_width = preview.picture.texture.get_width()
         time.sleep(2.0)
         fcitx = subprocess.Popen(["fcitx5", "-D", "-k", "--disable=all",
                                   "--enable=keyboard,dbus,dbusfrontend,suzu"])
@@ -171,8 +177,34 @@ def session(home):
         wait(lambda: probe() and -2 in probe()[-1])
         before = probe()
         assert before[3] > 100 and before[4] > 20
+        assert before[5:7] == [120, 1]
         invoke("SetCursorRect", "(iiii)", (80, 60, 1, 20))
         wait(lambda: probe() and probe()[1:3] == [before[1] + 40, before[2] + 30])
+
+        # Only the disposable compositor can own this display. Change its
+        # scale temporarily while the same static composition is visible.
+        display = "org.gnome.Mutter.DisplayConfig"
+        if not owner(display, shell):
+            raise RuntimeError("Refusing to change an unrelated display")
+
+        def monitor(method, *args):
+            return call(display, "/org/gnome/Mutter/DisplayConfig", display, method, *args)
+
+        serial, outputs, _, _ = monitor("GetCurrentState")
+        identity, modes, _ = outputs[0]
+        mode = next(m for m in modes if m[-1].get("is-current"))
+        assert len(outputs) == 1 and 1.25 in mode[5]
+        monitor("ApplyMonitorsConfig", "(uua(iiduba(ssa{sv}))a{sv})",
+                (serial, 1, [(0, 0, 1.25, 0, True, [(identity[0], mode[0], {})])], {}))
+        wait(lambda: probe() and probe()[5] == 150)
+        wait(lambda: preview.picture.density == 1.25)
+        assert preview.picture.texture.get_width() > preview_width
+        scaled = probe()
+        assert scaled[0] == before[0] and scaled[3] > before[3] and scaled[6] == .8
+        for v in scaled[1:3]:
+            assert abs(v * 1.25 - round(v * 1.25)) < .001
+        print("125% native pixels, panel and preview", before[3:5], scaled[3:5], flush=True)
+
         (home / "select").write_text("-2")
         invoke("SetCursorRect", "(iiii)", (80, 62, 1, 20))
         wait(lambda: probe() and -1 in probe()[-1])

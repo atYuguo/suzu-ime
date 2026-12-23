@@ -65,12 +65,20 @@ class PanelTests(unittest.TestCase):
                 self.assertEqual(control.recv(32), b"R")
                 control.sendall(("S 16 " + STATE).encode())
                 body = frame()
-                header = struct.unpack("<14i", body[:56])
+                header = struct.unpack("<15i", body[:60])
                 self.assertEqual(header[0], 16)
-                self.assertEqual(len(body), 4 * (14 + 5 * header[-1] + header[7] * header[8]))
+                self.assertEqual(header[14], 120)
+                self.assertEqual(len(body), 4 * (15 + 5 * header[13] + header[7] * header[8]))
                 screen.sendall(b"C 15 1\nA 16 0\nV 16 0\n")
                 self.assertEqual(control.recv(32), b"A 16")
-                self.assertGreater(len(frame()), 56)  # hover repaint
+                self.assertGreater(len(frame()), 60)  # hover repaint
+                # Stale requests are ignored. A scale change repaints a static
+                # composition even when no key or cursor movement follows.
+                screen.sendall(b"S 15 240\nS 16 150\n")
+                scaled = struct.unpack("<15i", frame()[:60])
+                self.assertEqual(scaled[14], 150)
+                self.assertGreater(scaled[7], header[7])
+                self.assertEqual(scaled[13], header[13])
                 control.sendall(b"M 16 45 62 1 24 1 1000")
                 self.assertEqual(struct.unpack("<7i", frame()), (16, 45, 62, 1, 24, 1, 1000))
                 screen.sendall(b"C 16 0\n")

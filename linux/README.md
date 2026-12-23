@@ -7,12 +7,14 @@
 在仓库根目录运行以下命令。安装包不含下载脚本，缺少系统依赖时 APT 可能访问 Ubuntu 软件源。
 
 ```sh
-sudo apt install ./tmp/linux-build/fcitx5-suzu_2.3.0.1+local7_amd64.deb
+sudo apt install ./tmp/linux-build/fcitx5-suzu_2.3.0.1+local8_amd64.deb
 ```
 
 1. 关闭旧的 Suzu 设置，重启 Fcitx 5 或重新登录。首次安装时，在「Fcitx 5 配置」里添加 **Suzu 拼音（Hardened）**。已添加的用户无需重复操作。
 2. 切换到 Suzu，等「正在部署词库」提示消失。部署期间按键交给应用。输入 `nihao`，空格选首项，数字或鼠标选其他项，Page Up / Page Down 翻页。退格逐字母删除，Esc 取消组字，主键盘和小键盘回车直接上屏原始英文。
 3. 在 GNOME 搜索 **Suzu 设置**，或执行 `suzu-settings`。左上角可按功能或参数名筛选页面。
+
+从 local7 升级到 local8 后，请**注销并重新登录 GNOME**，让新版扩展与绘制程序一起生效。候选窗、方寸绘境和画廊预览会按屏幕的实际缩放比例绘制，包括 125% 等分数缩放。保留原来的主题、字号和字重，无需重新设置。
 
 从 local1 或 local2 升级后，输入方案由朙月切换为白霜。旧的朙月用户词典保留在原位置，白霜有独立的词频数据。首次启动会将与旧版原件完全相同的 `default.custom.yaml` 改名为 `default.custom.yaml.local2`。手工修改过的补丁不会被覆盖，若其中仍强制使用朙月，请先备份并去掉该方案限制。已有模型和 Fcitx 开关会保留。
 
@@ -91,8 +93,8 @@ cmake -G Ninja -S linux -B tmp/linux-build -DCMAKE_BUILD_TYPE=Release \
 cmake --build tmp/linux-build --parallel 3
 ctest --test-dir tmp/linux-build --output-on-failure
 (cd tmp/linux-build && cpack -G DEB)
-python3 -I linux/tests/package.py tmp/linux-build/fcitx5-suzu_2.3.0.1+local7_amd64.deb
-python3 -I linux/tests/shell.py tmp/linux-build/fcitx5-suzu_2.3.0.1+local7_amd64.deb
+python3 -I linux/tests/package.py tmp/linux-build/fcitx5-suzu_2.3.0.1+local8_amd64.deb
+python3 -I linux/tests/shell.py tmp/linux-build/fcitx5-suzu_2.3.0.1+local8_amd64.deb
 DESTDIR="$PWD/tmp/linux-stage" cmake --install tmp/linux-build
 python3 -I linux/tests/lan.py tmp/linux-stage/usr/lib/x86_64-linux-gnu/fcitx5/suzu
 ```

@@ -15,6 +15,10 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent / "settings"))
 os.umask(0o077)
 
+# Wayland fractional scale units. Keep the texture's own scale in every
+# frame, since a move to another output can race an in-flight frame.
+SCALE_UNIT = 120
+
 
 def connect_shell():
     from gi.repository import Gio, GLib
@@ -40,12 +44,12 @@ def connect_shell():
             fds = Gio.UnixFDList.new()
             index = fds.append(peer.fileno())
             reply, _ = bus.call_with_unix_fd_list_sync(
-                owner, "/org/gnome/Shell/Extensions/SuzuPanel", "org.suzu.Panel1", "Attach",
+                owner, "/org/gnome/Shell/Extensions/SuzuPanel", "org.suzu.Panel2", "Attach",
                 GLib.Variant("(h)", (index,)), GLib.VariantType.new("(i)"),
                 Gio.DBusCallFlags.NO_AUTO_START, 1200, fds, None)
             scale, = reply.unpack()
         channel.settimeout(.2)
-        return channel, min(3, max(1, scale))
+        return channel, min(3, max(1, scale / SCALE_UNIT))
     finally:
         bus.close_sync(None)
 
@@ -98,7 +102,7 @@ def packet(seq, cursor, result=None):
         image = result["image"]
         if image.width * image.height > 4 * 1024 * 1024 or len(result["hits"]) > 18:
             raise ValueError
-        words.extend([*image.size, *result["anchor"], len(result["hits"])])
+        words.extend([*image.size, *result["anchor"], len(result["hits"]), result["scale_units"]])
         for hit in result["hits"]:
             words.extend(hit)
         pixels = image.tobytes()
@@ -122,7 +126,9 @@ class Scene:
         if stamp != self.stamp:
             self.renderer = Renderer(*load_active(self.data))
             self.stamp = stamp
-        return self.renderer.render(state, elapsed_ms=elapsed, scale=self.scale, max_width=920*self.scale)
+        result = self.renderer.render(state, elapsed_ms=elapsed, scale=self.scale, max_width=round(920*self.scale))
+        result["scale_units"] = round(self.scale * SCALE_UNIT)
+        return result
 
 
 def serve(parent, shell, scene):
@@ -169,6 +175,11 @@ def serve(parent, shell, scene):
                 if kind == b"D":
                     state = wake = None
                     seq = 0
+                elif kind == b"S" and len(args) == 1:
+                    scale = int(args[0]) / SCALE_UNIT
+                    if 1 <= scale <= 3 and scale != scene.scale:
+                        scene.scale = scale
+                        wake = 0
                 elif kind == b"V":
                     state["hover"] = int(args[0])
                     wake = 0

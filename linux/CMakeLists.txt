@@ -107,12 +107,12 @@ install(FILES ../LICENSE ../NOTICE.md README.md DESTINATION "${CMAKE_INSTALL_DAT
 install(FILES "${SUZU_LLAMA_DIR}/LICENSE" DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/fcitx5-suzu" RENAME LICENSE.llama)
 set(CPACK_GENERATOR DEB)
 set(CPACK_PACKAGE_NAME fcitx5-suzu)
-set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}+local7")
+set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}+local8")
 set(CPACK_PACKAGE_CONTACT "Suzu IME contributors")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Suzu Hardened offline Pinyin for Fcitx 5")
 set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 string(CONCAT CPACK_DEBIAN_PACKAGE_DEPENDS
-  "python3-gi, python3-pil, python3-cryptography, libpangocairo-1.0-0, gir1.2-adw-1 (>= 1.7), gir1.2-gtk-4.0, librime-plugin-octagram, "
+  "python3-gi, python3-pil, python3-cryptography, libpangocairo-1.0-0, gir1.2-adw-1 (>= 1.7), gir1.2-gtk-4.0 (>= 4.14), librime-plugin-octagram, "
   "fcitx5 (>= 5.1.13), libfcitx5core7, libfcitx5config6, libfcitx5utils2, "
   "librime1t64 (>= 1.16.1), librime1t64 (<< 1.17), libopencc-data, libseccomp2, libstdc++6, libc6 (>= 2.34)")
 set(CPACK_STRIP_FILES ON)

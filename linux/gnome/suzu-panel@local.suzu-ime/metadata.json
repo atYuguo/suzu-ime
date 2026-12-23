@@ -4,5 +4,5 @@
   "description": "在 GNOME 中显示 Suzu 的方寸绘境主题和候选窗。仅用于本机 Fcitx 5 的 Suzu 插件。",
   "shell-version": ["50"],
   "session-modes": ["user"],
-  "version": 1
+  "version": 2
 }
