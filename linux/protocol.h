@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cursor_swap_ipc.h"
 #include <cstdint>
 #include <cstring>
 #include <sys/socket.h>
@@ -12,12 +13,23 @@ enum class Op : int32_t { Activate, Clear, Key, Select, Previous, Next, Refresh 
 // Separate SOCK_SEQPACKET record, never a key response. Only the core's opaque
 // token crosses the socket until Fcitx asks for the updated page.
 struct RefreshNotice { int32_t token; };
+// Activate.value is a bit mask. Existing 0/1 clients only enable local AI.
+inline constexpr int32_t localAI = 1, readContext = 2, cursorSwap = 4;
 struct Request {
     Op op;
     int32_t value = 0;
     int32_t modifiers = 0;
     int32_t emoji = 1;
     int32_t asciiPunct = 0;
+};
+
+// One-way, ordered on the same socket as edits. No selection or suffix.
+// Match the desktop limit in UTF-16 units, including surrogate pairs.
+inline constexpr int contextLimit = 160;
+struct ContextUpdate {
+    uint64_t generation;
+    uint32_t resetHistory;
+    char before[contextLimit * 3 + 4];
 };
 
 enum class Status : int32_t { Failed, Deploying, Ready };
@@ -44,7 +56,8 @@ struct Response {
     }
 };
 
-static_assert(sizeof(RefreshNotice) < sizeof(Response));
+static_assert(sizeof(RefreshNotice) < sizeof(SwapReply) && sizeof(SwapReply) < sizeof(Response));
+static_assert(sizeof(Request) < sizeof(SwapRequest) && sizeof(SwapRequest) < sizeof(ContextUpdate));
 
 template<class T>
 bool receive(int fd, T &message) {

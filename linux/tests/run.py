@@ -19,6 +19,8 @@ with tempfile.TemporaryDirectory(prefix="suzu-fcitx5-") as tmp:
         "XDG_DATA_DIRS": str(stage / datadir) + ":/usr/share",
         "FCITX_ADDON_DIRS": str(stage / libdir / "fcitx5"),
     }
+    subprocess.run([str(Path(build) / "suzu-cursor-swap"), "--disable=all", "--enable=keyboard"],
+                   env=env, check=True, timeout=10)
     data = home / ".local/share/suzu-fcitx5"
     data.mkdir(mode=0o700, parents=True)
     fixture = runpy.run_path(str(Path(__file__).with_name("fixture.py")))
@@ -60,6 +62,9 @@ with tempfile.TemporaryDirectory(prefix="suzu-fcitx5-") as tmp:
     assert "rime_version: 1.18.0" in installation.read_text()
     with prism.open("rb") as f:
         assert f.read(len(current)) == current
+    subprocess.run([str(Path(build) / "suzu-surrounding"), "--disable=all", "--enable=suzu,keyboard"],
+                   env={**env, "XDG_CONFIG_HOME": str(home / "config-surrounding")},
+                   check=True, timeout=45)
     assert data.is_dir() and data.stat().st_mode & 0o077 == 0
     assert (data / "default.custom.yaml.local2").read_bytes() == legacy
     assert (data / "luna_pinyin.userdb/legacy").read_bytes() == b"preserve"

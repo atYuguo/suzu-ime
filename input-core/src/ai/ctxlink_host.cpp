@@ -41,6 +41,7 @@ const char * source_name(int32_t source) {
         case SUZU_CONTEXT_AX:  return "ax";
         case SUZU_CONTEXT_UIA: return "uia";
         case SUZU_CONTEXT_TSF: return "tsf";
+        case SUZU_CONTEXT_FCITX: return "fcitx";
         default:               return nullptr;
     }
 }

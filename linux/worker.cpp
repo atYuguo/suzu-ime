@@ -1,6 +1,9 @@
 #include "protocol.h"
+#include "cursor_swap_worker.h"
+#include "logic/utf8.h"
 #include "suzu_core.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <charconv>
 #include <cstdlib>
@@ -137,6 +140,9 @@ int importModel(const char *id, const char *weights, const char *vocab) {
 struct Worker {
     SuzuCore *core = nullptr;
     SuzuSession *session = nullptr;
+    int permissions = 0;
+    uint64_t lastContext = 0;
+    bool composing = false;
 
     ~Worker() {
         suzu_session_destroy(session);
@@ -167,7 +173,7 @@ struct Worker {
     }
 
     bool activate(const Request &q) {
-        const bool ai = q.value;
+        const bool ai = q.value & localAI;
         if (suzu_core_reload_settings(core) != SUZU_OK ||
             suzu_core_ai_set_enabled(core, ai) != SUZU_OK ||
             suzu_session_create(core, &session) != SUZU_OK) return false;
@@ -184,7 +190,38 @@ struct Worker {
             suzu_snapshot_release(s);
             if (status != SUZU_OK) return false;
         }
+        permissions = q.value;
         return true;
+    }
+
+    bool reading() const {
+        bool on = false;
+        return session && (permissions & localAI) && (permissions & readContext) &&
+            suzu_session_get_option(session, "ai_rerank", &on) == SUZU_OK && on;
+    }
+
+    bool context(const ContextUpdate &msg) {
+        if (!session || msg.generation <= lastContext) return true;
+        if (!(permissions & readContext) || msg.before[sizeof msg.before - 1] || msg.resetHistory > 1) return false;
+        const int length = suzu::logic::utf8_len(msg.before);
+        const std::string_view before(msg.before);
+        if (length < 0 || length + std::count_if(before.begin(), before.end(),
+                [](unsigned char c) { return c >= 0xf0; }) > contextLimit) return false;
+        if (msg.resetHistory) {
+            // The core must also discard its fallback history on external edits.
+            const SuzuSnapshot *s = nullptr;
+            auto status = suzu_session_command(session, SUZU_CMD_HOST_EDIT, SUZU_HOST_EDIT_OTHER, &s);
+            suzu_snapshot_release(s);
+            if (status != SUZU_OK) return false;
+        }
+        SuzuHostContext host;
+        SUZU_STRUCT_INIT(SuzuHostContext, host);
+        if (length && reading() && !composing) {
+            host.source = SUZU_CONTEXT_FCITX;
+            host.text_before_cursor = msg.before;
+        }
+        lastContext = host.generation = msg.generation;
+        return suzu_session_set_host_context(session, &host) == SUZU_OK;
     }
 
     Status handle(const Request &q, Response &r) {
@@ -192,6 +229,8 @@ struct Worker {
             // Destroy instead of deactivating: the latter commits pending text.
             suzu_session_destroy(session);
             session = nullptr;
+            lastContext = permissions = 0;
+            composing = false;
             if (q.op == Op::Clear) return Status::Ready;
         }
         if (suzu_core_is_maintaining(core) || suzu_core_deploy_state(core) == SUZU_DEPLOY_RUNNING)
@@ -225,6 +264,10 @@ struct Worker {
             status = suzu_session_command(session, cmd, q.value, &s);
         }
         const bool ok = status == SUZU_OK && s && fill(r, *s);
+        if (ok) {
+            composing = s->composing;
+            if ((permissions & readContext) && !reading()) r.ai = SUZU_AI_DISABLED;
+        }
         suzu_snapshot_release(s);
         return ok ? Status::Ready : Status::Failed;
     }
@@ -245,8 +288,31 @@ int main(int argc, char **argv) try {
     }
     Worker worker;
     if (!worker.start(privateDirectory(false), refresh)) return 1;
-    Request request{};
-    while (receive(STDIN_FILENO, request)) {
+    SwapWorker swaps(worker.core, STDIN_FILENO);
+    while (true) {
+        unsigned char packet[sizeof(ContextUpdate)]{};
+        const auto size = recv(STDIN_FILENO, packet, sizeof packet, MSG_TRUNC);
+        if (size < 0 && errno == EINTR) continue;
+        if (size == sizeof(ContextUpdate)) {
+            ContextUpdate update{};
+            std::memcpy(&update, packet, sizeof update);
+            swaps.cancel();
+            if (!worker.context(update)) break;
+            continue;
+        }
+        if (size == sizeof(SwapRequest)) {
+            SwapRequest swap{};
+            std::memcpy(&swap, packet, sizeof swap);
+            if ((worker.permissions & cursorSwap) && worker.reading() && !worker.composing)
+                swaps.submit(swap);
+            else swaps.cancel();
+            continue;
+        }
+        if (size != sizeof(Request)) break;
+        Request request{};
+        std::memcpy(&request, packet, sizeof request);
+        if (request.op != Op::Refresh && (request.op != Op::Key || !(request.modifiers & (1 << 30))))
+            swaps.cancel();
         Response response{};
         response.status = worker.handle(request, response);
         if (!sendPacket(STDIN_FILENO, response)) break;

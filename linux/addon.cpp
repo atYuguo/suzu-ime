@@ -1,4 +1,6 @@
 #include "client.h"
+#include "cursor_swap.h"
+#include "host_context.h"
 #include "panel_client.h"
 #include "suzu_core.h"
 
@@ -13,6 +15,7 @@
 #include <fcitx/inputmethodengine.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/instance.h>
+#include <utility>
 
 namespace {
 using namespace fcitx;
@@ -20,6 +23,8 @@ using namespace suzu::fcitx5;
 
 FCITX_CONFIGURATION_CLASS(SuzuConfig,
     Option<bool> ai{this, "LocalAI", "使用已安装的本地模型重排候选", false};
+    Option<bool> context{this, "ReadContext", "允许本地 AI 读取光标前文（限当前输入框）", false};
+    Option<bool> swap{this, "CursorSwap", "允许光标换词读取光标附近文字并替换选定词（需开启回读）", false};
     Option<bool> simplified{this, "Simplified", "简体中文", true};
     Option<bool> customPanel{this, "CustomPanel", "Suzu 自绘候选窗", true};
     Option<bool> horizontal{this, "Horizontal", "横排候选", true};
@@ -42,6 +47,11 @@ bool restricted(CapabilityFlags flags) {
     return flags.testAny(CapabilityFlag::PasswordOrSensitive) ||
            flags.test(CapabilityFlag::Disable) || flags.test(CapabilityFlag::Digit) ||
            flags.test(CapabilityFlag::Number) || flags.test(CapabilityFlag::Dialable);
+}
+
+bool supportsReading(CapabilityFlags flags) {
+    return !restricted(flags) && flags.test(CapabilityFlag::SurroundingText) &&
+           !flags.test(CapabilityFlag::Terminal);
 }
 
 // The core indexes UTF-16 units. Fcitx expects a byte position in UTF-8.
@@ -108,9 +118,29 @@ class Engine final : public InputMethodEngine {
 public:
     explicit Engine(Instance &instance) : client_(instance.eventLoop(), helperPath("suzu-worker"), [this](int32_t token) {
             auto *ic = current_.get();
-            if (ready_ && ic && ic->hasFocus() && !restricted(ic->capabilityFlags()) && *config_.ai)
+            if (ready_ && composing_ && ic && ic->hasFocus() && !restricted(ic->capabilityFlags()) && *config_.ai)
                 perform(ic, {Op::Refresh, token});
-        }),
+        }, [this](const SwapReply &reply) { swap_.receive(reply); }),
+        swap_(instance.eventLoop(), [this](const SwapRequest &request) { return client_.sendSwap(request); },
+            [this]() -> std::optional<SwapContext> {
+                auto *ic = current_.get();
+                if (!canRead(ic) || !*config_.swap || composing_ || !host_.confirmed()) return {};
+                return SwapContext{ic, generation_, *config_.horizontal};
+            }, [this](bool active) {
+                // A client may echo the deletion and the insertion separately
+                // or leave the Fcitx cache untouched until a later update.
+                if (active) {
+                    replacing_ = true;
+                    replacementEcho_ = false;
+                    return;
+                }
+                if (!replacing_) return;
+                replacing_ = false;
+                auto *ic = current_.get();
+                if (!canRead(ic)) return;
+                publish(host_.invalidate(true));
+                if (canRead(ic) && replacementEcho_) observe(ic, false);
+            }),
         custom_(instance.eventLoop(), helperPath("suzu-panel"), [this](uint64_t serial, int action) {
             auto *ic = current_.get();
             if (!pending_ || generation_ != serial || !ic || !ic->hasFocus() ||
@@ -124,6 +154,7 @@ public:
             else if (action >= 0 && action < pending_->count) perform(ic, {Op::Select, action});
         }) {
         readAsIni(config_, configPath);
+        applyConfig();
         deployTimer_ = instance.eventLoop().addTimeEvent(CLOCK_MONOTONIC, 0, 10000,
             [this](EventSourceTime *, uint64_t) {
                 auto *ic = current_.get();
@@ -139,27 +170,46 @@ public:
         for (auto type : {EventType::InputContextFocusOut, EventType::InputContextDestroyed}) {
             focus_.push_back(instance.watchEvent(type, EventWatcherPhase::PreInputMethod,
                 [this](Event &event) {
-                    if (static_cast<InputContextEvent &>(event).inputContext() == current_.get())
-                        hideCustom();
+                    auto *ic = static_cast<InputContextEvent &>(event).inputContext();
+                    if (fresh_.get() == ic) fresh_.unwatch();
+                    forget(ic, event.type() != EventType::InputContextDestroyed);
                 }));
         }
         monitor_ = instance.watchEvent(EventType::InputContextCapabilityAboutToChange,
             EventWatcherPhase::PreInputMethod, [this](Event &event) {
                 auto &change = static_cast<CapabilityAboutToChangeEvent &>(event);
-                if (restricted(change.newFlags())) forget(change.inputContext());
+                auto *ic = change.inputContext();
+                if (!supportsReading(change.newFlags()) && fresh_.get() == ic) fresh_.unwatch();
+                if (restricted(change.newFlags()) || (*config_.context && supportsReading(change.oldFlags()) &&
+                                                       !supportsReading(change.newFlags()))) forget(ic);
+            });
+        surrounding_ = instance.watchEvent(EventType::InputContextSurroundingTextUpdated,
+            EventWatcherPhase::PostInputMethod, [this](Event &event) {
+                auto *ic = static_cast<InputContextEvent &>(event).inputContext();
+                if (!*config_.context || !*config_.ai || !ic->hasFocus() || !supportsReading(ic->capabilityFlags())) return;
+                fresh_ = ic->watch();
+                // Some applications include the marked preedit in the buffer.
+                // Freeze the prefix until the composition has ended.
+                if (canRead(ic)) {
+                    if (composing_) reportedPreedit_ = true;
+                    else if (replacing_) replacementEcho_ = true;
+                    else observe(ic);
+                }
             });
     }
 
     const Configuration *getConfig() const override { return &config_; }
     void reloadConfig() override {
         forget(current_.get());
+        fresh_.unwatch();
         readAsIni(config_, configPath);
-        custom_.configure(*config_.customPanel);
+        applyConfig();
     }
     void setConfig(const RawConfig &raw) override {
         forget(current_.get());
+        fresh_.unwatch();
         config_.load(raw, true);
-        custom_.configure(*config_.customPanel);
+        applyConfig();
         safeSaveAsIni(config_, configPath);
     }
 
@@ -186,11 +236,43 @@ public:
         if (states.test(KeyState::Super)) mods |= 1 << 26;
         if (event.isRelease()) mods |= 1 << 30;
         const auto sym = key.sym() == FcitxKey_KP_Enter ? FcitxKey_Return : key.sym();
-        if (ensure(ic) && perform(ic, {Op::Key, static_cast<int32_t>(sym), mods}))
+        if (!ensure(ic) || swap_.key(event)) return;
+        if (perform(ic, {Op::Key, static_cast<int32_t>(sym), mods}))
             event.filterAndAccept();
     }
 
 private:
+    void applyConfig() {
+        // Also enforce this dependency for direct Fcitx configuration changes.
+        if (!*config_.context) config_.swap.setValue(false);
+        custom_.configure(*config_.customPanel);
+    }
+
+    bool canRead(InputContext *ic) const {
+        return *config_.context && *config_.ai && sessionAI_ && ready_ && ic && ic == current_.get() &&
+               fresh_.get() == ic && ic->hasFocus() && supportsReading(ic->capabilityFlags());
+    }
+
+    void publish(const std::optional<HostContext::Change> &change) {
+        if (!change) return;
+        swap_.cancel();
+        if (!client_.update(change->message)) {
+            ready_ = false;
+            forget(current_.get());
+        } else if (change->moved && *config_.swap) {
+            swap_.onMove();
+        }
+    }
+
+    void observe(InputContext *ic, bool allowSwap = true) {
+        auto change = host_.observe(ic->surroundingText());
+        if (!change) swap_.revalidate();
+        else {
+            if (!allowSwap) change->moved = false;
+            publish(change);
+        }
+    }
+
     void show(InputContext *ic) {
         ic->updatePreedit();
         ic->updateUserInterface(UserInterfaceComponent::InputPanel);
@@ -201,9 +283,12 @@ private:
         custom_.hide();
     }
 
-    void forget(InputContext *ic) {
+    void forget(InputContext *ic, bool repaint = true) {
         if (!ic || current_.get() != ic) return;
         deployTimer_->setEnabled(false);
+        swap_.cancel();
+        host_ = {};
+        sessionAI_ = composing_ = reportedPreedit_ = replacing_ = false;
         hideCustom();
         current_.unwatch();
         ++generation_;
@@ -212,8 +297,10 @@ private:
             client_.call({Op::Clear}, ignored);
         }
         ready_ = false;
-        ic->inputPanel().reset();
-        show(ic);
+        if (repaint) {
+            ic->inputPanel().reset();
+            show(ic);
+        }
     }
 
     bool ensure(InputContext *ic) {
@@ -225,9 +312,16 @@ private:
         if (*config_.customPanel) custom_.start();
         current_ = ic->watch();
         Response r{};
-        auto status = client_.call({Op::Activate, *config_.ai, *config_.simplified,
+        int permissions = *config_.ai ? localAI : 0;
+        if (*config_.ai && *config_.context) {
+            permissions |= readContext;
+            if (*config_.swap) permissions |= cursorSwap;
+        }
+        auto status = client_.call({Op::Activate, permissions, *config_.simplified,
                                     *config_.emoji, *config_.asciiPunct}, r);
         ready_ = status == Status::Ready;
+        sessionAI_ = *config_.ai;
+        if (canRead(ic)) observe(ic);
         if (status == Status::Deploying) {
             deployTimer_->setNextInterval(150000);
             deployTimer_->setOneShot();
@@ -254,6 +348,24 @@ private:
         // A refresh is only allowed to replace an untouched candidate page.
         if (request.op == Op::Refresh && (!r.handled || *r.commit || !*r.preedit)) return false;
         const auto version = ++generation_;
+        const bool wasAI = sessionAI_;
+        sessionAI_ = r.ai != SUZU_AI_DISABLED;
+        composing_ = *r.preedit != 0;
+        const bool checkBuffer = !composing_ && std::exchange(reportedPreedit_, false);
+        if (*config_.context && *config_.ai && wasAI && !sessionAI_) {
+            publish(host_.invalidate(true));
+            fresh_.unwatch();
+        } else if (canRead(ic) && !composing_) {
+            // If the last report still contains marked text or the application
+            // moved the caret during composition, wait for an unmarked report.
+            if (checkBuffer && !host_.matches(ic->surroundingText())) {
+                publish(host_.invalidate(false));
+                fresh_.unwatch();
+            } else if (*r.commit) publish(host_.commit(r.commit));
+            else if (!r.handled && request.op == Op::Key && !(request.modifiers & (1 << 30)) &&
+                     !(request.value >= FcitxKey_Shift_L && request.value <= FcitxKey_Hyper_R))
+                publish(host_.invalidate(false));
+        }
         if (*r.commit) ic->commitString(r.commit);
         if (version != generation_ || current_.get() != ic) return r.handled;
         ic->inputPanel().reset();
@@ -320,15 +432,18 @@ private:
 
     SuzuConfig config_;
     Client client_;
+    CursorSwap swap_;
+    HostContext host_;
     PanelClient custom_;
     std::unique_ptr<Response> pending_;
     std::unique_ptr<HandlerTableEntry<EventHandler>> cursor_;
     std::vector<std::unique_ptr<HandlerTableEntry<EventHandler>>> focus_;
-    TrackableObjectReference<InputContext> current_;
-    bool ready_ = false;
+    TrackableObjectReference<InputContext> current_, fresh_;
+    bool ready_ = false, composing_ = false, reportedPreedit_ = false, sessionAI_ = false;
+    bool replacing_ = false, replacementEcho_ = false;
     uint64_t generation_ = 0;
     std::unique_ptr<EventSourceTime> deployTimer_;
-    std::unique_ptr<HandlerTableEntry<EventHandler>> monitor_;
+    std::unique_ptr<HandlerTableEntry<EventHandler>> monitor_, surrounding_;
 };
 
 class Factory final : public AddonFactory {

@@ -339,7 +339,8 @@ typedef enum SuzuContextSource {
   SUZU_CONTEXT_NONE = 0,   /* 读不到，核心回落到 Rime 的上屏历史 */
   SUZU_CONTEXT_AX = 1,     /* macOS 辅助功能接口 */
   SUZU_CONTEXT_UIA = 2,    /* Windows UI Automation */
-  SUZU_CONTEXT_TSF = 3     /* Windows TSF 文本存储 */
+  SUZU_CONTEXT_TSF = 3,    /* Windows TSF 文本存储 */
+  SUZU_CONTEXT_FCITX = 4   /* 用户主动开启的 Fcitx 5 surrounding text */
 } SuzuContextSource;
 
 typedef struct SuzuHostContext {

@@ -7,25 +7,48 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <utility>
 
 namespace suzu::fcitx5 {
 using namespace std::chrono;
 
-Client::Client(fcitx::EventLoop &loop, std::string worker, std::function<void(int32_t)> refresh)
+Client::Client(fcitx::EventLoop &loop, std::string worker, std::function<void(int32_t)> refresh,
+               std::function<void(const SwapReply &)> swap)
     : loop_(loop), path_(std::move(worker)) {
-    deferred_ = loop_.addDeferEvent([this, refresh = std::move(refresh)](fcitx::EventSource *) {
-        refresh(token_);
+    deferred_ = loop_.addDeferEvent([this, refresh = std::move(refresh), swap = std::move(swap)](fcitx::EventSource *) {
+        if (token_) refresh(std::exchange(token_, 0));
+        if (swapReply_.token) swap(std::exchange(swapReply_, {}));
         return true;
     });
     deferred_->setEnabled(false);
 }
 Client::~Client() { stop(true); }
 
-void Client::schedule(RefreshNotice notice) {
+bool Client::schedule(const void *packet, ssize_t size) {
     // Never re-enter the input method from a synchronous key request.
-    if (notice.token <= 0) return;
-    token_ = notice.token;
+    if (size == sizeof(RefreshNotice)) {
+        RefreshNotice notice{};
+        std::memcpy(&notice, packet, sizeof notice);
+        if (notice.token <= 0) return false;
+        token_ = notice.token;
+    } else if (size == sizeof swapReply_) {
+        std::memcpy(&swapReply_, packet, sizeof swapReply_);
+    } else return false;
     deferred_->setOneShot();
+    return true;
+}
+
+bool Client::update(const ContextUpdate &context) {
+    if (fd_ < 0) return false;
+    if (send(fd_, &context, sizeof context, MSG_DONTWAIT | MSG_NOSIGNAL) == sizeof context) return true;
+    // Never keep the old text after a missed invalidation.
+    stop();
+    return false;
+}
+
+bool Client::sendSwap(const SwapRequest &request) {
+    swapReply_ = {};
+    return fd_ >= 0 && send(fd_, &request, sizeof request, MSG_DONTWAIT | MSG_NOSIGNAL) == sizeof request;
 }
 
 bool Client::start() {
@@ -61,10 +84,9 @@ bool Client::start() {
     using namespace fcitx;
     reader_ = loop_.addIOEvent(fd_, IOEventFlags{IOEventFlag::In, IOEventFlag::Hup, IOEventFlag::Err},
         [this](EventSourceIO *, int, IOEventFlags) {
-            RefreshNotice notice{};
-            const auto n = recv(fd_, &notice, sizeof notice, MSG_DONTWAIT | MSG_TRUNC);
-            if (n == sizeof notice) schedule(notice);
-            else if (n >= 0 || (errno != EINTR && errno != EAGAIN)) stop();
+            SwapReply buffer{};
+            const auto n = recv(fd_, &buffer, sizeof buffer, MSG_DONTWAIT | MSG_TRUNC);
+            if (!schedule(&buffer, n) && (n >= 0 || (errno != EINTR && errno != EAGAIN))) stop();
             return true;
         });
     return true;
@@ -73,6 +95,8 @@ bool Client::start() {
 void Client::stop(bool shutdown) {
     reader_.reset();
     deferred_->setEnabled(false);
+    token_ = 0;
+    swapReply_ = {};
     if (fd_ < 0) return;
     close(fd_);
     fd_ = -1;
@@ -88,6 +112,10 @@ void Client::stop(bool shutdown) {
 }
 
 Status Client::call(Request req, Response &result) {
+    if (req.op == Op::Clear || req.op == Op::Activate) {
+        token_ = 0;
+        swapReply_ = {};
+    }
     const bool cold = fd_ < 0;
     if (cold && (req.op != Op::Activate || steady_clock::now() < retry_)) return Status::Failed;
     if ((!cold || start()) && sendPacket(fd_, req)) {
@@ -100,12 +128,7 @@ Status Client::call(Request req, Response &result) {
             if (n < 0 && errno == EINTR) continue;
             if (n > 0 && (pfd.revents & POLLIN)) {
                 const auto size = recv(fd_, &result, sizeof result, MSG_TRUNC);
-                if (size == sizeof(RefreshNotice)) {
-                    RefreshNotice notice;
-                    std::memcpy(&notice, &result, sizeof notice);
-                    schedule(notice);
-                    continue;
-                }
+                if (schedule(&result, size)) continue;
                 if (size == sizeof result && result.valid() &&
                     (result.status == Status::Ready || result.status == Status::Deploying))
                     return result.status;

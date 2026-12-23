@@ -999,6 +999,13 @@ NativeSession::~NativeSession() {
         if (impl_->proc) impl_->proc->fini();
     } catch (const std::exception &) {
     }
+#if defined(SUZU_FCITX5)
+    // The Linux worker has one session at a time. Drop the raw preparation,
+    // typo and ranking keys with its focus, including any application text.
+    global_state() = {};
+    logic::shared().filter_cache.reset();
+    logic::shared().pairs.reset();
+#endif
 }
 
 std::unique_ptr<NativeSession> NativeSession::create(uintptr_t rime_id) {
