@@ -24,6 +24,9 @@
 #include <rime/component.h>
 #include <rime/engine.h>
 #include <rime/filter.h>
+#if defined(SUZU_FCITX5)
+#include <rime/gear/grammar.h>
+#endif
 #include <rime/processor.h>
 #include <rime/registry.h>
 #include <rime/key_event.h>
@@ -38,6 +41,15 @@
 #include "native/rime_convert.h"   // 用到 Rime 头文件，放在它们之后
 
 namespace suzu::input::native {
+
+#if defined(SUZU_FCITX5)
+bool private_rime_ready() {
+    auto * api = rime_get_api();
+    const char * version = api->get_version();
+    return version && std::string(version) == "1.18.0" && api->find_module("octagram") &&
+           !api->find_module("lua") && rime::Grammar::Require("grammar");
+}
+#endif
 
 namespace {
 

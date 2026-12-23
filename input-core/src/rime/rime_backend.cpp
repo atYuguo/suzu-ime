@@ -545,6 +545,13 @@ SuzuStatus rime_core_init(SuzuCore * core, RimeCoreStatePtr & out_state) {
 
     api->set_notification_handler(&on_rime_notification, st.get());
     api->initialize(&traits);
+#if defined(SUZU_FCITX5) && defined(SUZU_NATIVE_PIPELINE)
+    if (!native::private_rime_ready()) {
+        api->set_notification_handler(nullptr, nullptr);
+        api->finalize();
+        return SUZU_E_INTERNAL;
+    }
+#endif
 #if defined(SUZU_NATIVE_PIPELINE)
     native::register_rime_components();   // 过渡期的原生 Rime 组件，必须在创建会话之前
 #endif
@@ -563,7 +570,20 @@ SuzuStatus rime_core_init(SuzuCore * core, RimeCoreStatePtr & out_state) {
     const bool grammar_changed = settings::sync_grammar_patch(core->user_data_dir, core->shared_data_dir);
     const bool dicts_pending = prepare_user_dicts(st.get());
     // 装了新的合并词库就做完整检查：librime 按秒比较修改时间，同一秒内写的补丁可能检测不到
-    if (!api->start_maintenance((migrated || grammar_changed || dicts_pending) ? True : False)) {
+    bool full_check = migrated || grammar_changed || dicts_pending;
+#if defined(SUZU_FCITX5)
+    // 1.18 必须重建旧 prism 索引。start_maintenance 会先更新 installation.yaml，
+    // 随后才比较方案的时间戳，所以要提前检查上次部署的版本。
+    RimeConfig installation{};
+    if (api->user_config_open("installation", &installation)) {
+        const char * previous = api->config_get_cstring(&installation, "rime_version");
+        full_check = full_check || !previous || std::strcmp(previous, api->get_version()) != 0;
+        api->config_close(&installation);
+    } else {
+        full_check = true;
+    }
+#endif
+    if (!api->start_maintenance(full_check ? True : False)) {
         st->deploy_state.store(SUZU_DEPLOY_IDLE, std::memory_order_release);
         if (dicts_pending) start_user_dicts_verify(st.get());
     }

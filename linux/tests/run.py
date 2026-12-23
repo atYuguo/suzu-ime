@@ -39,10 +39,27 @@ with tempfile.TemporaryDirectory(prefix="suzu-fcitx5-") as tmp:
         (data / marker).touch()
     integration = [str(Path(build) / "suzu-integration"), "--disable=all", "--enable=suzu,keyboard"]
     subprocess.run(integration, env=env, check=True, timeout=125)
+    assert "max_sentences: 16" in (data / "build/rime_ice.schema.yaml").read_text()
+    # Simulate local10 with a future last_build_time. The version change
+    # must force a check even when every source file appears up to date.
+    installation = data / "installation.yaml"
+    metadata = installation.read_text()
+    assert "rime_version: 1.18.0" in metadata
+    installation.write_text(metadata.replace("rime_version: 1.18.0", "rime_version: 1.16.1"))
+    (data / "user.yaml").write_text("var:\n  last_build_time: 2147000000\n")
+    prism = data / "build/rime_ice.prism.bin"
+    current = b"Rime::Prism/5.0"
+    with prism.open("r+b") as f:
+        assert f.read(len(current)) == current
+        f.seek(0)
+        f.write(b"Rime::Prism/4.0")
     fixture["make_fusion"](data)
     subprocess.run(integration, env={**env, "SUZU_TEST_FUSION": "1",
                                      "XDG_CONFIG_HOME": str(home / "config-fused")},
                    check=True, timeout=125)
+    assert "rime_version: 1.18.0" in installation.read_text()
+    with prism.open("rb") as f:
+        assert f.read(len(current)) == current
     assert data.is_dir() and data.stat().st_mode & 0o077 == 0
     assert (data / "default.custom.yaml.local2").read_bytes() == legacy
     assert (data / "luna_pinyin.userdb/legacy").read_bytes() == b"preserve"

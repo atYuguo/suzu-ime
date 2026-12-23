@@ -22,6 +22,7 @@ execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${SUZU_LLAMA_DIR}" rev-parse HEA
 if(NOT llama_revision STREQUAL "62df1815bc053066761f4eac58e288f23778e164")
   message(FATAL_ERROR "请用 -DSUZU_LLAMA_DIR 指定 Hardened 固定的 llama.cpp b11632 工作树")
 endif()
+include(rime.cmake)
 add_subdirectory(../input-core input-core EXCLUDE_FROM_ALL)
 
 # Reuse the desktop release's pinned, Lua-free scheme and dictionary. Preparing
@@ -51,12 +52,12 @@ add_dependencies(suzu-worker suzu-data)
 configure_file(../models.json models.json COPYONLY)
 configure_file(../pleroma.json pleroma.json COPYONLY)
 configure_file(../dicts.json dicts.json COPYONLY)
-find_file(OCTAGRAM_PLUGIN librime-octagram.so REQUIRED PATHS "/usr/lib/${CMAKE_LIBRARY_ARCHITECTURE}/rime-plugins")
-target_compile_definitions(suzu-worker PRIVATE SUZU_OCTAGRAM_PLUGIN="${OCTAGRAM_PLUGIN}")
 target_include_directories(suzu-worker PRIVATE "${SECCOMP_INCLUDE_DIR}")
 target_link_libraries(suzu-worker PRIVATE suzu_input_core "${SECCOMP_LIBRARY}")
 set_target_properties(suzu-worker PROPERTIES INSTALL_RPATH "$ORIGIN")
-target_link_options(suzu_input_core PRIVATE -Wl,-z,defs)
+set(exports "${CMAKE_CURRENT_SOURCE_DIR}/input-core.map")
+target_link_options(suzu_input_core PRIVATE -Wl,-z,defs "LINKER:--version-script=${exports}")
+set_property(TARGET suzu_input_core APPEND PROPERTY LINK_DEPENDS "${exports}")
 configure_file(default.custom.yaml default.custom.yaml COPYONLY)
 
 add_library(suzu MODULE addon.cpp client.cpp panel_client.cpp)
@@ -94,6 +95,11 @@ if(BUILD_TESTING)
   endforeach()
   add_test(NAME suzu-appearance COMMAND "${Python3_EXECUTABLE}" -I -B
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_appearance.py" "$<TARGET_FILE:suzu_input_core>")
+  add_executable(suzu-deleted-words ../input-core/tests/deleted_words_test.cpp)
+  set_target_properties(suzu-deleted-words PROPERTIES CXX_STANDARD 17)
+  target_link_libraries(suzu-deleted-words PRIVATE suzu_input_core)
+  add_test(NAME suzu-deleted-words COMMAND suzu-deleted-words
+    "${CMAKE_CURRENT_BINARY_DIR}/test-scratch/deleted-words")
   add_executable(suzu-integration tests/integration.cpp)
   target_link_libraries(suzu-integration PRIVATE Fcitx5::Core)
   add_dependencies(suzu-integration suzu)
@@ -103,7 +109,8 @@ if(BUILD_TESTING)
 endif()
 
 
-install(FILES ../LICENSE ../NOTICE.md README.md DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/fcitx5-suzu")
+install(FILES ../LICENSE ../NOTICE.md README.md RIME.md rime.cmake
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/fcitx5-suzu")
 install(FILES "${SUZU_LLAMA_DIR}/LICENSE" DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/fcitx5-suzu" RENAME LICENSE.llama)
 set(CPACK_GENERATOR DEB)
 set(CPACK_PACKAGE_NAME fcitx5-suzu)
@@ -112,8 +119,9 @@ set(CPACK_PACKAGE_CONTACT "Suzu IME contributors")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Suzu Hardened offline Pinyin for Fcitx 5")
 set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 string(CONCAT CPACK_DEBIAN_PACKAGE_DEPENDS
-  "python3-gi, python3-pil, python3-cryptography, libpangocairo-1.0-0, gir1.2-adw-1 (>= 1.7), gir1.2-gtk-4.0 (>= 4.14), librime-plugin-octagram, "
+  "python3-gi, python3-pil, python3-cryptography, libpangocairo-1.0-0, gir1.2-adw-1 (>= 1.7), gir1.2-gtk-4.0 (>= 4.14), "
   "fcitx5 (>= 5.1.13), libfcitx5core7, libfcitx5config6, libfcitx5utils2, "
-  "librime1t64 (>= 1.16.1), librime1t64 (<< 1.17), libopencc-data, libseccomp2, libstdc++6, libc6 (>= 2.34)")
+  "libleveldb1d, libmarisa1, libyaml-cpp0.8, libopencc1.1, libopencc-data, "
+  "libseccomp2, libstdc++6, libc6 (>= 2.34)")
 set(CPACK_STRIP_FILES ON)
 include(CPack)

@@ -4,7 +4,6 @@
 #include <cerrno>
 #include <charconv>
 #include <cstdlib>
-#include <dlfcn.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -163,8 +162,7 @@ struct Worker {
                     send(STDIN_FILENO, &notice, sizeof notice, MSG_DONTWAIT | MSG_NOSIGNAL);
             };
         }
-        if (!fs::exists(shared / "rime_ice.schema.yaml") ||
-            !dlopen(SUZU_OCTAGRAM_PLUGIN, RTLD_NOW | RTLD_LOCAL)) return false;
+        if (!fs::exists(shared / "rime_ice.schema.yaml")) return false;
         return suzu_core_create(&config, &core) == SUZU_OK;
     }
 

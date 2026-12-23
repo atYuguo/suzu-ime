@@ -118,9 +118,15 @@ if(APPLE)
 endif()
 
 if(SUZU_INPUT_CORE_WITH_RIME)
-  include(cmake/librime.cmake)
+  # Fcitx5 supplies a private, static librime with Octagram already merged.
+  if(NOT TARGET suzu::librime)
+    include(cmake/librime.cmake)
+  endif()
   target_sources(suzu_input_core PRIVATE src/dicts/deploy.cpp)
-  target_link_libraries(suzu_input_core PRIVATE suzu::librime suzu::librime_octagram)
+  target_link_libraries(suzu_input_core PRIVATE suzu::librime)
+  if(TARGET suzu::librime_octagram)
+    target_link_libraries(suzu_input_core PRIVATE suzu::librime_octagram)
+  endif()
   target_compile_definitions(suzu_input_core PRIVATE SUZU_HAS_RIME=1)
   if(WIN32 AND SUZU_RIME_RUNTIME_DLLS)
     add_custom_command(TARGET suzu_input_core POST_BUILD
@@ -137,10 +143,17 @@ if(SUZU_INPUT_CORE_WITH_AI)
       CACHE PATH "librime 1.18.0 源码目录（取 C++ 头文件）")
   set(SUZU_BOOST_SOURCE_DIR "${SUZU_REPO_ROOT}/android/trime/app/src/main/jni/boost"
       CACHE PATH "boost 1.92.0 源码目录（superproject 布局或发布包的平铺布局，取头文件）")
-  # build_config.h：不开日志，不需要数据目录宏
-  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/rime_cxx/rime/build_config.h"
-       "#ifndef RIME_BUILD_CONFIG_H_\n#define RIME_BUILD_CONFIG_H_\n#endif\n")
-  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  if(NOT TARGET rime-static)
+    # Prebuilt libraries don't ship a usable private build_config.h.
+    set(_suzu_rime_includes "${CMAKE_CURRENT_BINARY_DIR}/generated/rime_cxx")
+    file(WRITE "${_suzu_rime_includes}/rime/build_config.h"
+         "#ifndef RIME_BUILD_CONFIG_H_\n#define RIME_BUILD_CONFIG_H_\n#endif\n")
+  endif()
+  if(TARGET rime-static)
+    # Use the actual build_config.h and private headers from this build,
+    # even when reusing a cache with an old distribution librime.
+    set(_suzu_rime_includes "")
+  elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     if(NOT EXISTS "${SUZU_RIME_INCLUDE_DIR}/rime/engine.h")
       message(FATAL_ERROR "需要与 librime 匹配的 C++ 开发头文件")
     endif()
@@ -173,7 +186,6 @@ if(SUZU_INPUT_CORE_WITH_AI)
     target_sources(suzu_input_core PRIVATE src/native/rime_win_compat.cpp)
     list(APPEND _suzu_rime_cxx_sources src/native/rime_win_compat.cpp)
   endif()
-  set(_suzu_rime_includes "${CMAKE_CURRENT_BINARY_DIR}/generated/rime_cxx")
   if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     list(APPEND _suzu_rime_includes "${SUZU_RIME_SOURCE_DIR}/src" "${SUZU_RIME_SOURCE_DIR}/include"
          "${SUZU_RIME_SOURCE_DIR}/deps/marisa-trie/include" ${_suzu_boost_includes})

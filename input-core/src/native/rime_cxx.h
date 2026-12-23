@@ -75,6 +75,11 @@ void handle_search_select(RimeSid sid, const std::string & search_key);
 // 注册过渡期的原生 Rime 占位组件（suzu_native_slot）。必须在创建任何 Rime 会话之前调用（rime_core_init）
 void register_components();
 
+#if defined(SUZU_FCITX5)
+// Only after RimeInitialize. Verify the active registry, not just linked modules.
+bool private_rime_ready();
+#endif
+
 // 最近一条上屏记录
 std::optional<logic::CommitRecord> last_commit(RimeSid sid);
 

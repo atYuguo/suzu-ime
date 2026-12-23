@@ -1,0 +1,5 @@
+/* The worker and the settings application only need the Suzu C ABI. */
+{
+  global: suzu_*;
+  local: *;
+};

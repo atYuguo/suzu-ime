@@ -82,6 +82,14 @@ int main(int argc, char **argv) {
         ic.setCapabilityFlags(CapabilityFlag::Preedit);
     }
 
+    // Both readings require a generated sentence, even without AI or a .gram.
+    for (char c : std::string("xihumache")) CHECK(key(c));
+    auto sentences = panel.candidateList();
+    CHECK(sentences && sentences->size() >= 2);
+    CHECK(sentences->candidate(0).text().toString() == "西湖马车");
+    CHECK(sentences->candidate(1).text().toString() == "洗护马车");
+    CHECK(key(FcitxKey_Escape));
+
     // Test physical press/release pairs, including the state bits a desktop
     // sends while Num Lock is on. A leaked BackSpace would delete host text.
     for (KeyStates states : {KeyStates{}, KeyStates{KeyState::NumLock},
