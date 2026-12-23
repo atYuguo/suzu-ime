@@ -3,7 +3,9 @@
 
 #include <cerrno>
 #include <cstdlib>
+#include <dlfcn.h>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string_view>
 #include <seccomp.h>
@@ -61,8 +63,18 @@ fs::path privateDirectory(bool importing) {
     if (flock(fd, LOCK_EX | LOCK_NB) || fchdir(fd)) return {};
 
     const auto resources = fs::read_symlink("/proc/self/exe").parent_path();
-    for (auto name : {"default.custom.yaml", "luna_pinyin_simp.custom.yaml"}) {
-        fs::copy_file(resources / name, dir / name, fs::copy_options::skip_existing);
+    // local1/2 shipped a user patch that forces Luna. Only retire the exact
+    // stock patch. Never overwrite a user's edits or move their dictionaries.
+    const auto legacy = dir / "default.custom.yaml";
+    if (fs::is_regular_file(legacy) && !fs::is_symlink(legacy) &&
+        fs::file_size(legacy) == fs::file_size(resources / legacy.filename())) {
+        std::ifstream in(legacy), original(resources / legacy.filename());
+        using It = std::istreambuf_iterator<char>;
+        if (in && original && std::equal(It(in), It(), It(original), It()) &&
+            !fs::exists(dir / "default.custom.yaml.local2")) {
+            fs::rename(legacy, dir / "default.custom.yaml.local2");
+            std::ofstream(dir / ".deploy");
+        }
     }
     return dir;
 }
@@ -130,15 +142,19 @@ struct Worker {
             return false;
         SuzuCoreConfig config;
         SUZU_STRUCT_INIT(SuzuCoreConfig, config);
-        config.shared_data_dir = "/usr/share/rime-data";
+        const auto shared = fs::read_symlink("/proc/self/exe").parent_path() / "rime";
+        config.shared_data_dir = shared.c_str();
         config.user_data_dir = data.c_str();
         config.app_name = "rime.suzu.fcitx5";
-        if (!fs::exists(fs::path(config.shared_data_dir) / "luna_pinyin_simp.schema.yaml")) return false;
+        if (!fs::exists(shared / "rime_ice.schema.yaml") ||
+            !dlopen(SUZU_OCTAGRAM_PLUGIN, RTLD_NOW | RTLD_LOCAL)) return false;
         return suzu_core_create(&config, &core) == SUZU_OK;
     }
 
-    bool activate(bool ai, bool simplified) {
-        if (suzu_core_ai_set_enabled(core, ai) != SUZU_OK ||
+    bool activate(const Request &q) {
+        const bool ai = q.value;
+        if (suzu_core_reload_settings(core) != SUZU_OK ||
+            suzu_core_ai_set_enabled(core, ai) != SUZU_OK ||
             suzu_session_create(core, &session) != SUZU_OK) return false;
         SuzuHostInfo info;
         SUZU_STRUCT_INIT(SuzuHostInfo, info);
@@ -146,7 +162,8 @@ struct Worker {
         auto status = suzu_session_activate(session, &info, &s);
         suzu_snapshot_release(s);
         if (status != SUZU_OK) return false;
-        for (auto [name, enabled] : {std::pair{"ai_rerank", ai}, {"zh_simp", simplified}}) {
+        for (auto [name, enabled] : {std::pair{"ai_rerank", ai}, {"traditionalization", !q.modifiers},
+                                     {"emoji", !!q.emoji}, {"ascii_punct", !!q.asciiPunct}}) {
             s = nullptr;
             status = suzu_session_set_option(session, name, enabled, &s);
             suzu_snapshot_release(s);
@@ -164,9 +181,17 @@ struct Worker {
         }
         if (suzu_core_is_maintaining(core) || suzu_core_deploy_state(core) == SUZU_DEPLOY_RUNNING)
             return Status::Deploying;
+        if (q.op == Op::Activate && fs::remove(".deploy")) {
+            if (suzu_core_deploy(core, true) != SUZU_OK) return Status::Failed;
+            return Status::Deploying;
+        }
         if (suzu_core_deploy_state(core) == SUZU_DEPLOY_FAILED) return Status::Failed;
+        if (q.op == Op::Activate && fs::remove(".sync-local")) {
+            if (suzu_core_sync_user_data(core) != SUZU_OK) return Status::Failed;
+            return Status::Deploying;
+        }
         if (q.op == Op::Activate)
-            return activate(q.value, q.modifiers) ? Status::Ready : Status::Failed;
+            return activate(q) ? Status::Ready : Status::Failed;
         if (!session) return Status::Failed;
 
         const SuzuSnapshot *s = nullptr;

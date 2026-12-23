@@ -24,22 +24,40 @@ if(NOT llama_revision STREQUAL "62df1815bc053066761f4eac58e288f23778e164")
 endif()
 add_subdirectory(../input-core input-core EXCLUDE_FROM_ALL)
 
+# Reuse the desktop release's pinned, Lua-free scheme and dictionary. Preparing
+# the two build dependencies is explicit, including on a clean build machine.
+set(SUZU_RIME_SUZU_DIR "${_deps}/rime-suzu" CACHE PATH "rime-suzu Git 仓库")
+set(SUZU_DICT_CACHE "${_deps}" CACHE PATH "dicts.json 固定版本的白霜压缩包目录")
+set(stage "${CMAKE_CURRENT_SOURCE_DIR}/../macos/scripts/stage_shared_data.sh")
+add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/rime.stamp"
+  COMMAND "${CMAKE_COMMAND}" -E env SUZU_OFFLINE=1 SUZU_RIME_SUZU_REF= SUZU_ALLOW_UNPINNED_RIME_CONFIG=0
+          bash "${stage}" "${CMAKE_CURRENT_SOURCE_DIR}/.." "${SUZU_RIME_SUZU_DIR}" frost
+          "${CMAKE_BINARY_DIR}/rime" "${SUZU_DICT_CACHE}"
+  COMMAND sed -i "/suzu_grammar:/a\\  - suzu_linux:/patch?" "${CMAKE_BINARY_DIR}/rime/rime_ice.schema.yaml"
+  COMMAND "${CMAKE_COMMAND}" -E touch "${CMAKE_BINARY_DIR}/rime.stamp"
+  DEPENDS "${stage}" ../dicts.json ../android/trime/rime-suzu.ref VERBATIM)
+add_custom_target(suzu-data DEPENDS "${CMAKE_BINARY_DIR}/rime.stamp")
+
 # The Linux build never opts into diagnostic capture, even with stale marker files.
 foreach(target suzu_logic suzu_runtime suzu_input_core)
   target_compile_definitions(${target} PRIVATE SUZU_NO_INPUT_RECORDING=1)
 endforeach()
 
+target_compile_definitions(suzu_input_core PRIVATE SUZU_FCITX5=1)
 find_library(SECCOMP_LIBRARY seccomp REQUIRED)
 find_path(SECCOMP_INCLUDE_DIR seccomp.h REQUIRED)
 add_executable(suzu-worker worker.cpp)
+add_dependencies(suzu-worker suzu-data)
 configure_file(../models.json models.json COPYONLY)
+configure_file(../pleroma.json pleroma.json COPYONLY)
+configure_file(../dicts.json dicts.json COPYONLY)
+find_file(OCTAGRAM_PLUGIN librime-octagram.so REQUIRED PATHS "/usr/lib/${CMAKE_LIBRARY_ARCHITECTURE}/rime-plugins")
+target_compile_definitions(suzu-worker PRIVATE SUZU_OCTAGRAM_PLUGIN="${OCTAGRAM_PLUGIN}")
 target_include_directories(suzu-worker PRIVATE "${SECCOMP_INCLUDE_DIR}")
 target_link_libraries(suzu-worker PRIVATE suzu_input_core "${SECCOMP_LIBRARY}")
 set_target_properties(suzu-worker PROPERTIES INSTALL_RPATH "$ORIGIN")
 target_link_options(suzu_input_core PRIVATE -Wl,-z,defs)
-foreach(file default.custom.yaml luna_pinyin_simp.custom.yaml)
-  configure_file(${file} ${file} COPYONLY)
-endforeach()
+configure_file(default.custom.yaml default.custom.yaml COPYONLY)
 
 add_library(suzu MODULE addon.cpp client.cpp)
 target_include_directories(suzu PRIVATE ../input-core/include)
@@ -53,7 +71,9 @@ endforeach()
 set(addondir "${CMAKE_INSTALL_LIBDIR}/fcitx5")
 install(TARGETS suzu DESTINATION "${addondir}")
 install(TARGETS suzu-worker suzu_input_core DESTINATION "${addondir}/suzu")
-install(FILES ../models.json default.custom.yaml luna_pinyin_simp.custom.yaml DESTINATION "${addondir}/suzu")
+install(FILES ../models.json ../pleroma.json ../dicts.json default.custom.yaml DESTINATION "${addondir}/suzu")
+install(DIRECTORY "${CMAKE_BINARY_DIR}/rime" DESTINATION "${addondir}/suzu")
+install(DIRECTORY settings DESTINATION "${addondir}/suzu" FILES_MATCHING PATTERN "*.py" PATTERN "__pycache__" EXCLUDE)
 install(PROGRAMS suzu-settings DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(FILES org.suzu.Fcitx5Settings.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
 install(DIRECTORY addon inputmethod DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5")
@@ -75,14 +95,13 @@ install(FILES ../LICENSE ../NOTICE.md README.md DESTINATION "${CMAKE_INSTALL_DAT
 install(FILES "${SUZU_LLAMA_DIR}/LICENSE" DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/fcitx5-suzu" RENAME LICENSE.llama)
 set(CPACK_GENERATOR DEB)
 set(CPACK_PACKAGE_NAME fcitx5-suzu)
-set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}+local2")
+set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}+local3")
 set(CPACK_PACKAGE_CONTACT "Suzu IME contributors")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Suzu Hardened offline Pinyin for Fcitx 5")
 set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 string(CONCAT CPACK_DEBIAN_PACKAGE_DEPENDS
-  "python3-gi, gir1.2-adw-1 (>= 1.4), gir1.2-gtk-4.0, "
+  "python3-gi, python3-cryptography, gir1.2-adw-1 (>= 1.6), gir1.2-gtk-4.0, librime-plugin-octagram, "
   "fcitx5 (>= 5.1.13), libfcitx5core7, libfcitx5config6, libfcitx5utils2, "
-  "librime1t64 (>= 1.16.1), librime1t64 (<< 1.17), rime-data-luna-pinyin, "
-  "rime-data-stroke, rime-prelude, libopencc-data, libseccomp2, libstdc++6, libc6 (>= 2.34)")
+  "librime1t64 (>= 1.16.1), librime1t64 (<< 1.17), libopencc-data, libseccomp2, libstdc++6, libc6 (>= 2.34)")
 set(CPACK_STRIP_FILES ON)
 include(CPack)

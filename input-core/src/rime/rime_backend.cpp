@@ -281,7 +281,7 @@ RimeTraits make_traits(const SuzuCore * core, const std::string & log_dir) {
     traits.distribution_version =
         core->distribution_version.empty() ? SUZU_CORE_VERSION_STRING : core->distribution_version.c_str();
 #if defined(SUZU_NO_INPUT_RECORDING)
-    static const char * kModules[] = {"default", "deployer", nullptr};
+    static const char * kModules[] = {"default", "deployer", "octagram", nullptr};
     traits.modules = kModules;
     traits.min_log_level = 3;  // FATAL，只保留致命错误
 #else

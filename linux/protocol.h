@@ -13,6 +13,8 @@ struct Request {
     Op op;
     int32_t value = 0;
     int32_t modifiers = 0;
+    int32_t emoji = 1;
+    int32_t asciiPunct = 0;
 };
 
 enum class Status : int32_t { Failed, Deploying, Ready };

@@ -119,8 +119,8 @@ bool Service::start(int port, int * out_port, std::string * err) {
         if (out_port) *out_port = listener_.port();
         return true;
     }
-#if defined(_WIN32)
-    // Windows 的入站许可只覆盖指定端口，不能换用其他端口。
+#if defined(_WIN32) || defined(SUZU_FCITX5)
+    // 入站许可只覆盖指定端口，不能换用其他端口。
     if (!listener_.listen(port, err)) return false;
 #else
     if (!listener_.listen(port, err) && (port == 0 || !listener_.listen(0, err))) return false;

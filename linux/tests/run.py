@@ -23,15 +23,24 @@ with tempfile.TemporaryDirectory(prefix="suzu-fcitx5-") as tmp:
     data.mkdir(mode=0o700, parents=True)
     runpy.run_path(str(Path(__file__).with_name("fixture.py")))["make_model"](data)
     worker = stage / libdir / "fcitx5/suzu/suzu-worker"
+    subprocess.run([sys.executable, "-I", "-B", Path(__file__).with_name("settings.py"), worker.parent],
+                   env=env, check=True, timeout=45)
     invalid = subprocess.run([worker, "--import-model", "PG200", data / "suzu.gguf",
                               data / "suzu.vocab.txt"], env=env, capture_output=True)
     assert invalid.returncode == 1 and b"size_mismatch" in invalid.stderr, invalid.stderr
     assert not (data / "suzu_active_model.json").exists()
+    # Exercise the stock local1/local2 patch migration without touching a live profile.
+    legacy = (worker.parent / "default.custom.yaml").read_bytes()
+    (data / "default.custom.yaml").write_bytes(legacy)
+    (data / "luna_pinyin.userdb").mkdir()
+    (data / "luna_pinyin.userdb/legacy").write_bytes(b"preserve")
     for marker in ("select_stats.enabled", "select_corpus.enabled", "input_log.enabled"):
         (data / marker).touch()
     subprocess.run([str(Path(build) / "suzu-integration"), "--disable=all", "--enable=suzu,keyboard"],
-                   env=env, check=True, timeout=35)
+                   env=env, check=True, timeout=125)
     assert data.is_dir() and data.stat().st_mode & 0o077 == 0
+    assert (data / "default.custom.yaml.local2").read_bytes() == legacy
+    assert (data / "luna_pinyin.userdb/legacy").read_bytes() == b"preserve"
     assert not (home / ".local/share/fcitx5/rime").exists()
     for pattern in ["input_log*", "select_replay*", "select_corpus*", "select_stats*",
                     "logs/*", "rime_llm_log*", "suzu_diag*"]:

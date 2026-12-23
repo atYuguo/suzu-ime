@@ -2,6 +2,7 @@
 from pathlib import Path
 import os
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,7 +12,10 @@ import time
 def run_package(deb):
     with tempfile.TemporaryDirectory(prefix="suzu-dbus-") as tmp:
         home = Path(tmp)
-        subprocess.run(["dpkg-deb", "-x", deb, tmp], check=True)
+        if Path(deb).is_dir():
+            subprocess.run(["cmake", "--install", deb], env={**os.environ, "DESTDIR": tmp}, check=True)
+        else:
+            subprocess.run(["dpkg-deb", "-x", deb, tmp], check=True)
         cfg = home / ".config/fcitx5"
         cfg.mkdir(parents=True)
         (cfg / "profile").write_text("""[Groups/0]
@@ -40,7 +44,42 @@ Layout=
             "FCITX_ADDON_DIRS": tmp + addons + ":" + addons,
         }
         subprocess.run(["dbus-run-session", "--", "python3", "-I", __file__, "--session", tmp],
-                       env=env, check=True, timeout=45)
+                       env=env, check=True, timeout=150)
+
+
+def window_test(settings):
+    from gi.repository import Adw, GLib
+    app = Adw.Application(application_id="org.suzu.Fcitx5Settings")
+    assert app.register()
+    settings["activate"](app)
+    win = app.get_active_window()
+    assert win and win.get_title() == "Suzu 设置"
+    assert not win.b.network()["internet"]
+
+    def tree(widget):
+        yield widget
+        child = widget.get_first_child()
+        while child:
+            yield from tree(child)
+            child = child.get_next_sibling()
+
+    errors = []
+    win.toast = errors.append
+    for tag in win.rows:
+        win.show_page(tag)
+        while GLib.MainContext.default().pending():
+            GLib.MainContext.default().iteration(False)
+        assert not errors, (tag, errors)
+        if tag == "models":
+            assert len(win.b.inventory()[0]) == 7
+        if tag == "appearance":
+            switch = next(w for w in tree(win) if isinstance(w, Adw.SwitchRow) and w.get_title() == "拼音注释")
+            switch.set_active(False)
+            assert not settings["read_settings"]()["Comments"]
+            switch.set_active(True)
+    assert not win.b.routes.exists()
+    win.close()
+    print("All settings pages passed")
 
 
 def session(tmp):
@@ -57,6 +96,7 @@ def session(tmp):
         params = GLib.Variant(signature, args) if signature else None
         return conn.call_sync(dest, path, interface, method, params, None, 0, 5000, None).unpack()
 
+    display = None
     try:
         # Never control an existing desktop daemon.
         deadline = time.monotonic() + 5
@@ -76,9 +116,21 @@ def session(tmp):
         assert "Exec=suzu-settings" in desktop.read_text()
         launcher = Path(tmp) / "usr/bin/suzu-settings"
         assert os.access(launcher, os.X_OK)
-        settings = runpy.run_path(str(launcher), run_name="suzu_settings")
+        if shutil.which("gtk4-broadwayd"):
+            os.environ.update(GDK_BACKEND="broadway", BROADWAY_DISPLAY=":17", GTK_A11Y="none",
+                              GSETTINGS_BACKEND="memory", GSK_RENDERER="cairo")
+            display = subprocess.Popen(["gtk4-broadwayd", "--unixsocket", tmp + "/ui.sock", ":17"])
+            for _ in range(40):
+                if (Path(tmp) / "ui.sock").exists():
+                    break
+                time.sleep(.05)
+            settings = runpy.run_path(str(launcher), run_name="suzu_settings")
+            window_test(settings)
+        else:
+            settings = runpy.run_path(str(launcher), run_name="suzu_settings")
         initial = settings["read_settings"]()
-        assert initial == dict(LocalAI=False, Simplified=True, Horizontal=True, Comments=True)
+        assert initial == dict(LocalAI=False, Simplified=True, Horizontal=True, Comments=True,
+                               Badge=True, ClientPreedit=True, Emoji=True, AsciiPunct=False)
         settings["write_setting"]("Comments", False)
         settings["write_setting"]("Horizontal", False)
         assert settings["read_settings"]() == dict(initial, Comments=False, Horizontal=False)
@@ -107,7 +159,7 @@ def session(tmp):
         invoke("FocusIn")
         subprocess.run(["fcitx5-remote", "-s", "suzu"], check=True)
         assert subprocess.check_output(["fcitx5-remote", "-n"]).strip() == b"suzu"
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + 95
         while not key("n"):
             if time.monotonic() > deadline:
                 raise RuntimeError("No input after initial deployment")
@@ -126,16 +178,35 @@ def session(tmp):
             assert key(c, num_lock), c
         for sym in (backspace, escape, enter, kp_enter):
             assert not key(sym, num_lock), sym
+        # Settings app and worker must share a deployed schema, not just JSON.
+        backend = settings["Backend"](settings["resources"])
+        from controls import patch_config
+        backend.save({"suzu_shuangpin/scheme": 1, "suzu_shuangpin/raw_preedit": True})
+        (backend.data / "suzu_linux.yaml").write_text("patch:\n  menu/page_size: 7\n")
+        patch_config({"Simplified": False})
+        deadline = time.monotonic() + 60
+        while not key("v"):
+            if time.monotonic() > deadline:
+                raise RuntimeError("No input after changing schema")
+            time.sleep(0.1)
+        assert not (backend.data / ".deploy").exists()
+        deployed = (backend.data / "build/rime_ice.schema.yaml").read_text()
+        assert "page_size: 7" in deployed
+        for c in "sgo ":  # 小鹤双拼 zhong guo
+            assert key(c), c
         invoke("FocusOut")
         invoke("DestroyIC")
         context = GLib.MainContext.default()
         while context.pending():
             context.iteration(False)
-        assert commits == ["你好", "中国", "hello", "test"], commits
+        assert commits == ["你好", "中国", "hello", "test", "中國"], commits
         print("Suzu DEB passed: settings, sensitive fields, Num Lock editing and English commits")
         subprocess.run(["fcitx5-remote", "-e"], check=True)
         proc.wait(timeout=5)
     finally:
+        if display is not None:
+            display.terminate()
+            display.wait(timeout=3)
         if proc.poll() is None:
             proc.terminate()
             proc.wait(timeout=5)

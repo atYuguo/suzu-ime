@@ -17,7 +17,7 @@ public:
 
 private:
     bool start();
-    void stop();
+    void stop(bool shutdown = false);
     std::string path_;
     int fd_ = -1;
     pid_t pid_ = -1;

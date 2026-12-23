@@ -28,7 +28,10 @@ trap 'rm -rf "$WORK"' EXIT
 # 0. 方案来源
 if [[ -e "$RIME_SUZU/.git" ]]; then
   REF="${SUZU_RIME_SUZU_REF:-$(tr -d '[:space:]' < "$REPO_ROOT/android/trime/rime-suzu.ref")}"
-  git -C "$RIME_SUZU" cat-file -e "$REF^{commit}" 2>/dev/null || git -C "$RIME_SUZU" fetch -q origin
+  if ! git -C "$RIME_SUZU" cat-file -e "$REF^{commit}" 2>/dev/null; then
+    [[ "${SUZU_OFFLINE:-}" != 1 ]] || { echo "缺少本地方案提交 $REF" >&2; exit 1; }
+    git -C "$RIME_SUZU" fetch -q origin
+  fi
   REV="$(git -C "$RIME_SUZU" rev-parse "$REF^{commit}")"
   mkdir -p "$WORK/rime"
   git -C "$RIME_SUZU" archive "$REV" | tar -x -C "$WORK/rime"
@@ -67,6 +70,7 @@ PY
   ZIP="$DICT_CACHE/${PACK_URL##*/}"
   sha_of() { shasum -a 256 "$1" | cut -d' ' -f1; }
   if [[ ! -f "$ZIP" || "$(sha_of "$ZIP")" != "$PACK_SHA" ]]; then
+    [[ "${SUZU_OFFLINE:-}" != 1 ]] || { echo "缺少已校验的词库 $ZIP" >&2; exit 1; }
     curl -fsSL -o "$ZIP.part" "$PACK_URL"
     mv "$ZIP.part" "$ZIP"
   fi
@@ -156,7 +160,9 @@ if [[ ! -f "$STAGE_TMP/suzu_rime_ice.yaml" ]]; then
   echo "方案里没有 rime_ice.custom.yaml，无法接入 Suzu 的组件" >&2
   exit 1
 fi
-sed -i '' \
+inplace=(-i '')
+if [[ "$OSTYPE" == linux* ]]; then inplace=(-i); fi
+sed "${inplace[@]}" \
   -e 's/lua_filter@\*recent_boost_filter$/suzu_native_slot@recent/' \
   -e 's/lua_processor@\*ai_rerank_processor$/suzu_native_processor@processor/' \
   -e 's/lua_processor@\*ai_rerank_app_ctx$/suzu_native_processor@app_ctx/' \
@@ -179,7 +185,7 @@ for tool in "${NATIVE_TOOLS[@]}"; do
   for f in "$STAGE_TMP/rime_ice.schema.yaml" "$STAGE_TMP/suzu_rime_ice.yaml"; do
     c="$(grep -cE "${pat}([[:space:]]|\$)" "$f" || true)"
     if [[ "$c" != "0" ]]; then
-      sed -i '' -E "s/${pat}([[:space:]]|\$)/${slot}\1/" "$f"
+      sed "${inplace[@]}" -E "s/${pat}([[:space:]]|\$)/${slot}\1/" "$f"
       n=$((n + c))
     fi
   done

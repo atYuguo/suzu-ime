@@ -1,86 +1,42 @@
 #!/usr/bin/python3 -I
-"""Suzu's local GNOME settings, backed by Fcitx's existing configuration."""
+"""Start the native Fcitx 5 settings application with only packaged modules."""
+import os
+from pathlib import Path
 import sys
+import sysconfig
 
-import gi
+os.umask(0o077)
+sys.dont_write_bytecode = True
+here = Path(__file__).resolve().parent
+resources = here.parent / "lib" / sysconfig.get_config_var("MULTIARCH") / "fcitx5/suzu"
+if here.name == "linux" and (here / "settings/window.py").is_file():
+    relative = resources.relative_to(here.parent)
+    resources = Path("/usr") / relative
+    if not (resources / "pleroma.json").is_file():
+        resources = here.parent / "tmp/linux-stage/usr" / relative
+    sys.path.insert(0, str(here / "settings"))
+else:
+    sys.path.insert(0, str(resources / "settings"))
 
-gi.require_version("Gtk", "4.0")
-gi.require_version("Adw", "1")
-from gi.repository import Adw, Gio, GLib, Gtk
-
-CONFIG = "fcitx://config/addon/suzu"
-GROUPS = (
-    ("输入", (
-        ("Simplified", "简体中文", "关闭后使用繁体中文"),
-        ("LocalAI", "本地 AI 重排", "使用已导入的模型调整候选顺序。没有模型时保留普通拼音候选。"),
-    )),
-    ("候选窗", (
-        ("Horizontal", "横排候选", "关闭后纵向排列"),
-        ("Comments", "拼音注释", "显示词库提供的候选注释"),
-    )),
-)
-
-
-def call(method, params):
-    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
-    return bus.call_sync("org.fcitx.Fcitx5", "/controller", "org.fcitx.Fcitx.Controller1",
-                         method, params, None, Gio.DBusCallFlags.NO_AUTO_START, 2000, None).unpack()
-
-
-def read_settings():
-    values, _ = call("GetConfig", GLib.Variant("(s)", (CONFIG,)))
-    return {name: values[name] == "True" for _, rows in GROUPS for name, _, _ in rows}
-
-
-def write_setting(name, enabled):
-    # Only change the selected switch. Fcitx persists and applies the update.
-    patch = GLib.Variant("a{sv}", {name: GLib.Variant("s", "True" if enabled else "False")})
-    call("SetConfig", GLib.Variant("(sv)", (CONFIG, patch)))
-
-
-class Window(Adw.ApplicationWindow):
-    def __init__(self, app):
-        super().__init__(application=app, title="Suzu 设置", default_width=490, default_height=525)
-        self.set_icon_name("fcitx-suzu")
-        self.view = Adw.ToolbarView()
-        self.view.add_top_bar(Adw.HeaderBar())
-        self.set_content(self.view)
-        self.load()
-
-    def load(self):
-        try:
-            values = read_settings()
-        except (GLib.Error, KeyError):
-            status = Adw.StatusPage(title="无法读取 Suzu 设置", icon_name="fcitx-suzu",
-                                    description="请确认 Fcitx 5 已运行，且已添加 Suzu 拼音。")
-            retry = Gtk.Button(label="重试", halign=Gtk.Align.CENTER, css_classes=["pill"])
-            retry.connect("clicked", lambda _: self.load())
-            status.set_child(retry)
-            self.view.set_content(status)
-            return
-
-        page = Adw.PreferencesPage()
-        for title, options in GROUPS:
-            group = Adw.PreferencesGroup(title=title)
-            for name, label, detail in options:
-                row = Adw.SwitchRow(title=label, subtitle=detail, active=values[name])
-                row.connect("notify::active", self.changed, name)
-                group.add(row)
-            page.add(group)
-        self.overlay = Adw.ToastOverlay(child=page)
-        self.view.set_content(self.overlay)
-
-    def changed(self, row, _prop, name):
-        try:
-            write_setting(name, row.get_active())
-        except GLib.Error:
-            self.load()
-            if self.view.get_content() == self.overlay:
-                self.overlay.add_toast(Adw.Toast(title="保存失败，已重新读取设置"))
+from window import Adw, Window
+from controls import read_settings, write_setting
+from backend import Backend
 
 
 def activate(app):
-    window = app.get_active_window() or Window(app)
+    window = app.get_active_window()
+    if not window:
+        try:
+            window = Window(app, Backend(resources))
+        except (OSError, ValueError, AttributeError) as error:
+            window = Adw.ApplicationWindow(application=app, title="Suzu 设置",
+                                           default_width=520, default_height=350)
+            view = Adw.ToolbarView()
+            view.add_top_bar(Adw.HeaderBar())
+            view.set_content(Adw.StatusPage(title="无法加载 Suzu 设置", icon_name="fcitx-suzu",
+                                           description="请安装新版 fcitx5-suzu 并检查数据目录权限。\n" +
+                                                       str(error)))
+            window.set_content(view)
     window.present()
 
 

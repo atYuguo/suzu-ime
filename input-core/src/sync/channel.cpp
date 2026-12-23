@@ -322,6 +322,25 @@ int rank_v6(const unsigned char * b) {
     return 0;
 }
 
+#if defined(SUZU_FCITX5)
+// The settings application grants LAN access separately from Internet access.
+// Apply the same restriction to stored addresses and incoming connections.
+bool private_endpoint(const sockaddr * sa) {
+    uint32_t v4;
+    if (sa->sa_family == AF_INET6) {
+        const auto & a = reinterpret_cast<const sockaddr_in6 *>(sa)->sin6_addr;
+        if (!IN6_IS_ADDR_V4MAPPED(&a))
+            return IN6_IS_ADDR_LOOPBACK(&a) || IN6_IS_ADDR_LINKLOCAL(&a) || (a.s6_addr[0] & 0xfe) == 0xfc;
+        std::memcpy(&v4, a.s6_addr + 12, sizeof v4);
+    } else if (sa->sa_family == AF_INET) {
+        v4 = reinterpret_cast<const sockaddr_in *>(sa)->sin_addr.s_addr;
+    } else return false;
+    v4 = ntohl(v4);
+    return (v4 >> 24) == 10 || (v4 >> 24) == 127 || (v4 >> 20) == 0xac1 ||
+           (v4 >> 16) == 0xc0a8 || (v4 >> 16) == 0xa9fe;
+}
+#endif
+
 int rank_of(const sockaddr * sa) {
     if (sa->sa_family == AF_INET)
         return rank_v4(ntohl(reinterpret_cast<const sockaddr_in *>(sa)->sin_addr.s_addr));
@@ -344,6 +363,9 @@ int address_rank(const std::string & numeric_ip) {
 std::vector<std::string> resolve_addresses(const std::string & host, int port, std::string * err) {
     net_init();
     addrinfo hints{};
+#if defined(SUZU_FCITX5)
+    hints.ai_flags = AI_NUMERICHOST;
+#endif
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     addrinfo * res = nullptr;
@@ -371,6 +393,9 @@ std::vector<std::string> resolve_addresses(const std::string & host, int port, s
 std::unique_ptr<TcpStream> tcp_connect(const std::string & host, int port, int timeout_ms, std::string * err) {
     net_init();
     addrinfo hints{};
+#if defined(SUZU_FCITX5)
+    hints.ai_flags = AI_NUMERICHOST;
+#endif
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     addrinfo * res = nullptr;
@@ -384,6 +409,9 @@ std::unique_ptr<TcpStream> tcp_connect(const std::string & host, int port, int t
                      [](const addrinfo * x, const addrinfo * y) { return rank_of(x->ai_addr) < rank_of(y->ai_addr); });
     std::unique_ptr<TcpStream> out;
     for (addrinfo * a : addrs) {
+#if defined(SUZU_FCITX5)
+        if (!private_endpoint(a->ai_addr)) continue;
+#endif
         if (out) break;
         sock_t s = ::socket(a->ai_family, a->ai_socktype, a->ai_protocol);
         if (s == SUZU_BAD_SOCK) continue;
@@ -441,6 +469,10 @@ bool TcpListener::listen(int port, std::string * err) {
             sockaddr_in a{};
             a.sin_family = AF_INET;
             a.sin_addr.s_addr = htonl(INADDR_ANY);
+#if defined(SUZU_FCITX5)
+            // Ephemeral port requests are reserved for local integration tests.
+            if (!port) a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+#endif
             a.sin_port = htons(static_cast<uint16_t>(port));
             rc = ::bind(s, reinterpret_cast<sockaddr *>(&a), sizeof a);
         }
@@ -464,6 +496,9 @@ bool TcpListener::listen(int port, std::string * err) {
         sock_ = intptr_t(s);
         return true;
     };
+#if defined(SUZU_FCITX5)
+    if (!port) return try_bind(AF_INET);
+#endif
     if (try_bind(AF_INET6)) return true;
     if (!in_use && try_bind(AF_INET)) return true;
     if (err) *err = in_use ? "端口被占用" : "无法监听端口";
@@ -473,8 +508,16 @@ bool TcpListener::listen(int port, std::string * err) {
 std::unique_ptr<TcpStream> TcpListener::accept(int timeout_ms) {
     if (sock_ == intptr_t(SUZU_BAD_SOCK)) return nullptr;
     if (wait_sock(S(sock_), false, timeout_ms) <= 0) return nullptr;
-    sock_t c = ::accept(S(sock_), nullptr, nullptr);
+    sockaddr_storage peer{};
+    socklen_t size = sizeof peer;
+    sock_t c = ::accept(S(sock_), reinterpret_cast<sockaddr *>(&peer), &size);
     if (c == SUZU_BAD_SOCK) return nullptr;
+#if defined(SUZU_FCITX5)
+    if (!private_endpoint(reinterpret_cast<sockaddr *>(&peer))) {
+        SUZU_CLOSE(c);
+        return nullptr;
+    }
+#endif
     if (!set_nonblock(c)) {
         SUZU_CLOSE(c);
         return nullptr;

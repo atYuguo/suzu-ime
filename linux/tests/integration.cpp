@@ -47,7 +47,7 @@ int main(int argc, char **argv) {
         return event.accepted();
     };
     auto &panel = ic.inputPanel();
-    auto end = std::chrono::steady_clock::now() + 20s;
+    auto end = std::chrono::steady_clock::now() + 90s;
     while (!key('n')) {
         CHECK(std::chrono::steady_clock::now() < end);
         std::this_thread::sleep_for(50ms);

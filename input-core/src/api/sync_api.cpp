@@ -29,12 +29,12 @@ namespace st = suzu::input::settings;
 
 class DesktopHost final : public sy::Host {
 public:
-    explicit DesktopHost(SuzuCore * core) : core_(core) {}
+    DesktopHost(SuzuCore * core, const std::string & dir) : dir_(dir), core_(core) {}
 
     bool export_userdb(std::string * snapshot, std::string * err) override {
         if (!rime_sync(err)) return false;
-        const SuzuStatus s = sy::read_own_snapshot(core_->user_data_dir, suzu::input::dicts::main_dict(), snapshot);
-        if (s == SUZU_E_NOT_FOUND) {   // 还没打过字，没有用户词典：只收不发
+        const SuzuStatus s = sy::read_own_snapshot(dir_, suzu::input::dicts::main_dict(), snapshot);
+        if (s == SUZU_E_NOT_FOUND || (!core_ && s == SUZU_E_NOT_READY)) {   // 尚未生成本机快照：只收不发
             snapshot->clear();
             return true;
         }
@@ -46,16 +46,16 @@ public:
     }
 
     bool import_userdb(const std::string & peer_id, const std::string & snapshot, std::string * err) override {
-        if (sy::stage_peer_snapshot(core_->user_data_dir, peer_id, suzu::input::dicts::main_dict(), snapshot, err) != SUZU_OK)
+        if (sy::stage_peer_snapshot(dir_, peer_id, suzu::input::dicts::main_dict(), snapshot, err) != SUZU_OK)
             return false;
         return rime_sync(err);
     }
 
-    std::string export_config() override { return st::export_shared(core_->user_data_dir, st::kDesktop); }
+    std::string export_config() override { return st::export_shared(dir_, st::kDesktop); }
 
     bool import_config(const std::string & config, std::string * applied, std::string * err) override {
         std::vector<std::string> keys;
-        const SuzuStatus s = st::import_shared(core_->user_data_dir, config, st::kDesktop, &keys);
+        const SuzuStatus s = st::import_shared(dir_, config, st::kDesktop, &keys);
         if (s != SUZU_OK) {
             *err = "写不进设置";
             return false;
@@ -70,45 +70,48 @@ public:
     }
 
     bool export_cold(std::string * out, std::string * err) override {
-        return sy::export_cold_state(core_->user_data_dir, out, err);
+        return sy::export_cold_state(dir_, out, err);
     }
 
     bool import_cold(const std::string & data, std::string * err) override {
         bool ok = false;
 #if defined(SUZU_HAS_AI)
         // 与删词、置顶共用文件锁：合并写盘期间快捷键改表不会用旧表覆盖，写完随即刷新共享表
-        suzu::addons::update_cold_word_file(core_->user_data_dir, [&] {
+        suzu::addons::update_cold_word_file(dir_, [&] {
             bool changed = false;
-            ok = sy::merge_cold_state(core_->user_data_dir, data, &changed, err);
+            ok = sy::merge_cold_state(dir_, data, &changed, err);
             return ok && changed;
         });
 #else
         bool changed = false;
-        ok = sy::merge_cold_state(core_->user_data_dir, data, &changed, err);
+        ok = sy::merge_cold_state(dir_, data, &changed, err);
 #endif
         return ok;
     }
 
     bool export_mapping(std::string * out, std::string * err) override {
-        return sy::export_mapping(core_->user_data_dir, out, err);
+        return sy::export_mapping(dir_, out, err);
     }
 
     bool import_mapping(const std::string & data, std::string * err) override {
-        return sy::merge_mapping(core_->user_data_dir, data, err);
+        return sy::merge_mapping(dir_, data, err);
     }
 
     bool export_recent(std::string * out, std::string * err) override {
-        return sy::export_recent_words(core_->user_data_dir, out, err);
+        return sy::export_recent_words(dir_, out, err);
     }
 
     bool import_recent(const std::string & data, std::string * err) override {
         bool changed = false;
-        return sy::merge_recent_words(core_->user_data_dir, data, &changed, err);
+        return sy::merge_recent_words(dir_, data, &changed, err);
     }
 
 private:
     // Rime 的同步在维护线程上异步进行：发起后等它结束（快照写完、合并完）才返回
     bool rime_sync(std::string * err) {
+        // Fcitx settings shares only on-disk snapshots. Its separate, offline
+        // worker owns the live Rime database and performs the requested merge.
+        if (!core_) return true;
         using namespace std::chrono;
         const auto deadline = steady_clock::now() + minutes(5);
         SuzuStatus s;
@@ -134,6 +137,7 @@ private:
         return true;
     }
 
+    const std::string dir_;
     SuzuCore * core_;
 };
 
@@ -144,24 +148,36 @@ struct SuzuSync {
     std::unique_ptr<sy::Service> service;
 };
 
-extern "C" SuzuStatus suzu_sync_create(SuzuCore * core, const char * device_name, const char * platform,
+static SuzuStatus create_sync(SuzuCore * core, const char * dir, const char * device_name, const char * platform,
                                        SuzuSyncCallback callback, void * user_data, SuzuSync ** out) {
     if (out) *out = nullptr;
-    if (!core || !out) return SUZU_E_INVALID_ARGUMENT;
+    if (!dir || !*dir || !out) return SUZU_E_INVALID_ARGUMENT;
     try {
         auto s = std::make_unique<SuzuSync>();
-        s->host = std::make_unique<DesktopHost>(core);
+        s->host = std::make_unique<DesktopHost>(core, dir);
         sy::HelloInfo me{device_name ? device_name : "", platform ? platform : ""};
         auto emit = [callback, user_data](const std::string & event, const std::string & detail) {
             if (callback) callback(user_data, event.c_str(), detail.c_str());
         };
-        s->service = std::make_unique<sy::Service>(core->user_data_dir, me, *s->host, emit);
+        s->service = std::make_unique<sy::Service>(dir, me, *s->host, emit);
         *out = s.release();
         return SUZU_OK;
     } catch (...) {
         return SUZU_E_INTERNAL;
     }
 }
+
+extern "C" SuzuStatus suzu_sync_create(SuzuCore * core, const char * device_name, const char * platform,
+                                       SuzuSyncCallback callback, void * user_data, SuzuSync ** out) {
+    return create_sync(core, core ? core->user_data_dir.c_str() : nullptr, device_name, platform, callback, user_data, out);
+}
+
+#if defined(SUZU_FCITX5)
+extern "C" SUZU_CORE_API SuzuStatus suzu_sync_create_fcitx5(const char * dir, const char * device_name,
+                                                           SuzuSyncCallback callback, SuzuSync ** out) {
+    return create_sync(nullptr, dir, device_name, "linux", callback, nullptr, out);
+}
+#endif
 
 extern "C" void suzu_sync_destroy(SuzuSync * sync) {
     if (!sync) return;

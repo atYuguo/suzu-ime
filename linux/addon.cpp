@@ -22,6 +22,10 @@ FCITX_CONFIGURATION_CLASS(SuzuConfig,
     Option<bool> simplified{this, "Simplified", "简体中文", true};
     Option<bool> horizontal{this, "Horizontal", "横排候选", true};
     Option<bool> comments{this, "Comments", "显示拼音注释", true};
+    Option<bool> badge{this, "Badge", "显示本地 AI 状态", true};
+    Option<bool> clientPreedit{this, "ClientPreedit", "在应用中显示输入码", true};
+    Option<bool> emoji{this, "Emoji", "表情候选", true};
+    Option<bool> asciiPunct{this, "AsciiPunct", "英文标点", false};
 )
 
 constexpr char configPath[] = "conf/suzu.conf";
@@ -181,7 +185,8 @@ private:
         if (current_.get() != ic) forget(current_.get());
         current_ = ic->watch();
         Response r{};
-        auto status = client_.call({Op::Activate, *config_.ai, *config_.simplified}, r);
+        auto status = client_.call({Op::Activate, *config_.ai, *config_.simplified,
+                                    *config_.emoji, *config_.asciiPunct}, r);
         ready_ = status == Status::Ready;
         if (status == Status::Deploying) {
             deployTimer_->setNextInterval(150000);
@@ -213,10 +218,10 @@ private:
         if (*r.preedit) {
             Text preedit(r.preedit, {TextFormatFlag::Underline, TextFormatFlag::DontCommit});
             preedit.setCursor(byteCursor(r.preedit, r.caret));
-            if (ic->capabilityFlags().test(CapabilityFlag::Preedit)) panel.setClientPreedit(preedit);
+            if (*config_.clientPreedit && ic->capabilityFlags().test(CapabilityFlag::Preedit)) panel.setClientPreedit(preedit);
             else panel.setPreedit(preedit);
         }
-        if (r.count && *config_.ai) {
+        if (r.count && *config_.ai && *config_.badge) {
             if (r.ai == SUZU_AI_READY) panel.setAuxDown(Text("本地 AI"));
             else if (r.ai == SUZU_AI_LOADING) panel.setAuxDown(Text("本地模型加载中"));
             else panel.setAuxDown(Text("本地 AI 未就绪，使用拼音候选"));

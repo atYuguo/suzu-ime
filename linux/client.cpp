@@ -12,7 +12,7 @@ namespace suzu::fcitx5 {
 using namespace std::chrono;
 
 Client::Client(std::string worker) : path_(std::move(worker)) {}
-Client::~Client() { stop(); }
+Client::~Client() { stop(true); }
 
 bool Client::start() {
     if (path_.empty() || path_[0] != '/') return false;
@@ -43,12 +43,13 @@ bool Client::start() {
     return ok;
 }
 
-void Client::stop() {
+void Client::stop(bool shutdown) {
     if (fd_ < 0) return;
     close(fd_);
     fd_ = -1;
-    // Give the child a bounded window to finalize its dictionaries.
-    for (int i = 0; i < 20; ++i) {
+    // On normal shutdown allow Frost and the inference pool time to finalize.
+    // Keep the short recovery bound for a failed interactive request.
+    for (int i = 0; i < (shutdown ? 400 : 20); ++i) {
         const auto result = waitpid(pid_, nullptr, WNOHANG);
         if (result == pid_ || (result < 0 && errno == ECHILD)) return;
         usleep(5000);
