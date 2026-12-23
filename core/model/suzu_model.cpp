@@ -8,6 +8,10 @@
 #include <cstring>
 #include <thread>
 
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <time.h>
+#endif
+
 #if defined(__APPLE__)
 #include <Accelerate/Accelerate.h>
 #include <mach/mach.h>
@@ -485,7 +489,20 @@ int SuzuModel::select_threads(const ModelOptions & opt, int n_tokens) {
 }
 
 int SuzuModel::decode_batch(const llama_batch & batch) {
-    const int target = select_threads(opt_, batch.n_tokens);
+    int target = select_threads(opt_, batch.n_tokens);
+#if defined(__linux__) && !defined(__ANDROID__)
+    // Sample only this inference thread. Do not read other processes or
+    // system-wide load. Adjust the existing pool without reloading weights.
+    const bool adapt = opt_.adapt_threads && !on_gpu_ && opt_.n_threads > 1;
+    DecodeThreads::Clock::time_point start;
+    timespec before{};
+    bool measured = false;
+    if (adapt) {
+        start = DecodeThreads::Clock::now();
+        target = decode_threads_.select(target, start);
+        measured = !clock_gettime(CLOCK_THREAD_CPUTIME_ID, &before);
+    }
+#endif
     if (target != active_threads_) {
         llama_set_n_threads(ctx_, target, target);
         active_threads_ = target;
@@ -493,7 +510,17 @@ int SuzuModel::decode_batch(const llama_batch & batch) {
 #if defined(__APPLE__)
     PoolQosBoost boost(pool_threads_);
 #endif
-    return decode(ctx_, batch);
+    const int result = decode(ctx_, batch);
+#if defined(__linux__) && !defined(__ANDROID__)
+    timespec after{};
+    if (measured && !result && !clock_gettime(CLOCK_THREAD_CPUTIME_ID, &after)) {
+        const auto end = DecodeThreads::Clock::now();
+        const auto cpu = std::chrono::seconds(after.tv_sec - before.tv_sec) +
+                         std::chrono::nanoseconds(after.tv_nsec - before.tv_nsec);
+        decode_threads_.observe(end, end - start, cpu);
+    }
+#endif
+    return result;
 }
 
 void SuzuModel::reset() {

@@ -1,4 +1,5 @@
 #include "suzu_core.h"
+#include "model/decode_threads.h"
 #include "runtime/engine.h"
 
 #include <atomic>
@@ -15,6 +16,18 @@ using Clock = std::chrono::steady_clock;
 
 int main(int argc, char **argv) {
     CHECK(argc == 3);
+    // CPU-bound work keeps its thread budget. Preemption temporarily
+    // reduces it, for this model only, then the original cap is restored.
+    suzu::DecodeThreads threads, other;
+    const auto now = Clock::now();
+    threads.observe(now, 100ms, 90ms);
+    threads.observe(now, 30ms, 2ms);
+    CHECK(threads.select(3, now) == 3);
+    threads.observe(now, 80ms, 25ms);
+    CHECK(threads.select(3, now + 1s) == 1 && other.select(3, now) == 3);
+    threads.observe(now + 1s, 50ms, 10ms);
+    CHECK(threads.select(3, now + 2s) == 1 && threads.select(3, now + 3s) == 3);
+    CHECK(threads.select(1, now + 3s) == 1);
     std::atomic<int> notice{0};
     SuzuCoreConfig config;
     SUZU_STRUCT_INIT(SuzuCoreConfig, config);

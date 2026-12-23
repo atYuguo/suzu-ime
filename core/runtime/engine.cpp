@@ -1646,9 +1646,9 @@ namespace {
 
 std::string model_pool_key(const std::string & path, const std::string & vocab, const ModelOptions & o) {
     char opts[160];
-    std::snprintf(opts, sizeof opts, "|%d|%d|%d|%d|%d|%d|%d|%d|%d", o.n_threads, o.small_batch_threads,
+    std::snprintf(opts, sizeof opts, "|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d", o.n_threads, o.small_batch_threads,
                   o.max_candidates, o.gen_beam, o.repack ? 1 : 0, o.poll, o.identify_model ? 1 : 0, o.context_slots,
-                  o.use_gpu ? 1 : 0);
+                  o.use_gpu ? 1 : 0, o.adapt_threads ? 1 : 0);
     return path + '\t' + vocab + opts;
 }
 
@@ -1852,6 +1852,7 @@ void Engine::do_load(const EngineConfig & cfg) {
     if (hw > 1 && (unsigned)mo.n_threads > hw - 1) mo.n_threads = (int)hw - 1;
     // 组合且同时算、线程对半分：两个模型各用一半，总线程数不变
     if (plan.fused && cfg.fusion_schedule == 1) mo.n_threads = std::max(1, mo.n_threads / 2);
+    mo.adapt_threads = plan.fused && cfg.refresh_fused() && cfg.fusion_schedule == 1;
     mo.small_batch_threads = cfg.small_batch_threads > 0 ? std::min(cfg.small_batch_threads, mo.n_threads) : 0;
     mo.max_candidates = cfg.max_candidates;
     mo.gen_beam = cfg.lexicon_dir.empty() ? 0 : std::max(0, cfg.gen_beam);
