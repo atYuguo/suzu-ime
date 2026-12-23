@@ -88,10 +88,12 @@ install(FILES ../assets/branding/source/app-icon.svg
 
 if(BUILD_TESTING)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
-  foreach(suite render panel)
+  foreach(suite render panel gallery)
     add_test(NAME suzu-${suite} COMMAND "${Python3_EXECUTABLE}" -I -B
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_${suite}.py")
   endforeach()
+  add_test(NAME suzu-appearance COMMAND "${Python3_EXECUTABLE}" -I -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_appearance.py" "$<TARGET_FILE:suzu_input_core>")
   add_executable(suzu-integration tests/integration.cpp)
   target_link_libraries(suzu-integration PRIVATE Fcitx5::Core)
   add_dependencies(suzu-integration suzu)

@@ -3,6 +3,7 @@ import threading
 from controls import (Adw, GLib, Gtk, Controls, box, button, combo, label, read_settings, row,
                       spin, toggle)
 from data_pages import DataPages
+from default_theme import install_default
 from models import ModelPages
 from appearance import Appearance
 
@@ -14,8 +15,8 @@ PAGES = (
     ("dicts", "词库", "accessories-dictionary-symbolic", "白霜 SCEL 拼音 导入"),
     ("mapping", "候选映射", "face-smile-symbolic", "自定义 表情 emoji"),
     ("workshop", "造词工坊", "document-edit-symbolic", "规则 YAML"),
-    ("appearance", "方寸绘境", "applications-graphics-symbolic", "候选窗 外观 字体 配色"),
-    ("gallery", "方寸画廊", "view-grid-symbolic", "主题 皮肤"),
+    ("appearance", "方寸绘境", "applications-graphics-symbolic", "候选窗 GNOME 自绘 扩展 外观 字体 配色 背景 挂件 边框"),
+    ("gallery", "方寸画廊", "view-grid-symbolic", "主题 皮肤 签名 导入 导出"),
     ("migration", "同步与迁移", "mail-send-receive-symbolic", "本地 导入 备份 恢复 用户词"),
     ("status", "状态与诊断", "preferences-system-symbolic", "隐私 联网 互联网 镜像 线路 重新部署"),
     ("about", "关于", "help-about-symbolic", "版本 更新 Hardened"),
@@ -121,6 +122,7 @@ class Window(Adw.ApplicationWindow, Controls, ModelPages, DataPages, Appearance)
         self.search.connect("search-changed", self.filter)
         self.search.connect("activate", lambda _: self.first_match())
         self.connect("close-request", self.close_requested)
+        self.guard(lambda: install_default(self.b.data, self.b.shared.parent / "themes"))
         self.show_page(self.current)
 
     def close_requested(self, *_):
@@ -166,7 +168,7 @@ class Window(Adw.ApplicationWindow, Controls, ModelPages, DataPages, Appearance)
         except (GLib.Error, KeyError):
             self.front = {}
         self.refresh_status()
-        if "Badge" not in self.front:
+        if "CustomPanel" not in self.front:
             g = self.group()
             row(g, "请升级并重启 Fcitx 5" if self.front else "无法连接 Fcitx 5",
                 "本机文件仍可管理。前端设置需要已启动的新版 Suzu 插件。",
@@ -263,7 +265,7 @@ class Window(Adw.ApplicationWindow, Controls, ModelPages, DataPages, Appearance)
     def about_page(self):
         g = self.group()
         status = Adw.StatusPage(title="Suzu 拼音", icon_name="fcitx-suzu",
-                                description="Hardened 2.3.0.1+local3  ·  Fcitx 5\nLinux x86_64")
+                                description="Hardened 2.3.0.1+local7  ·  Fcitx 5\nLinux x86_64")
         g.add(status)
         g = self.group("版本与许可")
         row(g, "Suzu IME", "GPL-3.0  ·  本机构建，通过本地 DEB 升级", button("检查版本", self.check_version))

@@ -55,6 +55,12 @@ def window_test(settings):
     win = app.get_active_window()
     assert win and win.get_title() == "Suzu 设置"
     assert not win.b.network()["internet"]
+    from gallery_library import Library
+    from theme_store import load_active
+    style, images = load_active(win.b.data)
+    assert (images / style["widgetImage"]).is_file() and style["backgroundScroll"]
+    library = Library(win.b.data)
+    assert library.active() == library.entries()[0].digest
 
     def tree(widget):
         yield widget
@@ -72,7 +78,21 @@ def window_test(settings):
         assert not errors, (tag, errors)
         if tag == "models":
             assert len(win.b.inventory()[0]) == 7
+        if tag == "gallery":
+            assert len(library.entries()) == 3 and all(e.signature for e in library.entries())
         if tag == "appearance":
+            tabs = next(w for w in tree(win) if isinstance(w, Adw.ToggleGroup))
+            assert tabs.get_n_toggles() == 7
+            for index in range(6, -1, -1):
+                tabs.set_active(index)
+                while GLib.MainContext.default().pending():
+                    GLib.MainContext.default().iteration(False)
+            assert not errors, errors
+            custom = next(w for w in tree(win) if isinstance(w, Adw.SwitchRow)
+                          and w.get_title() == "Suzu 自绘候选窗")
+            custom.set_active(False)
+            assert not settings["read_settings"]()["CustomPanel"]
+            custom.set_active(True)
             switch = next(w for w in tree(win) if isinstance(w, Adw.SwitchRow) and w.get_title() == "拼音注释")
             switch.set_active(False)
             assert not settings["read_settings"]()["Comments"]

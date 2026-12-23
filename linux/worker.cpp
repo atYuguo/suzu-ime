@@ -63,6 +63,12 @@ fs::path privateDirectory(bool importing) {
     if (flock(fd, LOCK_EX | LOCK_NB) || fchdir(fd)) return {};
 
     const auto resources = fs::read_symlink("/proc/self/exe").parent_path();
+    // Let settings distinguish a first-ever deployment from an upgrade. Theme
+    // installation and archive decoding never run inside the input worker.
+    if (!fs::exists(dir / "installation.yaml") && !fs::exists(dir / "appearance.json")) {
+        int marker = openat(fd, ".default-theme-pending", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (marker >= 0) close(marker);
+    }
     // local1/2 shipped a user patch that forces Luna. Only retire the exact
     // stock patch. Never overwrite a user's edits or move their dictionaries.
     const auto legacy = dir / "default.custom.yaml";

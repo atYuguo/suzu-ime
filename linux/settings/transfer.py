@@ -1,16 +1,19 @@
 """Explicit, cancellable Hardened downloads. The input worker never imports this module."""
 import http.client
+import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-from backend import verify
+from backend import atomic, verify
 
 SOURCES = ("huggingface.co", "hf-mirror.com")
 MIRRORS = ("download.suzu-ime.com", "mirror.suzu-ime.com")
 HOSTS = (*SOURCES, *MIRRORS, "github.com", "githubusercontent.com", "hf.co", "xethub.hf.co",
          "raw.githubusercontent.com", "api.github.com")
+GALLERY_ROOT = "https://raw.githubusercontent.com/1zumiii/suzu-gallery/main/"
+GALLERY_SETTING = "gallery_source.hardened"
 
 
 class Cancelled(Exception):
@@ -31,6 +34,40 @@ def endpoint(url):
     return host
 
 
+def gallery_relative(path):
+    return (isinstance(path, str) and len(path) <= 500 and ".." not in path
+            and re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*", path))
+
+
+def gallery_base(url):
+    """The only user-specified network endpoint. Never derive this from catalogue data."""
+    if not isinstance(url, str) or not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::443)?/[a-zA-Z0-9_./-]+", url):
+        raise ValueError("请填写不含凭据、查询参数和片段的 HTTPS 画廊地址")
+    parsed = urllib.parse.urlsplit(url)
+    host = parsed.hostname
+    if (not host or len(host) > 253 or "." not in host or host.endswith(".localhost")
+            or not host.rsplit(".", 1)[1][0:1].isalpha()
+            or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part) for part in host.split("."))
+            or not gallery_relative(parsed.path[1:]) or not parsed.path.endswith("/catalog.json")):
+        raise ValueError("请填写完整的 HTTPS 画廊地址，路径应以 /catalog.json 结尾")
+    return "https://" + host + parsed.path.removesuffix("catalog.json")
+
+
+def gallery_source(data):
+    from theme_store import read_file
+    try:
+        return gallery_base(read_file(data / GALLERY_SETTING, 1024).decode("ascii"))
+    except FileNotFoundError:
+        return GALLERY_ROOT
+
+
+def save_gallery_source(data, url):
+    if not url or gallery_base(url) == GALLERY_ROOT:
+        (data / GALLERY_SETTING).unlink(missing_ok=True)
+    else:
+        atomic(data / GALLERY_SETTING, url)
+
+
 class Transfer:
     def __init__(self, backend, cancel, progress):
         self.backend, self.cancel, self.progress = backend, cancel, progress
@@ -41,7 +78,23 @@ class Transfer:
         if self.cancel.is_set() or not self.backend.network()["internet"]:
             raise Cancelled("网络访问已关闭或操作已取消")
 
-    def open(self, url, offset=0, method="GET"):
+    def open_gallery(self, url):
+        """Allow relative paths only under the selected source, with no redirects."""
+        self.check()
+        if not self.backend.network()["gallery"]:
+            raise Cancelled("在线画廊尚未授权")
+        source = gallery_source(self.backend.data)
+        bases = [source]
+        if source == GALLERY_ROOT:
+            bases.extend(f"https://{host}/gallery/" for host in MIRRORS)
+        if not any(url.startswith(base) and gallery_relative(url[len(base):]) for base in bases):
+            raise ValueError("画廊地址与所选来源不符")
+        if source == GALLERY_ROOT:
+            return self.open(url, redirect=False)
+        headers = {"User-Agent": "Suzu-Hardened/Fcitx5", "Accept-Encoding": "identity"}
+        return self.opener.open(urllib.request.Request(url, headers=headers), timeout=15)
+
+    def open(self, url, offset=0, method="GET", *, redirect=True):
         headers = {"User-Agent": "Suzu-Hardened/Fcitx5", "Accept-Encoding": "identity"}
         if offset:
             headers["Range"] = f"bytes={offset}-"
@@ -52,7 +105,8 @@ class Transfer:
                 return self.opener.open(urllib.request.Request(url, headers=headers, method=method), timeout=15)
             except urllib.error.HTTPError as e:
                 with e:
-                    if method == "HEAD" or e.code not in (301, 302, 303, 307, 308) or not e.headers.get("Location"):
+                    if (not redirect or method == "HEAD" or e.code not in (301, 302, 303, 307, 308)
+                            or not e.headers.get("Location")):
                         raise
                     url = urllib.parse.urljoin(url, e.headers["Location"])
         raise ValueError("下载地址重定向次数过多")
