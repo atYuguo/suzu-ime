@@ -120,7 +120,9 @@ Status Client::call(Request req, Response &result) {
     if (cold && (req.op != Op::Activate || steady_clock::now() < retry_)) return Status::Failed;
     if ((!cold || start()) && sendPacket(fd_, req)) {
         pollfd pfd{fd_, POLLIN, 0};
-        const auto deadline = steady_clock::now() + (cold ? 600ms : 250ms);
+        // Recreating a Rime session after focus/reset can load the same
+        // dictionaries as the first activation. Keep key requests bounded.
+        const auto deadline = steady_clock::now() + (req.op == Op::Activate ? 600ms : 250ms);
         do {
             const auto left = ceil<milliseconds>(deadline - steady_clock::now()).count();
             if (left <= 0) break;

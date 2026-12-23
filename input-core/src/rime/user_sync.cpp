@@ -66,9 +66,19 @@ bool rime_core_is_maintaining(RimeCoreState * state) {
     if (!state) return false;
     RimeApi * api = rime_get_api();
     if (!api) return false;
+#if defined(SUZU_FCITX5)
+    // 附加词库的探测会话在 Rime 维护结束后才启动，还会持有 rime_mu。
+    // 此时让 Fcitx 继续轮询部署状态，避免激活超时中断待验证的词库。
+    if (state->dicts_busy.load()) return true;
+#endif
     // 与 deploy/sync 启动维护线程串行，避免读到正在赋值的维护状态。
     std::lock_guard<std::mutex> lock(state->rime_mu);
-    return api->is_maintenance_mode() != False;
+    if (api->is_maintenance_mode()) return true;
+#if defined(SUZU_FCITX5)
+    // 维护线程的结束通知可能刚刚启动了验证。
+    if (state->dicts_busy.load()) return true;
+#endif
+    return false;
 }
 
 }  // namespace suzu::input
