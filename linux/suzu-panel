@@ -1,0 +1,213 @@
+#!/usr/bin/python3 -I
+"""Offline compositor client. Only the two anonymous sockets ever carry input."""
+import ctypes as c
+import errno
+import os
+from pathlib import Path
+import resource
+import select
+import socket
+import struct
+import sys
+import time
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent / "settings"))
+os.umask(0o077)
+
+
+def connect_shell():
+    from gi.repository import Gio, GLib
+    address = os.environ.pop("DBUS_SESSION_BUS_ADDRESS")
+    if not address.startswith("unix:") or ";" in address:
+        raise ValueError
+    flags = Gio.DBusConnectionFlags
+    bus = Gio.DBusConnection.new_for_address_sync(
+        address, flags.AUTHENTICATION_CLIENT | flags.MESSAGE_BUS_CONNECTION, None, None)
+    try:
+        def query(method, name):
+            return bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                                 "org.freedesktop.DBus", method, GLib.Variant("(s)", (name,)),
+                                 None, Gio.DBusCallFlags.NO_AUTO_START, 900, None).unpack()[0]
+
+        # Pin the unique owner before passing the anonymous display endpoint.
+        owner = query("GetNameOwner", "org.gnome.Shell")
+        pid = query("GetConnectionUnixProcessID", owner)
+        if not Path(f"/proc/{pid}/exe").samefile("/usr/bin/gnome-shell"):
+            raise PermissionError
+        channel, peer = socket.socketpair()
+        with peer:
+            fds = Gio.UnixFDList.new()
+            index = fds.append(peer.fileno())
+            reply, _ = bus.call_with_unix_fd_list_sync(
+                owner, "/org/gnome/Shell/Extensions/SuzuPanel", "org.suzu.Panel1", "Attach",
+                GLib.Variant("(h)", (index,)), GLib.VariantType.new("(i)"),
+                Gio.DBusCallFlags.NO_AUTO_START, 1200, fds, None)
+            scale, = reply.unpack()
+        channel.settimeout(.2)
+        return channel, min(3, max(1, scale))
+    finally:
+        bus.close_sync(None)
+
+
+def isolate():
+    # Install the same restrictions as suzu-worker across all GLib threads
+    # after the local handoff and BEFORE signalling readiness to Fcitx.
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    libc = c.CDLL(None)
+    if libc.prctl(4, 0, 0, 0, 0) or libc.prctl(38, 1, 0, 0, 0):  # DUMPABLE, NO_NEW_PRIVS
+        raise PermissionError
+    sec = c.CDLL("libseccomp.so.2")
+    sec.seccomp_init.restype = c.c_void_p
+    ctx = c.c_void_p(sec.seccomp_init(0x7fff0000))  # SCMP_ACT_ALLOW
+    if not ctx:
+        raise PermissionError
+    try:
+        if sec.seccomp_attr_set(ctx, 4, 1):  # SCMP_FLTATR_CTL_TSYNC
+            raise PermissionError
+        for name in (b"socket", b"socketpair", b"connect", b"bind", b"listen", b"accept",
+                     b"accept4", b"io_uring_setup", b"execve", b"execveat"):
+            nr = sec.seccomp_syscall_resolve_name(name)
+            if nr < 0 or sec.seccomp_rule_add(ctx, 0x50000 | errno.EPERM, nr, 0):
+                raise PermissionError
+        if sec.seccomp_load(ctx):
+            raise PermissionError
+    finally:
+        sec.seccomp_release(ctx)
+
+
+def decode(message):
+    head, *fields = message.decode("utf-8").split("\0")
+    _, seq, *values = head.split()
+    numbers = list(map(int, values))
+    horizontal, caret, highlighted, previous, following, count = numbers[6:]
+    if not 0 <= count <= 16 or len(fields) != 2 + count * 3:
+        raise ValueError
+    items = [dict(label=fields[i], text=fields[i+1], comment=fields[i+2])
+             for i in range(2, len(fields), 3)]
+    return int(seq), numbers[:6], dict(
+        preedit=fields[0], ai=fields[1], candidates=items, highlighted=highlighted,
+        caret=caret, horizontal=bool(horizontal), previous=bool(previous), next=bool(following))
+
+
+def packet(seq, cursor, result=None):
+    # uint32 body size, then signed little-endian words, then unpremultiplied RGBA.
+    words = [seq & 0x7fffffff, *cursor]
+    pixels = b""
+    if result is not None:
+        image = result["image"]
+        if image.width * image.height > 4 * 1024 * 1024 or len(result["hits"]) > 18:
+            raise ValueError
+        words.extend([*image.size, *result["anchor"], len(result["hits"])])
+        for hit in result["hits"]:
+            words.extend(hit)
+        pixels = image.tobytes()
+    return struct.pack(f"<I{len(words)}i", len(words) * 4 + len(pixels), *words) + pixels
+
+
+class Scene:
+    def __init__(self, data, scale):
+        self.data = data
+        self.scale = scale
+        self.stamp = self.renderer = None
+
+    def draw(self, state, elapsed):
+        from render import Renderer
+        from theme_store import load_active
+        try:
+            props = (self.data / "appearance.json").stat()
+            stamp = (props.st_ino, props.st_mtime_ns)
+        except FileNotFoundError:
+            stamp = ()
+        if stamp != self.stamp:
+            self.renderer = Renderer(*load_active(self.data))
+            self.stamp = stamp
+        return self.renderer.render(state, elapsed_ms=elapsed, scale=self.scale, max_width=920*self.scale)
+
+
+def serve(parent, shell, scene):
+    seq = 0
+    state = wake = None
+    feedback = b""
+    parent.sendall(b"R")
+    while True:
+        delay = None if wake is None else max(0, wake - time.monotonic())
+        ready, _, _ = select.select([parent, shell], [], [], delay)
+        if parent in ready:
+            # Coalesce bursts (in particular press + release) before rasterizing.
+            while True:
+                msg = parent.recv(32768)
+                if not msg:
+                    return
+                if msg == b"H":
+                    shell.sendall(bytes(4))
+                    state = wake = None
+                    seq = 0
+                elif msg.startswith(b"M "):
+                    _, serial, *coords = msg.split()
+                    if state and seq == int(serial):
+                        cursor = list(map(int, coords))
+                        shell.sendall(packet(seq, cursor))
+                else:
+                    if state is None:
+                        start = time.monotonic()
+                    seq, cursor, state = decode(msg)
+                    wake = 0
+                if not select.select([parent], [], [], 0)[0]:
+                    break
+            msg = None
+        if shell in ready:
+            chunk = shell.recv(4096)
+            if not chunk:
+                return
+            feedback += chunk
+            while b"\n" in feedback:
+                line, feedback = feedback.split(b"\n", 1)
+                kind, serial, *args = line.split()
+                if state is None or int(serial) != seq & 0x7fffffff:
+                    continue
+                if kind == b"D":
+                    state = wake = None
+                    seq = 0
+                elif kind == b"V":
+                    state["hover"] = int(args[0])
+                    wake = 0
+                elif kind == b"C" and len(args) == 1:
+                    parent.sendall(f"C {seq} {int(args[0])}".encode())
+                elif kind == b"A":
+                    parent.sendall(f"A {seq}".encode())
+                else:
+                    return
+            if len(feedback) > 128:
+                return
+        if wake is not None and time.monotonic() >= wake:
+            now = time.monotonic()
+            result = scene.draw(state, int(1000 * (now - start)))
+            delay = result["delay"]
+            wake = now + max(.033, delay / 1000) if delay else None
+            # Prioritize a pending reset/focus loss over a late animation frame.
+            if not select.select([parent], [], [], 0)[0]:
+                shell.sendall(packet(seq, cursor, result))
+            else:
+                wake = 0
+            del result
+
+
+def main():
+    parent = socket.socket(fileno=0)
+    shell, scale = connect_shell()
+    isolate()
+    base = Path(os.getenv("XDG_DATA_HOME", ""))
+    data = (base if base.is_absolute() else Path.home() / ".local/share") / "suzu-fcitx5"
+    if data.exists():
+        st = data.lstat()
+        if data.is_symlink() or st.st_uid != os.geteuid() or st.st_mode & 0o077:
+            raise PermissionError
+    scene = Scene(data, scale)
+    scene.draw(dict(preedit="", candidates=[], caret=0, horizontal=True,
+                    highlighted=-1, previous=False, next=False, ai=""), 0)
+    serve(parent, shell, scene)
+
+
+if __name__ == "__main__":
+    main()

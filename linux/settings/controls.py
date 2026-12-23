@@ -26,7 +26,7 @@ def patch_config(values, uri=CONFIG):
 
 def read_settings():
     return {k: v == "True" for k, v in get_config(CONFIG).items() if k in ("Simplified", "LocalAI",
-            "Horizontal", "Comments", "Badge", "ClientPreedit", "Emoji", "AsciiPunct")}
+            "Horizontal", "CustomPanel", "Comments", "Badge", "ClientPreedit", "Emoji", "AsciiPunct")}
 
 
 def write_setting(name, enabled):
@@ -102,7 +102,50 @@ def contents(buf):
     return buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
 
 
+PANEL_UUID = "suzu-panel@local.suzu-ime"
+
+
+def shell_extension(method="GetExtensionInfo"):
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    return bus.call_sync("org.gnome.Shell", "/org/gnome/Shell", "org.gnome.Shell.Extensions",
+                         method, GLib.Variant("(s)", (PANEL_UUID,)), None,
+                         Gio.DBusCallFlags.NO_AUTO_START, 1000, None).unpack()[0]
+
+
 class Controls:
+    def extension_controls(self, group):
+        def refresh():
+            try:
+                info = shell_extension()
+            except GLib.Error:
+                info = None
+            state = info.get("state") if info else None
+            enabled = state == 1
+            can_enable = state in (2, 6) and info.get("type") == 1
+            status = {
+                1: "已启用。仅 Suzu 使用，其他输入法保持原样。",
+                2: "未启用。启用后可显示方寸绘境主题。",
+                3: "加载失败，请检查扩展管理器并重新登录。",
+                4: "当前扩展支持 GNOME Shell 50。",
+                6: "等待启用。若已开启，请检查 GNOME 扩展总开关。",
+                8: "正在启用…",
+            }.get(state, "安装后请注销并重新登录，让 GNOME 识别扩展。" if info is not None
+                  else "未连接 GNOME Shell 50，将使用 Fcitx 候选窗。")
+            item.set_subtitle(status)
+            enable.set_visible(can_enable)
+            retry.set_visible(not enabled)
+
+        def activate():
+            if not shell_extension("EnableExtension"):
+                raise ValueError("无法启用，请检查 GNOME 扩展总开关。")
+            GLib.timeout_add(500, refresh)
+            self.notify_core()
+
+        enable = button("启用扩展", lambda: self.guard(activate), "suggested-action")
+        retry = button("检查扩展状态", refresh, "flat", "view-refresh-symbolic")
+        item = row(group, "GNOME 桌面扩展", "", enable, retry)
+        refresh()
+
     def group(self, title="", description=""):
         g = Adw.PreferencesGroup(title=title, description=description)
         self.page.add(g)

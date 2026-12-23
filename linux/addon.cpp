@@ -1,4 +1,5 @@
 #include "client.h"
+#include "panel_client.h"
 #include "suzu_core.h"
 
 #include <dlfcn.h>
@@ -20,6 +21,7 @@ using namespace suzu::fcitx5;
 FCITX_CONFIGURATION_CLASS(SuzuConfig,
     Option<bool> ai{this, "LocalAI", "使用已安装的本地模型重排候选", false};
     Option<bool> simplified{this, "Simplified", "简体中文", true};
+    Option<bool> customPanel{this, "CustomPanel", "Suzu 自绘候选窗", true};
     Option<bool> horizontal{this, "Horizontal", "横排候选", true};
     Option<bool> comments{this, "Comments", "显示拼音注释", true};
     Option<bool> badge{this, "Badge", "显示本地 AI 状态", true};
@@ -30,10 +32,10 @@ FCITX_CONFIGURATION_CLASS(SuzuConfig,
 
 constexpr char configPath[] = "conf/suzu.conf";
 
-std::string workerPath() {
+std::string helperPath(const char *name) {
     Dl_info info{};
     if (!dladdr(configPath, &info) || !info.dli_fname) return {};
-    return (std::filesystem::path(info.dli_fname).parent_path() / "suzu/suzu-worker").string();
+    return (std::filesystem::path(info.dli_fname).parent_path() / "suzu" / name).string();
 }
 
 bool restricted(CapabilityFlags flags) {
@@ -104,7 +106,19 @@ private:
 
 class Engine final : public InputMethodEngine {
 public:
-    explicit Engine(Instance &instance) : client_(workerPath()) {
+    explicit Engine(Instance &instance) : client_(helperPath("suzu-worker")),
+        custom_(instance.eventLoop(), helperPath("suzu-panel"), [this](uint64_t serial, int action) {
+            auto *ic = current_.get();
+            if (!pending_ || generation_ != serial || !ic || !ic->hasFocus() ||
+                restricted(ic->capabilityFlags())) return;
+            if (action == PanelClient::Fallback) {
+                auto last = std::move(pending_);
+                native(ic, *last);
+                show(ic);
+            } else if (action == -1 && pending_->previous) perform(ic, {Op::Previous});
+            else if (action == -2 && pending_->next) perform(ic, {Op::Next});
+            else if (action >= 0 && action < pending_->count) perform(ic, {Op::Select, action});
+        }) {
         readAsIni(config_, configPath);
         deployTimer_ = instance.eventLoop().addTimeEvent(CLOCK_MONOTONIC, 0, 10000,
             [this](EventSourceTime *, uint64_t) {
@@ -113,6 +127,18 @@ public:
                 return true;
             });
         deployTimer_->setEnabled(false);
+        cursor_ = instance.watchEvent(EventType::InputContextCursorRectChanged,
+            EventWatcherPhase::PostInputMethod, [this](Event &event) {
+                auto *ic = static_cast<InputContextEvent &>(event).inputContext();
+                if (ic == current_.get() && pending_) custom_.move(*ic);
+            });
+        for (auto type : {EventType::InputContextFocusOut, EventType::InputContextDestroyed}) {
+            focus_.push_back(instance.watchEvent(type, EventWatcherPhase::PreInputMethod,
+                [this](Event &event) {
+                    if (static_cast<InputContextEvent &>(event).inputContext() == current_.get())
+                        hideCustom();
+                }));
+        }
         monitor_ = instance.watchEvent(EventType::InputContextCapabilityAboutToChange,
             EventWatcherPhase::PreInputMethod, [this](Event &event) {
                 auto &change = static_cast<CapabilityAboutToChangeEvent &>(event);
@@ -124,10 +150,12 @@ public:
     void reloadConfig() override {
         forget(current_.get());
         readAsIni(config_, configPath);
+        if (!*config_.customPanel) custom_.stop();
     }
     void setConfig(const RawConfig &raw) override {
         forget(current_.get());
         config_.load(raw, true);
+        if (!*config_.customPanel) custom_.stop();
         safeSaveAsIni(config_, configPath);
     }
 
@@ -164,9 +192,15 @@ private:
         ic->updateUserInterface(UserInterfaceComponent::InputPanel);
     }
 
+    void hideCustom() {
+        pending_.reset();
+        custom_.hide();
+    }
+
     void forget(InputContext *ic) {
         if (!ic || current_.get() != ic) return;
         deployTimer_->setEnabled(false);
+        hideCustom();
         current_.unwatch();
         ++generation_;
         if (ready_) {
@@ -183,6 +217,8 @@ private:
         // Expired input contexts must also invalidate callbacks held by the UI.
         ++generation_;
         if (current_.get() != ic) forget(current_.get());
+        hideCustom();
+        if (*config_.customPanel) custom_.start();
         current_ = ic->watch();
         Response r{};
         auto status = client_.call({Op::Activate, *config_.ai, *config_.simplified,
@@ -213,32 +249,73 @@ private:
         const auto version = ++generation_;
         if (*r.commit) ic->commitString(r.commit);
         if (version != generation_ || current_.get() != ic) return r.handled;
-        auto &panel = ic->inputPanel();
-        panel.reset();
-        if (*r.preedit) {
-            Text preedit(r.preedit, {TextFormatFlag::Underline, TextFormatFlag::DontCommit});
-            preedit.setCursor(byteCursor(r.preedit, r.caret));
-            if (*config_.clientPreedit && ic->capabilityFlags().test(CapabilityFlag::Preedit)) panel.setClientPreedit(preedit);
-            else panel.setPreedit(preedit);
-        }
-        if (r.count && *config_.ai && *config_.badge) {
-            if (r.ai == SUZU_AI_READY) panel.setAuxDown(Text("本地 AI"));
-            else if (r.ai == SUZU_AI_LOADING) panel.setAuxDown(Text("本地模型加载中"));
-            else panel.setAuxDown(Text("本地 AI 未就绪，使用拼音候选"));
-        }
-        if (r.count) {
-            panel.setCandidateList(std::make_unique<Page>(r, config_, [this, version](Request q) {
-                auto *focused = current_.get();
-                if (version == generation_ && focused && focused->hasFocus() &&
-                    !restricted(focused->capabilityFlags())) perform(focused, q);
-            }));
+        ic->inputPanel().reset();
+        pending_.reset();
+        if ((*r.preedit || r.count) && *config_.customPanel && ic->hasFocus() &&
+            !restricted(ic->capabilityFlags()) && custom_.present(*ic, version, serialize(ic, r))) {
+            std::memset(r.commit, 0, sizeof r.commit);
+            pending_ = std::make_unique<Response>(r);
+            preedit(ic, r, true);
+        } else {
+            custom_.hide();
+            native(ic, r);
         }
         show(ic);
         return r.handled;
     }
 
+    const char *badge(const Response &r) const {
+        if (!r.count || !*config_.ai || !*config_.badge) return "";
+        if (r.ai == SUZU_AI_READY) return "本地 AI";
+        if (r.ai == SUZU_AI_LOADING) return "本地模型加载中";
+        return "本地 AI 未就绪，使用拼音候选";
+    }
+
+    // NUL-separated UTF-8 fields. Never include commits, raw keys, application
+    // identity, surrounding text, or annotations hidden in the settings.
+    std::string serialize(InputContext *ic, const Response &r) const {
+        using std::to_string;
+        std::string state = to_string(*config_.horizontal) + " " + to_string(byteCursor(r.preedit, r.caret))
+            + " " + to_string(r.highlighted) + " " + to_string(r.previous) + " " + to_string(r.next)
+            + " " + to_string(r.count);
+        auto field = [&state](const char *s) { state += '\0'; state += s; };
+        field(*config_.clientPreedit && ic->capabilityFlags().test(CapabilityFlag::Preedit) ? "" : r.preedit);
+        field(badge(r));
+        for (int i = 0; i < r.count; i++) {
+            field(r.candidates[i].label);
+            field(r.candidates[i].text);
+            field(*config_.comments ? r.candidates[i].comment : "");
+        }
+        return state;
+    }
+
+    void preedit(InputContext *ic, const Response &r, bool custom) {
+        if (!*r.preedit) return;
+        Text text(r.preedit, {TextFormatFlag::Underline, TextFormatFlag::DontCommit});
+        text.setCursor(byteCursor(r.preedit, r.caret));
+        if (*config_.clientPreedit && ic->capabilityFlags().test(CapabilityFlag::Preedit))
+            ic->inputPanel().setClientPreedit(text);
+        else if (!custom) ic->inputPanel().setPreedit(text);
+    }
+
+    void native(InputContext *ic, const Response &r) {
+        preedit(ic, r, false);
+        if (r.count) {
+            if (*badge(r)) ic->inputPanel().setAuxDown(Text(badge(r)));
+            ic->inputPanel().setCandidateList(std::make_unique<Page>(r, config_, [this, version = generation_](Request q) {
+                auto *focused = current_.get();
+                if (version == generation_ && focused && focused->hasFocus() &&
+                    !restricted(focused->capabilityFlags())) perform(focused, q);
+            }));
+        }
+    }
+
     SuzuConfig config_;
     Client client_;
+    PanelClient custom_;
+    std::unique_ptr<Response> pending_;
+    std::unique_ptr<HandlerTableEntry<EventHandler>> cursor_;
+    std::vector<std::unique_ptr<HandlerTableEntry<EventHandler>>> focus_;
     TrackableObjectReference<InputContext> current_;
     bool ready_ = false;
     uint64_t generation_ = 0;

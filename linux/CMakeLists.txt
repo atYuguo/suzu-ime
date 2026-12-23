@@ -59,7 +59,7 @@ set_target_properties(suzu-worker PROPERTIES INSTALL_RPATH "$ORIGIN")
 target_link_options(suzu_input_core PRIVATE -Wl,-z,defs)
 configure_file(default.custom.yaml default.custom.yaml COPYONLY)
 
-add_library(suzu MODULE addon.cpp client.cpp)
+add_library(suzu MODULE addon.cpp client.cpp panel_client.cpp)
 target_include_directories(suzu PRIVATE ../input-core/include)
 target_link_libraries(suzu PRIVATE Fcitx5::Core ${CMAKE_DL_LIBS})
 set_target_properties(suzu PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
@@ -74,6 +74,12 @@ install(TARGETS suzu-worker suzu_input_core DESTINATION "${addondir}/suzu")
 install(FILES ../models.json ../pleroma.json ../dicts.json default.custom.yaml DESTINATION "${addondir}/suzu")
 install(DIRECTORY "${CMAKE_BINARY_DIR}/rime" DESTINATION "${addondir}/suzu")
 install(DIRECTORY settings DESTINATION "${addondir}/suzu" FILES_MATCHING PATTERN "*.py" PATTERN "__pycache__" EXCLUDE)
+install(PROGRAMS suzu-panel DESTINATION "${addondir}/suzu")
+install(DIRECTORY gnome/ DESTINATION "${CMAKE_INSTALL_DATADIR}/gnome-shell/extensions" FILES_MATCHING
+        PATTERN "*.js" PATTERN "metadata.json")
+install(FILES ../assets/default-theme/cream-studio.zip ../assets/default-theme/cream-studio.json
+        ../macos/SuzuSettings/Resources/SakuraNap.zip ../macos/SuzuSettings/Resources/StarlitSnow.zip
+        DESTINATION "${addondir}/suzu/themes")
 install(PROGRAMS suzu-settings DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(FILES org.suzu.Fcitx5Settings.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
 install(DIRECTORY addon inputmethod DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5")
@@ -82,6 +88,10 @@ install(FILES ../assets/branding/source/app-icon.svg
 
 if(BUILD_TESTING)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  foreach(suite render panel)
+    add_test(NAME suzu-${suite} COMMAND "${Python3_EXECUTABLE}" -I -B
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_${suite}.py")
+  endforeach()
   add_executable(suzu-integration tests/integration.cpp)
   target_link_libraries(suzu-integration PRIVATE Fcitx5::Core)
   add_dependencies(suzu-integration suzu)
@@ -95,12 +105,12 @@ install(FILES ../LICENSE ../NOTICE.md README.md DESTINATION "${CMAKE_INSTALL_DAT
 install(FILES "${SUZU_LLAMA_DIR}/LICENSE" DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/fcitx5-suzu" RENAME LICENSE.llama)
 set(CPACK_GENERATOR DEB)
 set(CPACK_PACKAGE_NAME fcitx5-suzu)
-set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}+local3")
+set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}+local7")
 set(CPACK_PACKAGE_CONTACT "Suzu IME contributors")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Suzu Hardened offline Pinyin for Fcitx 5")
 set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 string(CONCAT CPACK_DEBIAN_PACKAGE_DEPENDS
-  "python3-gi, python3-cryptography, gir1.2-adw-1 (>= 1.6), gir1.2-gtk-4.0, librime-plugin-octagram, "
+  "python3-gi, python3-pil, python3-cryptography, libpangocairo-1.0-0, gir1.2-adw-1 (>= 1.7), gir1.2-gtk-4.0, librime-plugin-octagram, "
   "fcitx5 (>= 5.1.13), libfcitx5core7, libfcitx5config6, libfcitx5utils2, "
   "librime1t64 (>= 1.16.1), librime1t64 (<< 1.17), libopencc-data, libseccomp2, libstdc++6, libc6 (>= 2.34)")
 set(CPACK_STRIP_FILES ON)

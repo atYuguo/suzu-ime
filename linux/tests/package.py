@@ -130,7 +130,7 @@ def session(tmp):
             settings = runpy.run_path(str(launcher), run_name="suzu_settings")
         initial = settings["read_settings"]()
         assert initial == dict(LocalAI=False, Simplified=True, Horizontal=True, Comments=True,
-                               Badge=True, ClientPreedit=True, Emoji=True, AsciiPunct=False)
+                               Badge=True, CustomPanel=True, ClientPreedit=True, Emoji=True, AsciiPunct=False)
         settings["write_setting"]("Comments", False)
         settings["write_setting"]("Horizontal", False)
         assert settings["read_settings"]() == dict(initial, Comments=False, Horizontal=False)

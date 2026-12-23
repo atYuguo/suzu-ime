@@ -1,0 +1,227 @@
+"""Exercise the real GNOME extension on a private headless Wayland display.
+
+No desktop process, extension, config or active user's input is used. The
+instrumentation below is inserted ONLY into the temporary test installation.
+"""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+UUID = "suzu-panel@local.suzu-ime"
+ADDONS = "/usr/lib/x86_64-linux-gnu/fcitx5"
+
+PROBE = """
+        const path = GLib.get_home_dir() + '/';
+        GLib.file_set_contents(path + 'probe', JSON.stringify([this.seq, this.left,
+            this.top, this.width, this.height, this.frameCount = (this.frameCount || 0) + 1, this.hits.map(h => h[4])]));
+        if (GLib.file_test(path + 'select', GLib.FileTest.EXISTS)) {
+            const index = Number(fileText(path + 'select'));
+            const hit = this.hits.find(h => h[4] === index);
+            if (hit) {
+                GLib.unlink(path + 'select');
+                const [a, b, cw, ch] = hit;
+                const coords = [this.left + (a + cw / 2) * r, this.top + (b + ch / 2) * r];
+                this.send('C', this.hit({get_coords: () => coords}));
+            }
+        }
+"""
+
+
+def run(package):
+    with tempfile.TemporaryDirectory(prefix="suzu-shell-") as root:
+        home = Path(root)
+        if package.is_dir():
+            subprocess.run(["cmake", "--install", package], env={**os.environ, "DESTDIR": root},
+                           check=True, stdout=subprocess.DEVNULL)
+        else:
+            subprocess.run(["dpkg-deb", "-x", package, root], check=True)
+        extension = home / "usr/share/gnome-shell/extensions" / UUID / "extension.js"
+        script = extension.read_text()
+        script = script.replace("        this.seq = null;", """
+        GLib.file_set_contents(GLib.get_home_dir() + '/probe', '[]');
+        this.seq = null;""").replace("            actor.show();\n        }",
+                                      "            actor.show();\n        }\n" + PROBE)
+        script = script.replace("    enable() {", """    enable() {
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => {
+            Main.overview.hide();
+            const windows = global.get_window_actors().map(a => a.meta_window);
+            const app = windows.find(w => w.get_title() === 'Suzu synthetic test');
+
+            if (app)
+                Main.activateWindow(app);
+            return GLib.SOURCE_REMOVE;
+        });""")
+        extension.write_text(script)
+        cfg = home / ".config/fcitx5"
+        cfg.mkdir(parents=True)
+        (cfg / "profile").write_text(
+            "[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=suzu\n\n"
+            "[Groups/0/Items/0]\nName=keyboard-us\n\n[Groups/0/Items/1]\nName=suzu\n\n"
+            "[GroupOrder]\n0=Default\n")
+        env = dict(PATH="/usr/bin:/bin", HOME=root, LANG="C.UTF-8", XDG_RUNTIME_DIR=root,
+                   XDG_DATA_DIRS=root + "/usr/share:/usr/share", XDG_SESSION_TYPE="wayland",
+                   GSETTINGS_BACKEND="keyfile", GTK_A11Y="none", GSK_RENDERER="cairo",
+                   LIBGL_ALWAYS_SOFTWARE="1", WAYLAND_DISPLAY="wayland-suzu",
+                   FCITX_ADDON_DIRS=root + ADDONS + ":" + ADDONS)
+        subprocess.run(["dbus-run-session", "--", "python3", "-I", __file__, "--session", root],
+                       env=env, check=True, timeout=130)
+
+
+def session(home):
+    assert Path.home() == home == Path(os.environ["XDG_RUNTIME_DIR"])
+    import gi
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import GLib, Gio
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    context = GLib.MainContext.default()
+    name = "org.fcitx.Fcitx5"
+
+    def call(dest, path, iface, method, signature=None, args=()):
+        params = GLib.Variant(signature, args) if signature else None
+        return bus.call_sync(dest, path, iface, method, params, None,
+                             Gio.DBusCallFlags.NO_AUTO_START, 3000, None).unpack()
+
+    def wait(test, seconds=5):
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            while context.pending():
+                context.iteration(False)
+            if test():
+                return
+            time.sleep(.03)
+        raise TimeoutError
+
+    def owner(dest, proc):
+        if proc.poll() is not None:
+            raise RuntimeError("Service exited early")
+        try:
+            return call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                        "GetConnectionUnixProcessID", "(s)", (dest,))[0] == proc.pid
+        except GLib.Error:
+            return False
+
+    Gio.Settings.new("org.gnome.shell").set_string("welcome-dialog-last-shown-version", "99.0")
+    shell = subprocess.Popen(["gnome-shell", "--wayland", "--headless", "--no-x11",
+                              "--virtual-monitor", "1280x800", "--wayland-display", "wayland-suzu"])
+    fcitx = None
+    try:
+        wait(lambda: owner("org.gnome.Shell", shell), 16)
+        from gi.repository import Gtk
+        sys.path.insert(0, str(home / ADDONS[1:] / "suzu/settings"))
+        from controls import shell_extension
+        wait(lambda: shell_extension().get("state") in (1, 2, 6))
+        print("Detected extension", shell_extension()["state"], flush=True)
+        assert shell_extension("EnableExtension")
+        wait(lambda: shell_extension().get("state") in (1, 3))
+        assert shell_extension()["state"] == 1, shell_extension().get("error")
+        window = Gtk.Window(title="Suzu synthetic test", default_width=500, default_height=300)
+        window.set_child(Gtk.Entry())
+        window.present()
+        wait(window.get_mapped)
+        time.sleep(2.0)
+        fcitx = subprocess.Popen(["fcitx5", "-D", "-k", "--disable=all",
+                                  "--enable=keyboard,dbus,dbusfrontend,suzu"])
+        wait(lambda: owner(name, fcitx))
+        ic, _ = call(name, "/org/freedesktop/portal/inputmethod", "org.fcitx.Fcitx.InputMethod1",
+                     "CreateInputContext", "(a(ss))", ([("program", "suzu-test"), ("display", "wayland:")],))
+        iface = "org.fcitx.Fcitx.InputContext1"
+
+        def invoke(method, *args):
+            return call(name, ic, iface, method, *args)
+
+        def key(letter):
+            code = ord(letter) if isinstance(letter, str) else letter
+            ok = invoke("ProcessKeyEvent", "(uuubu)", (code, 0, 0, False, 0))[0]
+            invoke("ProcessKeyEvent", "(uuubu)", (code, 0, 0, True, 0))
+            return ok
+
+        def probe():
+            path = home / "probe"
+            return json.loads(path.read_bytes()) if path.exists() else []
+
+        commits = []
+        bus.signal_subscribe(name, iface, "CommitString", ic, None, 0,
+                             lambda *args: commits.append(args[5].unpack()[0]))
+        invoke("SetCapability", "(t)", ((1 << 24) | 2,))
+        invoke("FocusIn")
+        invoke("SetCursorRect", "(iiii)", (40, 30, 1, 20))
+        subprocess.run(["fcitx5-remote", "-s", "suzu"], check=True)
+        wait(lambda: key("n"), 80)
+
+        for letter in "ihao":
+            assert key(letter)
+        wait(lambda: probe() and -2 in probe()[-1])
+        before = probe()
+        assert before[3] > 100 and before[4] > 20
+        invoke("SetCursorRect", "(iiii)", (80, 60, 1, 20))
+        wait(lambda: probe()[1:3] != before[1:3])
+        (home / "select").write_text("-2")
+        invoke("SetCursorRect", "(iiii)", (80, 62, 1, 20))
+        wait(lambda: probe() and -1 in probe()[-1])
+        (home / "select").write_text("-1")
+        invoke("SetCursorRect", "(iiii)", (80, 63, 1, 20))
+        wait(lambda: probe() and -1 not in probe()[-1])
+        (home / "select").write_text("0")
+        invoke("SetCursorRect", "(iiii)", (80, 64, 1, 20))
+        wait(lambda: commits == ["你好"] and not probe())
+        from theme_store import read_theme
+        themes = home / ADDONS[1:] / "suzu/themes"
+        for stem in ("SakuraNap", "StarlitSnow", "cream-studio"):
+            read_theme(themes / (stem + ".zip")).apply(home / ".local/share/suzu-fcitx5")
+            for letter in "nihao":
+                assert key(letter)
+            wait(probe)
+            first = probe()
+            wait(lambda: probe() and probe()[-2] >= first[-2] + 3)
+            print("Animated", stem, probe()[3:5], flush=True)
+            assert key(0xff1b)
+            wait(lambda: not probe())
+        assert key("n")
+        wait(probe)
+        invoke("FocusOut")
+        wait(lambda: not probe())
+        time.sleep(.2)
+        assert not probe()
+        invoke("FocusIn")
+        assert key("n")
+        wait(probe)
+        invoke("SetCapability", "(t)", (2 | (1 << 36),))
+        wait(lambda: not probe())
+        assert not key("a")
+        invoke("SetCapability", "(t)", (2,))
+        assert key("a")
+        wait(probe)
+        assert key(0xff1b)
+        wait(lambda: not probe())
+        assert key("n")
+        wait(probe)
+        assert shell_extension("DisableExtension")
+        wait(lambda: shell_extension()["state"] != 1)
+        assert key("i") and key("h") and key("a") and key("o") and key(" ")
+        wait(lambda: commits == ["你好", "你好"])
+        invoke("FocusOut")
+        invoke("DestroyIC")
+        subprocess.run(["fcitx5-remote", "-e"], check=True)
+        fcitx.wait(timeout=5)
+        window.destroy()
+        print("GNOME Shell passed: display, cursor movement, paging, hit testing, hide, sensitive, fallback")
+    finally:
+        for proc in (fcitx, shell):
+            if proc and proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "--session":
+        session(Path(sys.argv[2]))
+    else:
+        run(Path(sys.argv[1]))
