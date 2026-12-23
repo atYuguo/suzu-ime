@@ -8,7 +8,10 @@ namespace suzu::fcitx5 {
 
 // One private SOCK_SEQPACKET pair per worker. Both ends ship in the same package.
 // No path, listening socket, process-wide environment values or app identifiers.
-enum class Op : int32_t { Activate, Clear, Key, Select, Previous, Next };
+enum class Op : int32_t { Activate, Clear, Key, Select, Previous, Next, Refresh };
+// Separate SOCK_SEQPACKET record, never a key response. Only the core's opaque
+// token crosses the socket until Fcitx asks for the updated page.
+struct RefreshNotice { int32_t token; };
 struct Request {
     Op op;
     int32_t value = 0;
@@ -40,6 +43,8 @@ struct Response {
         return true;
     }
 };
+
+static_assert(sizeof(RefreshNotice) < sizeof(Response));
 
 template<class T>
 bool receive(int fd, T &message) {

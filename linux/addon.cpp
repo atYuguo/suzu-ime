@@ -106,7 +106,11 @@ private:
 
 class Engine final : public InputMethodEngine {
 public:
-    explicit Engine(Instance &instance) : client_(helperPath("suzu-worker")),
+    explicit Engine(Instance &instance) : client_(instance.eventLoop(), helperPath("suzu-worker"), [this](int32_t token) {
+            auto *ic = current_.get();
+            if (ready_ && ic && ic->hasFocus() && !restricted(ic->capabilityFlags()) && *config_.ai)
+                perform(ic, {Op::Refresh, token});
+        }),
         custom_(instance.eventLoop(), helperPath("suzu-panel"), [this](uint64_t serial, int action) {
             auto *ic = current_.get();
             if (!pending_ || generation_ != serial || !ic || !ic->hasFocus() ||
@@ -246,6 +250,9 @@ private:
             forget(ic);
             return false;
         }
+        // The core vetoes late updates after edits, paging or a new session.
+        // A refresh is only allowed to replace an untouched candidate page.
+        if (request.op == Op::Refresh && (!r.handled || *r.commit || !*r.preedit)) return false;
         const auto version = ++generation_;
         if (*r.commit) ic->commitString(r.commit);
         if (version != generation_ || current_.get() != ic) return r.handled;

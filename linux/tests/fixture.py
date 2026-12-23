@@ -1,4 +1,5 @@
 """Minimal one-layer, zero-weight GPT-2 GGUF, for offline load/inference tests only."""
+from hashlib import sha256
 from math import prod
 from struct import pack
 
@@ -38,3 +39,21 @@ def make_model(directory):
             f.write(pack("<" + "Q" * len(dims), *dims) + pack("<IQ", 0, offset))
             offset += prod(dims) * 4
         f.write(bytes(-f.tell() % 32 + offset))
+
+
+def make_fusion(directory):
+    """Two independent tiny models, using the normal size and vocab checks."""
+    patch = ['patch:', '  "pleroma/enabled": true', '  "pleroma/mode": fused',
+             '  "pleroma/weight_a": 0.4', '  "pleroma/schedule": 1']
+    for slot in ("a", "b"):
+        folder = directory / slot
+        folder.mkdir()
+        make_model(folder)
+        for kind, filename in (("model", "suzu.gguf"), ("vocab", "suzu.vocab.txt")):
+            path = folder / filename
+            key = f"pleroma/{kind}_{slot}"
+            patch.extend([f'  "{key}": "{path}"', f'  "{key}_size": "{path.stat().st_size}"'])
+            if kind == "vocab":
+                patch.append(f'  "{key}_sha256": "{sha256(path.read_bytes()).hexdigest()}"')
+    (directory / "suzu_pleroma.yaml").write_text("\n".join(patch) + "\n")
+    (directory / "suzu_settings.yaml").write_text('patch:\n  "llm_rerank/typo": true\n')

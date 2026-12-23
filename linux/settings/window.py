@@ -265,7 +265,7 @@ class Window(Adw.ApplicationWindow, Controls, ModelPages, DataPages, Appearance)
     def about_page(self):
         g = self.group()
         status = Adw.StatusPage(title="Suzu 拼音", icon_name="fcitx-suzu",
-                                description="Hardened 2.3.0.1+local9  ·  Fcitx 5\nLinux x86_64")
+                                description="Hardened 2.3.0.1+local10  ·  Fcitx 5\nLinux x86_64")
         g.add(status)
         g = self.group("版本与许可")
         row(g, "Suzu IME", "GPL-3.0  ·  本机构建，通过本地 DEB 升级", button("检查版本", self.check_version))

@@ -2,6 +2,7 @@
 #include "suzu_core.h"
 
 #include <cerrno>
+#include <charconv>
 #include <cstdlib>
 #include <dlfcn.h>
 #include <filesystem>
@@ -143,7 +144,7 @@ struct Worker {
         suzu_core_destroy(core);
     }
 
-    bool start(const fs::path &data) {
+    bool start(const fs::path &data, bool refresh = false) {
         if (data.empty() || suzu_core_handshake(SUZU_CORE_ABI_VERSION, nullptr) != SUZU_OK)
             return false;
         SuzuCoreConfig config;
@@ -152,6 +153,16 @@ struct Worker {
         config.shared_data_dir = shared.c_str();
         config.user_data_dir = data.c_str();
         config.app_name = "rime.suzu.fcitx5";
+        if (refresh) {
+            config.event_callback = [](void *, SuzuEventType type, SuzuSession *, const char *detail) {
+                if (type != SUZU_EVENT_CANDIDATES_STALE || !detail) return;
+                RefreshNotice notice{};
+                const char *end = detail + std::strlen(detail);
+                auto result = std::from_chars(detail, end, notice.token);
+                if (result.ec == std::errc{} && result.ptr == end && notice.token > 0)
+                    send(STDIN_FILENO, &notice, sizeof notice, MSG_DONTWAIT | MSG_NOSIGNAL);
+            };
+        }
         if (!fs::exists(shared / "rime_ice.schema.yaml") ||
             !dlopen(SUZU_OCTAGRAM_PLUGIN, RTLD_NOW | RTLD_LOCAL)) return false;
         return suzu_core_create(&config, &core) == SUZU_OK;
@@ -210,6 +221,7 @@ struct Worker {
             case Op::Select: cmd = SUZU_CMD_SELECT; break;
             case Op::Previous: cmd = SUZU_CMD_PAGE_UP; break;
             case Op::Next: cmd = SUZU_CMD_PAGE_DOWN; break;
+            case Op::Refresh: cmd = SUZU_CMD_REFRESH; break;
             default: return Status::Failed;
             }
             status = suzu_session_command(session, cmd, q.value, &s);
@@ -227,13 +239,14 @@ int main(int argc, char **argv) try {
         return importModel(argv[2], argv[3], argv[4]);
     int type = 0;
     socklen_t length = sizeof(type);
-    if (argc != 1 || getsockopt(STDIN_FILENO, SOL_SOCKET, SO_TYPE, &type, &length) ||
+    const bool refresh = argc == 2 && std::string_view(argv[1]) == "--refresh";
+    if ((!refresh && argc != 1) || getsockopt(STDIN_FILENO, SOL_SOCKET, SO_TYPE, &type, &length) ||
         type != SOCK_SEQPACKET) {
         std::cerr << "用法：suzu-worker --import-model PG200|PG100 模型.gguf 词表.txt\n";
         return 2;
     }
     Worker worker;
-    if (!worker.start(privateDirectory(false))) return 1;
+    if (!worker.start(privateDirectory(false), refresh)) return 1;
     Request request{};
     while (receive(STDIN_FILENO, request)) {
         Response response{};

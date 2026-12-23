@@ -7,10 +7,10 @@
 在仓库根目录运行以下命令。安装包不含下载脚本，缺少系统依赖时 APT 可能访问 Ubuntu 软件源。
 
 ```sh
-sudo apt install ./tmp/linux-build/fcitx5-suzu_2.3.0.1+local9_amd64.deb
+sudo apt install ./tmp/linux-build/fcitx5-suzu_2.3.0.1+local10_amd64.deb
 ```
 
-1. 从 local8 升级到 local9 只需关闭并重新打开 Suzu 设置。首次安装或从更早的版本升级，请重启 Fcitx 5 或重新登录。首次安装时，在「Fcitx 5 配置」里添加 **Suzu 拼音（Hardened）**。已添加的用户无需重复操作。
+1. 安装或升级到 local10 后，请重启 Fcitx 5 或重新登录，以加载新版插件和推理进程。首次安装时，在「Fcitx 5 配置」里添加 **Suzu 拼音（Hardened）**。已添加的用户无需重复操作。
 2. 切换到 Suzu，等「正在部署词库」提示消失。部署期间按键交给应用。输入 `nihao`，空格选首项，数字或鼠标选其他项，Page Up / Page Down 翻页。退格逐字母删除，Esc 取消组字，主键盘和小键盘回车直接上屏原始英文。
 3. 在 GNOME 搜索 **Suzu 设置**，或执行 `suzu-settings`。左上角可按功能或参数名筛选页面。
 
@@ -44,6 +44,10 @@ sudo apt install ./tmp/linux-build/fcitx5-suzu_2.3.0.1+local9_amd64.deb
 3. 组合推理支持 PG200、PG100 和五个 Pleroma 模型。在 Syzygy 卡片中选预设或手动选两个模型，拖动比例并选择线程调度方式，点击「应用组合」。缺少模型时会先确认下载。点击某个模型的「使用」可切回单模型。
 4. 万象 LTS 在模型页底部单独管理。启用后由 Rime Octagram 提供语法建议，修改后重新部署。
 5. 取消下载会保留已接收的分片，可继续下载或在「状态与诊断」中清理。权重和词表分别核对大小与 SHA-256。万象 LTS 的校验值与 Hardened 桌面版锁定的附件 875041727 一致。本地导入同样校验。
+
+双模型同时参与排序时，连续输入会优先显示已有候选。每次模型请求的前台等待窗口最多 16 毫秒，打分和生成共用窗口。一次按键可能发出多次请求。超过窗口的任务在后台继续，后续按键可抢占过时任务。启用误触纠错时，停顿约 105 毫秒后才开始纠错。立即选词可能早于后台结果。
+
+补刷通知仅在原有匿名本机套接字上传递一个数字令牌。引擎只在最后一次编辑后 400 毫秒内补刷仍在输入的首屏，最多三次。选词、翻页、取消或切换输入框会让旧令牌失效。诊断中的 `deferred` 统计转到后台的等待次数，不记录输入内容。卡死检测和 Fcitx 通信超时仍然生效。
 
 原命令行导入入口仍可用于 PG200 或 PG100。请使用普通用户执行，并把示例路径换为实际文件。
 
@@ -94,10 +98,10 @@ cmake -G Ninja -S linux -B tmp/linux-build -DCMAKE_BUILD_TYPE=Release \
 cmake --build tmp/linux-build --parallel 3
 ctest --test-dir tmp/linux-build --output-on-failure
 (cd tmp/linux-build && cpack -G DEB)
-python3 -I linux/tests/package.py tmp/linux-build/fcitx5-suzu_2.3.0.1+local9_amd64.deb
-python3 -I linux/tests/shell.py tmp/linux-build/fcitx5-suzu_2.3.0.1+local9_amd64.deb
+python3 -I linux/tests/package.py tmp/linux-build/fcitx5-suzu_2.3.0.1+local10_amd64.deb
+python3 -I linux/tests/shell.py tmp/linux-build/fcitx5-suzu_2.3.0.1+local10_amd64.deb
 DESTDIR="$PWD/tmp/linux-stage" cmake --install tmp/linux-build
 python3 -I linux/tests/lan.py tmp/linux-stage/usr/lib/x86_64-linux-gnu/fcitx5/suzu
 ```
 
-构建核对 llama.cpp 提交、方案提交和词库摘要。CTest 包含离线渲染、匿名通道、动态素材、主题包、画廊授权、离线下载模拟、签名、备份、模型、敏感输入和旧方案迁移测试。安装包测试在临时 HOME 和独立 D-Bus 中启动系统 Fcitx 5。安装了 gtk4-broadwayd 时也检查 GTK 各页。可选的 `shell.py` 要求 GNOME Shell 50，在独立的无头 Wayland 和临时 HOME 验证扩展、鼠标、滚轮、动态主题、敏感框与回退，不操作当前桌面。局域网测试单独运行，只在 127.0.0.1 使用两个临时端口。
+构建核对 llama.cpp 提交、方案提交和词库摘要。CTest 包含离线渲染、匿名通道、动态素材、主题包、画廊授权、离线下载模拟、签名、备份、单模型、双模型长句输入与异步补刷、敏感输入和旧方案迁移测试。安装包测试在临时 HOME 和独立 D-Bus 中启动系统 Fcitx 5。安装了 gtk4-broadwayd 时也检查 GTK 各页。可选的 `shell.py` 要求 GNOME Shell 50，在独立的无头 Wayland 和临时 HOME 验证扩展、鼠标、滚轮、动态主题、敏感框与回退，不操作当前桌面。局域网测试单独运行，只在 127.0.0.1 使用两个临时端口。

@@ -29,6 +29,7 @@ private:
 struct EngineStats {
     // 打分请求（score 调用）的去向
     uint64_t requests = 0;        // 全部 score 调用
+    uint64_t deferred = 0;        // 前端提前返回，待后台完成后补刷（打分、生成和词图）
     uint64_t ok = 0;              // 拿到结果（含命中结果缓存）
     uint64_t cache_hits = 0;
     uint64_t skip_timeout = 0;    // 在时限内没算完（结果会进缓存，下一次按键可直接用）

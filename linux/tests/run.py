@@ -21,7 +21,8 @@ with tempfile.TemporaryDirectory(prefix="suzu-fcitx5-") as tmp:
     }
     data = home / ".local/share/suzu-fcitx5"
     data.mkdir(mode=0o700, parents=True)
-    runpy.run_path(str(Path(__file__).with_name("fixture.py")))["make_model"](data)
+    fixture = runpy.run_path(str(Path(__file__).with_name("fixture.py")))
+    fixture["make_model"](data)
     worker = stage / libdir / "fcitx5/suzu/suzu-worker"
     subprocess.run([sys.executable, "-I", "-B", Path(__file__).with_name("settings.py"), worker.parent],
                    env=env, check=True, timeout=45)
@@ -36,8 +37,12 @@ with tempfile.TemporaryDirectory(prefix="suzu-fcitx5-") as tmp:
     (data / "luna_pinyin.userdb/legacy").write_bytes(b"preserve")
     for marker in ("select_stats.enabled", "select_corpus.enabled", "input_log.enabled"):
         (data / marker).touch()
-    subprocess.run([str(Path(build) / "suzu-integration"), "--disable=all", "--enable=suzu,keyboard"],
-                   env=env, check=True, timeout=125)
+    integration = [str(Path(build) / "suzu-integration"), "--disable=all", "--enable=suzu,keyboard"]
+    subprocess.run(integration, env=env, check=True, timeout=125)
+    fixture["make_fusion"](data)
+    subprocess.run(integration, env={**env, "SUZU_TEST_FUSION": "1",
+                                     "XDG_CONFIG_HOME": str(home / "config-fused")},
+                   check=True, timeout=125)
     assert data.is_dir() and data.stat().st_mode & 0o077 == 0
     assert (data / "default.custom.yaml.local2").read_bytes() == legacy
     assert (data / "luna_pinyin.userdb/legacy").read_bytes() == b"preserve"

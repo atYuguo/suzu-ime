@@ -46,6 +46,7 @@ enum class ScoreStatus {
     NotApplicable,   // 生成：输入不适用（全拼、切分不出、字数超出范围）
     Busy,            // 机器忙：熔断器暂时停发模型请求，模型仍在内存里
     Fault,           // 推理任务疑似卡死：熔断器关上了闸门
+    Pending,         // 已安排后台计算，等补刷通知
 };
 
 // 返回给 Lua 的原因码（Ok 为空串）
@@ -175,6 +176,12 @@ struct EngineConfig {
     // 两个模型怎么算：0 依次（各用全部线程），1 同时（线程对半分，总线程数不变），2 同时（各用全部线程）。
     // M1 Pro 实测（ime Pleroma 探针）：1 比 0 的 P50 低约 18%、P99 与 CPU 时间也更低；2 线程超订，延迟高一个数量级
     int fusion_schedule = 1;
+    // 仅支持补刷事件的前端设置。双模型超过前台等待窗口后，后台结果通过原有缓存交付。
+    int fused_refresh_ms = 0;
+    bool refresh_fused() const {
+        return fused_refresh_ms > 0 && weight_a > 0 && weight_a < 1 &&
+               !model_b_path.empty() && !vocab_b_path.empty();
+    }
     // 硬件加速（ime-188，设置项 suzu_ai/hw_accel）：有可用独显时把模型放到 GPU 上；加载后实测不比 CPU 快就退回 CPU
     bool hw_accel = false;
 };
@@ -265,9 +272,11 @@ public:
                                  WaitPolicy policy = WaitPolicy::Sync);
     // 键盘误触纠错（见 TypoResult）。输入须是小写字母串；没有可用的纠错音节边时返回 NotApplicable
     // head：用户眼下看到的首位（覆盖整段输入）。给了且能编码时，另算纠错候选相对它的分差 head_margin
+    // 开启双模型补刷时，输入停顿后再算纠错。前端在下一次编辑或离开会话时取消这一键的任务。
     TypoResult typo_decode(const std::string & context, const std::string & input, int beam, int beam_corr,
                            int max_homophones, double budget_ms, const TypoOptions & opt,
                            WaitPolicy policy = WaitPolicy::Sync, const std::string & head = {});
+    void cancel_pending_typo();
     void release_typo();   // 仅释放独立纠错上下文，下一次纠错按需重建
     // 纠错开着：工作线程空闲时提前建好并预热纠错上下文，免得第一次纠错那一键付出创建与冷启动的代价。可反复调用
     void want_typo();
@@ -357,7 +366,8 @@ private:
     std::shared_ptr<ScoreJob> begin_generate(const std::string & context, const std::string & input, int k,
                                              Clock::time_point t0, GenResult * res, bool enqueue = true);
     void finish_generate(const std::shared_ptr<ScoreJob> & job, Clock::time_point deadline, double budget_ms, GenResult * res);
-    void wait_job(std::unique_lock<std::mutex> & lk, const std::shared_ptr<ScoreJob> & job, Clock::time_point deadline,
+    // 返回 true 表示已转后台，普通等待仍由调用方根据 done 判断完成或超时。
+    bool wait_job(std::unique_lock<std::mutex> & lk, const std::shared_ptr<ScoreJob> & job, Clock::time_point deadline,
                   double budget_ms);
     static void mark_oov(const ScoreJob & job, std::vector<double> * sc);
     static void fill_generated(const ScoreJob & job, const std::vector<double> & flat, GenResult * res);
@@ -452,6 +462,9 @@ private:
 
     std::deque<std::shared_ptr<ScoreJob>> score_queue_;
     std::shared_ptr<ScoreJob> running_async_;
+    // 只保留当前按键的一份待算、执行中或已完成的纠错。受 mu_ 保护，不写盘。
+    std::shared_ptr<ScoreJob> pending_typo_;
+    Clock::time_point typo_due_{};
     bool prepare_pending_ = false;
     TokenSeq prepare_ctx_;
     TokenSeq last_prepared_;

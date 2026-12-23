@@ -1,4 +1,5 @@
 #include <fcitx-config/rawconfig.h>
+#include <fcitx-utils/event.h>
 #include <fcitx/addonmanager.h>
 #include <fcitx/candidatelist.h>
 #include <fcitx/inputcontext.h>
@@ -8,6 +9,7 @@
 #include <fcitx/instance.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <iostream>
 #include <thread>
 
@@ -138,6 +140,67 @@ int main(int argc, char **argv) {
     CHECK(ic.committed == "你好中国你好");
     CHECK(key('n') && key(FcitxKey_Escape));
     CHECK(!panel.candidateList() && panel.preedit().empty());
+    if (std::getenv("SUZU_TEST_FUSION")) {
+        auto &loop = instance.eventLoop();
+        // Run one Fcitx loop, including idle periods without any further key.
+        // The lexicon can become ready later than the model on cold starts.
+        auto type = [&](const std::string &input) {
+            for (char c : input) {
+                if (!key(c)) return false;
+                key(c, true);
+            }
+            return true;
+        };
+        for (char c : std::string("nihaozhongguonihaozhongguonihaozhongguo")) {
+            CHECK(key(c));
+            key(c, true);
+            CHECK(panel.candidateList() && panel.auxDown().toString() == "本地 AI");
+        }
+        CHECK(key(FcitxKey_Escape));
+        end = std::chrono::steady_clock::now() + 5s;
+        CHECK(type("nihso"));
+        auto before = panel.candidateList();
+        int phase = 0;
+        auto advance = [&]() -> int {
+            CHECK(std::chrono::steady_clock::now() < end);
+            if (phase == 0) {
+                CHECK(before && before->size() && panel.candidateList() && !panel.preedit().empty());
+                CHECK(panel.auxDown().toString() == "本地 AI");
+                if (panel.candidateList() == before) {
+                    CHECK(key(FcitxKey_Escape) && type("nihso"));
+                    before = panel.candidateList();
+                    return 0;
+                }
+                before->candidate(0).select(&ic);
+                CHECK(ic.committed == "你好中国你好");
+                // Leave a notice in the socket while the next key is sent.
+                // It must neither replace the reply nor redraw the edited page.
+                CHECK(key(FcitxKey_Escape) && type("zhnogguo"));
+                std::this_thread::sleep_for(200ms);
+                CHECK(key(FcitxKey_BackSpace) && key(FcitxKey_Escape) && key('n'));
+                before = panel.candidateList();
+            } else if (phase == 1) {
+                CHECK(before && panel.candidateList() == before && panel.preedit().toString() == "n");
+                CHECK(key(FcitxKey_Escape) && type("zhnogguo") && key(FcitxKey_Return));
+            } else {
+                CHECK(!panel.candidateList() && panel.preedit().empty() && ic.committed == "你好中国你好zhnogguo");
+            }
+            ++phase;
+            return 0;
+        };
+        auto timer = loop.addTimeEvent(CLOCK_MONOTONIC, 0, 1000, [&](EventSourceTime *source, uint64_t) {
+            if (advance() || phase == 3) loop.exit();
+            else {
+                source->setNextInterval(450000);
+                source->setOneShot();
+            }
+            return true;
+        });
+        timer->setNextInterval(450000);
+        timer->setOneShot();
+        loop.exec();
+        CHECK(phase == 3);
+    }
     engine->deactivate(*entry, activation);
     ic.focusOut();
     return 0;

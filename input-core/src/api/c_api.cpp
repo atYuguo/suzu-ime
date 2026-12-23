@@ -178,6 +178,11 @@ extern "C" SuzuStatus suzu_core_create(const SuzuCoreConfig * config, SuzuCore *
 #endif
     suzu::input::AiBreaker::Hooks hooks;
 #if defined(SUZU_HAS_AI)
+#if defined(SUZU_FCITX5)
+    auto config_ai = suzu::shared_engine().config();
+    config_ai.fused_refresh_ms = config->event_callback ? 16 : 0;
+    suzu::shared_engine().set_config(config_ai);
+#endif
     hooks.apply = [](bool allowed) { suzu::shared_engine().set_enabled(allowed); };
     hooks.pause = [](int64_t ms) { suzu::shared_engine().pause_for((double)ms); };
     hooks.set_fault = [](bool on) { suzu::shared_engine().set_fault(on); };
@@ -371,6 +376,9 @@ extern "C" SuzuStatus suzu_session_create(SuzuCore * core, SuzuSession ** out_se
 
 extern "C" void suzu_session_destroy(SuzuSession * session) {
     if (!session) return;
+#if defined(SUZU_HAS_AI) && defined(SUZU_FCITX5)
+    suzu::shared_engine().cancel_pending_typo();
+#endif
     if (session->core) {
         suzu::input::rime_session_destroy(session->core->rime.get(), session->rime.get());
     }
@@ -411,6 +419,9 @@ extern "C" SuzuStatus suzu_session_deactivate(SuzuSession * session, const SuzuS
 extern "C" SuzuStatus suzu_session_process_key(SuzuSession * session, int32_t keycode, int32_t modifiers,
                                                const SuzuSnapshot ** out_snapshot) {
     if (!session) return SUZU_E_INVALID_ARGUMENT;
+#if defined(SUZU_HAS_AI) && defined(SUZU_FCITX5)
+    if (!(modifiers & (1 << 30))) suzu::shared_engine().cancel_pending_typo();
+#endif
     int32_t ctx_source = SUZU_CONTEXT_NONE;
     std::string ctx_text;
     read_host_context(session, ctx_source, ctx_text);
@@ -424,6 +435,9 @@ extern "C" SuzuStatus suzu_session_command(SuzuSession * session, int32_t comman
                                            const SuzuSnapshot ** out_snapshot) {
     if (out_snapshot) *out_snapshot = nullptr;
     if (!session || !out_snapshot) return SUZU_E_INVALID_ARGUMENT;
+#if defined(SUZU_HAS_AI) && defined(SUZU_FCITX5)
+    if (command != SUZU_CMD_REFRESH) suzu::shared_engine().cancel_pending_typo();
+#endif
     int32_t ctx_source = SUZU_CONTEXT_NONE;
     std::string ctx_text;
     read_host_context(session, ctx_source, ctx_text);

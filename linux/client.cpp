@@ -11,8 +11,22 @@
 namespace suzu::fcitx5 {
 using namespace std::chrono;
 
-Client::Client(std::string worker) : path_(std::move(worker)) {}
+Client::Client(fcitx::EventLoop &loop, std::string worker, std::function<void(int32_t)> refresh)
+    : loop_(loop), path_(std::move(worker)) {
+    deferred_ = loop_.addDeferEvent([this, refresh = std::move(refresh)](fcitx::EventSource *) {
+        refresh(token_);
+        return true;
+    });
+    deferred_->setEnabled(false);
+}
 Client::~Client() { stop(true); }
+
+void Client::schedule(RefreshNotice notice) {
+    // Never re-enter the input method from a synchronous key request.
+    if (notice.token <= 0) return;
+    token_ = notice.token;
+    deferred_->setOneShot();
+}
 
 bool Client::start() {
     if (path_.empty() || path_[0] != '/') return false;
@@ -21,7 +35,8 @@ bool Client::start() {
     posix_spawn_file_actions_t actions;
     bool ok = false;
     if (!posix_spawn_file_actions_init(&actions)) {
-        char *argv[] = {path_.data(), nullptr};
+        char option[] = "--refresh";
+        char *argv[] = {path_.data(), option, nullptr};
         // Only pass the data locations. Never forward the desktop's D-Bus address,
         // display name, IM variables or unrelated environment to the worker.
         std::string home = "HOME=", data = "XDG_DATA_HOME=";
@@ -38,12 +53,26 @@ bool Client::start() {
         posix_spawn_file_actions_destroy(&actions);
     }
     close(pair[1]);
-    if (ok) fd_ = pair[0];
-    else close(pair[0]);
-    return ok;
+    if (!ok) {
+        close(pair[0]);
+        return false;
+    }
+    fd_ = pair[0];
+    using namespace fcitx;
+    reader_ = loop_.addIOEvent(fd_, IOEventFlags{IOEventFlag::In, IOEventFlag::Hup, IOEventFlag::Err},
+        [this](EventSourceIO *, int, IOEventFlags) {
+            RefreshNotice notice{};
+            const auto n = recv(fd_, &notice, sizeof notice, MSG_DONTWAIT | MSG_TRUNC);
+            if (n == sizeof notice) schedule(notice);
+            else if (n >= 0 || (errno != EINTR && errno != EAGAIN)) stop();
+            return true;
+        });
+    return true;
 }
 
 void Client::stop(bool shutdown) {
+    reader_.reset();
+    deferred_->setEnabled(false);
     if (fd_ < 0) return;
     close(fd_);
     fd_ = -1;
@@ -69,9 +98,18 @@ Status Client::call(Request req, Response &result) {
             if (left <= 0) break;
             int n = poll(&pfd, 1, static_cast<int>(left));
             if (n < 0 && errno == EINTR) continue;
-            if (n > 0 && (pfd.revents & POLLIN) && receive(fd_, result) && result.valid() &&
-                (result.status == Status::Ready || result.status == Status::Deploying))
-                return result.status;
+            if (n > 0 && (pfd.revents & POLLIN)) {
+                const auto size = recv(fd_, &result, sizeof result, MSG_TRUNC);
+                if (size == sizeof(RefreshNotice)) {
+                    RefreshNotice notice;
+                    std::memcpy(&notice, &result, sizeof notice);
+                    schedule(notice);
+                    continue;
+                }
+                if (size == sizeof result && result.valid() &&
+                    (result.status == Status::Ready || result.status == Status::Deploying))
+                    return result.status;
+            }
             break;
         } while (true);
     }
