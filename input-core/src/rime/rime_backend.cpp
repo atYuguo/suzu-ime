@@ -271,7 +271,6 @@ bool refresh_candidates_locked(RimeCoreState * st, const SuzuSession * owner, Ri
 
 RimeTraits make_traits(const SuzuCore * core, const std::string & log_dir) {
     // 不加载 librime-lua：Suzu 的组件与方案工具都由原生管线实现。Windows 的 rime.dll 内置了 lua 模块，不列在这里就不会加载
-    static const char * kModules[] = {"default", "deployer", "octagram", nullptr};
     RIME_STRUCT(RimeTraits, traits);
     traits.shared_data_dir = core->shared_data_dir.c_str();
     traits.user_data_dir = core->user_data_dir.c_str();
@@ -281,10 +280,17 @@ RimeTraits make_traits(const SuzuCore * core, const std::string & log_dir) {
         core->distribution_code_name.empty() ? "Suzu" : core->distribution_code_name.c_str();
     traits.distribution_version =
         core->distribution_version.empty() ? SUZU_CORE_VERSION_STRING : core->distribution_version.c_str();
+#if defined(SUZU_NO_INPUT_RECORDING)
+    static const char * kModules[] = {"default", "deployer", nullptr};
+    traits.modules = kModules;
+    traits.min_log_level = 3;  // FATAL，只保留致命错误
+#else
+    static const char * kModules[] = {"default", "deployer", "octagram", nullptr};
     if (RimeApi * api = rime(); api && RIME_API_AVAILABLE(api, find_module) && api->find_module("octagram") != nullptr) {
         traits.modules = kModules;
     }
     traits.min_log_level = 1;  // WARNING
+#endif
     traits.log_dir = log_dir.c_str();
     return traits;
 }
@@ -798,7 +804,9 @@ SnapshotData rime_session_process_key(RimeCoreState * core_state, RimeSessionSta
     }
     SnapshotData snap = capture_locked(session_state, api, id, handled);
     if (!snap.composing || snap.preedit.empty()) note_refreshable_locked(core_state, owner, false);
+#if !defined(SUZU_NO_INPUT_RECORDING)
     diag_after_key_locked(core_state, session_state, api, id, keycode, modifiers, handled, snap);
+#endif
     return snap;
 }
 

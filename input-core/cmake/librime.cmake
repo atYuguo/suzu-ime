@@ -8,6 +8,19 @@
 # 导出导入目标：suzu::librime、suzu::librime_octagram，
 # 以及变量 SUZU_RIME_LIB_DIR 与 SUZU_RIME_RUNTIME_DLLS（打包/测试时复制动态库用）。
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # 使用同一套发行版头文件和动态库，不混用其他平台的 C++ ABI。
+  find_path(SUZU_RIME_INCLUDE_DIR rime_api.h REQUIRED)
+  find_library(SUZU_RIME_LIBRARY rime REQUIRED)
+  add_library(suzu::librime SHARED IMPORTED GLOBAL)
+  set_target_properties(suzu::librime PROPERTIES
+    IMPORTED_LOCATION "${SUZU_RIME_LIBRARY}"
+    INTERFACE_INCLUDE_DIRECTORIES "${SUZU_RIME_INCLUDE_DIR}")
+  # 默认拼音不依赖 octagram，不加载发行版的额外插件。
+  add_library(suzu::librime_octagram INTERFACE IMPORTED GLOBAL)
+  return()
+endif()
+
 if(WIN32)
   if(DEFINED ENV{IME_DEPS} AND EXISTS "$ENV{IME_DEPS}/librime-1.18.0-win-x64/dist/include/rime_api.h")
     set(_suzu_rime_default "$ENV{IME_DEPS}/librime-1.18.0-win-x64/dist")

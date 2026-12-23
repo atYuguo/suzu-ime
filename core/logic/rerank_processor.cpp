@@ -236,6 +236,10 @@ std::string RerankProcessor::history_text() const {
 }
 
 void RerankProcessor::diag_line(const std::string & msg) {
+#if defined(SUZU_NO_INPUT_RECORDING)
+    (void)msg;
+    return;
+#endif
     const std::string ud = host_.user_dir();
     if (ud.empty()) return;
     const std::string path = ud + "/select_stats_diag.txt";
@@ -505,6 +509,7 @@ void RerankProcessor::load_llm() {
 void RerankProcessor::init() {
     load_llm();
     shared().pairs.init(host_.user_dir() + (host_.is_weasel() ? "\\" : "/") + "recent_pairs.tsv");
+#if !defined(SUZU_NO_INPUT_RECORDING)
     // 选词统计
     const std::string ud = host_.user_dir();
     if (!ud.empty()) {
@@ -524,6 +529,7 @@ void RerankProcessor::init() {
         input_log_ = InputLog::attach(ud, days, host_.commit_history(), host_.get_option("ai_no_log"));
         if (input_log_) shared().select_stats_on = true;
     }
+#endif
 }
 
 void RerankProcessor::fini() { input_log_.reset(); }

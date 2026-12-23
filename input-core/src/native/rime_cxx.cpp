@@ -850,6 +850,12 @@ DeletedDictScan scan_deleted_words_in_dict(const std::string & user_data_dir, co
 RestoreWordResult restore_deleted_word(const std::string & user_data_dir, const std::string & dict_name,
                                        const std::string & raw_code, const std::string & text) {
     RestoreWordResult res;
+#if defined(SUZU_RIME_NO_RELOAD)
+    // 旧版发行库不能在事务后刷新缓存，保持只读，避免部分恢复。
+    res.code = RestoreWordResult::Code::ReadOnly;
+    res.error = "当前 librime 不支持恢复已删除的词条";
+    return res;
+#else
     if (!is_safe_dict_name(dict_name) || raw_code.empty() || text.empty()) {
         res.code = RestoreWordResult::Code::NotFound;
         res.error = "词条定位参数无效";
@@ -969,6 +975,7 @@ RestoreWordResult restore_deleted_word(const std::string & user_data_dir, const 
         res.error = "恢复词条时发生内部错误";
         return res;
     }
+#endif
 }
 
 }  // namespace suzu::input::native

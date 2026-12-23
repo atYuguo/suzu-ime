@@ -13,7 +13,7 @@
   <img src="docs/fangcun-hero.gif" width="395" alt="方寸绘境：樱下小憩、奶油画室与星夜初雪外观预览">
 </p>
 
-Suzu 是基于 Rime 的开源本地 AI 拼音输入法，支持 Android、macOS 与 Windows。通过语言模型理解输入语境，让简拼、整句输入和候选排序更加智能。
+Suzu 是基于 Rime 的开源本地 AI 拼音输入法，支持 Android、macOS 与 Windows，并提供 [Linux Fcitx 5 本机开发版](linux/README.md)。通过语言模型理解输入语境，让简拼、整句输入和候选排序更加智能。
 
 模型专为输入法场景设计，兼顾准确率、推理延迟与资源占用。所有 AI 推理均在设备本地完成，无需云端服务。
 
@@ -83,6 +83,7 @@ Android、macOS 与 Windows 共用同一套 AI 推理核心，并提供各自的
 | [Android](#android) | Android 11 及以上，arm64 | 骁龙 8 Gen 1 及后续支持 i8mm 设备选 `i8mm` 版，其余选通用 `arm64` 版 |
 | [macOS](#macos) | macOS 15 及以上，Apple 芯片 | `suzu-macos-*.pkg` |
 | [Windows](#windows) | Windows 10 或 11，x64 | `suzu-windows-*-x64.exe` |
+| [Linux 开发版](linux/README.md) | Ubuntu 26.04 amd64、Fcitx 5、librime 1.16.1 | 本地构建 DEB，默认离线，不包含模型 |
 
 ### Android
 
@@ -270,6 +271,8 @@ Suzu for Windows 是基于 TSF 框架开发的原生输入法，内置 Rime 输�
 更多端到端按键延迟、Android 全场景压测与内存明细，请参阅 [技术报告](docs/technical-report.md)。
 
 ## 桌面版安全加固
+
+[Linux Fcitx 5 开发版](linux/README.md#数据和联网)只使用本地资源，不提供互联网、局域网同步或外观安装开关。
 
 `Hardened` 分支基于[上游 Suzu IME v2.3.0](https://github.com/1zumiii/suzu-ime/commit/22c6934d6890f1890fc3f4c0a5c7e72b09a1f805)。[本次合并说明](docs/hardened-release.md#hardened-v2301)列出了输入、渲染和下载方面的变化。以下改动适用于 macOS 和 Windows 桌面版。上游 Android 安装包不包含这些设置。
 

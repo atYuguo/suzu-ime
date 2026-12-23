@@ -46,6 +46,10 @@ std::string log_dir() {
 }
 
 void log_event(const char * fmt, ...) {
+#if defined(SUZU_NO_INPUT_RECORDING)
+    (void)fmt;
+    return;
+#endif
     char msg[512];
     va_list ap;
     va_start(ap, fmt);

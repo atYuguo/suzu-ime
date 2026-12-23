@@ -1,0 +1,215 @@
+#include "protocol.h"
+#include "suzu_core.h"
+
+#include <cerrno>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <string_view>
+#include <seccomp.h>
+#include <sys/file.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace {
+using namespace suzu::fcitx5;
+namespace fs = std::filesystem;
+
+bool isolate() {
+    umask(0077);
+    const rlimit limit{0, 0};
+    if (setrlimit(RLIMIT_CORE, &limit) || prctl(PR_SET_DUMPABLE, 0) ||
+        prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) return false;
+
+    // Install before Rime, the event thread and the inference pool start.
+    // During input, stdin is the preconnected Unix socket. No discovery or sync endpoints.
+    auto filter = seccomp_init(SCMP_ACT_ALLOW);
+    if (!filter) return false;
+    bool ok = true;
+    for (int syscall : {SCMP_SYS(socket), SCMP_SYS(socketpair), SCMP_SYS(connect),
+                        SCMP_SYS(bind), SCMP_SYS(listen), SCMP_SYS(accept), SCMP_SYS(accept4),
+                        SCMP_SYS(io_uring_setup), SCMP_SYS(execve), SCMP_SYS(execveat)}) {
+        if (seccomp_rule_add(filter, SCMP_ACT_ERRNO(EPERM), syscall, 0)) ok = false;
+    }
+    ok = ok && seccomp_load(filter) == 0;
+    seccomp_release(filter);
+    return ok;
+}
+
+fs::path privateDirectory(bool importing) {
+    const char *base = std::getenv("XDG_DATA_HOME");
+    fs::path root;
+    if (base && *base == '/') root = base;
+    else {
+        const char *home = std::getenv("HOME");
+        if (!home || *home != '/') return {};
+        root = fs::path(home) / ".local/share";
+    }
+    const auto dir = root / "suzu-fcitx5";
+    fs::create_directories(dir);
+    // The worker and model importer use separate locks. Model publication is atomic.
+    int fd = open(dir.c_str(), O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY);
+    struct stat st{};
+    if (fd < 0 || fstat(fd, &st) || st.st_uid != geteuid() || (st.st_mode & 0077)) return {};
+    if (importing) {
+        int lock = openat(fd, ".model.lock", O_NOFOLLOW | O_CREAT | O_CLOEXEC | O_RDWR, 0600);
+        if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB)) return {};
+        return dir;
+    }
+    if (flock(fd, LOCK_EX | LOCK_NB) || fchdir(fd)) return {};
+
+    const auto resources = fs::read_symlink("/proc/self/exe").parent_path();
+    for (auto name : {"default.custom.yaml", "luna_pinyin_simp.custom.yaml"}) {
+        fs::copy_file(resources / name, dir / name, fs::copy_options::skip_existing);
+    }
+    return dir;
+}
+
+template<size_t N>
+bool put(char (&dest)[N], const char *src) {
+    if (!src) return true;
+    auto size = std::strlen(src);
+    if (size >= N) return false;
+    std::memcpy(dest, src, size + 1);
+    return true;
+}
+
+bool fill(Response &r, const SuzuSnapshot &s) {
+    if (s.candidate_count > std::size(r.candidates) ||
+        !put(r.commit, s.commit_text) || !put(r.preedit, s.preedit)) return false;
+    r.handled = s.handled;
+    r.caret = s.preedit_caret;
+    r.highlighted = s.highlighted;
+    r.previous = s.page_no > 0;
+    r.next = !s.is_last_page;
+    r.count = s.candidate_count;
+    r.ai = s.ai_state;
+    for (int i = 0; i < r.count; ++i) {
+        const auto &c = s.candidates[i];
+        auto &out = r.candidates[i];
+        if (!put(out.text, c.text) || !put(out.label, c.label)) return false;
+        if (!put(out.comment, c.comment)) out.comment[0] = 0;
+    }
+    return true;
+}
+
+int importModel(const char *id, const char *weights, const char *vocab) {
+    const auto data = privateDirectory(true);
+    if (data.empty() || !fs::is_regular_file(weights) || !fs::is_regular_file(vocab)) {
+        std::cerr << "请检查模型、词表和用户目录的路径与权限。\n";
+        return 1;
+    }
+    const auto models = data / "models";
+    fs::create_directories(models);
+    const auto catalog = fs::read_symlink("/proc/self/exe").parent_path() / "models.json";
+    char *error = nullptr;
+    auto result = suzu_models_install_staged(catalog.c_str(), id, weights, vocab,
+                                             models.c_str(), nullptr, &error);
+    if (result == SUZU_OK)
+        result = suzu_models_activate(catalog.c_str(), id, models.c_str(), data.c_str(), &error);
+    if (error) std::cerr << error << '\n';
+    suzu_string_free(error);
+    if (result != SUZU_OK) return 1;
+    std::cout << "模型与词表已校验并导入。在 Fcitx 5 的 Suzu 设置中开启本地模型，重新切换输入法后生效。\n";
+    return 0;
+}
+
+struct Worker {
+    SuzuCore *core = nullptr;
+    SuzuSession *session = nullptr;
+
+    ~Worker() {
+        suzu_session_destroy(session);
+        suzu_core_destroy(core);
+    }
+
+    bool start(const fs::path &data) {
+        if (data.empty() || suzu_core_handshake(SUZU_CORE_ABI_VERSION, nullptr) != SUZU_OK)
+            return false;
+        SuzuCoreConfig config;
+        SUZU_STRUCT_INIT(SuzuCoreConfig, config);
+        config.shared_data_dir = "/usr/share/rime-data";
+        config.user_data_dir = data.c_str();
+        config.app_name = "rime.suzu.fcitx5";
+        if (!fs::exists(fs::path(config.shared_data_dir) / "luna_pinyin_simp.schema.yaml")) return false;
+        return suzu_core_create(&config, &core) == SUZU_OK;
+    }
+
+    bool activate(bool ai, bool simplified) {
+        if (suzu_core_ai_set_enabled(core, ai) != SUZU_OK ||
+            suzu_session_create(core, &session) != SUZU_OK) return false;
+        SuzuHostInfo info;
+        SUZU_STRUCT_INIT(SuzuHostInfo, info);
+        const SuzuSnapshot *s = nullptr;
+        auto status = suzu_session_activate(session, &info, &s);
+        suzu_snapshot_release(s);
+        if (status != SUZU_OK) return false;
+        for (auto [name, enabled] : {std::pair{"ai_rerank", ai}, {"zh_simp", simplified}}) {
+            s = nullptr;
+            status = suzu_session_set_option(session, name, enabled, &s);
+            suzu_snapshot_release(s);
+            if (status != SUZU_OK) return false;
+        }
+        return true;
+    }
+
+    Status handle(const Request &q, Response &r) {
+        if (q.op == Op::Clear || q.op == Op::Activate) {
+            // Destroy instead of deactivating: the latter commits pending text.
+            suzu_session_destroy(session);
+            session = nullptr;
+            if (q.op == Op::Clear) return Status::Ready;
+        }
+        if (suzu_core_is_maintaining(core) || suzu_core_deploy_state(core) == SUZU_DEPLOY_RUNNING)
+            return Status::Deploying;
+        if (suzu_core_deploy_state(core) == SUZU_DEPLOY_FAILED) return Status::Failed;
+        if (q.op == Op::Activate)
+            return activate(q.value, q.modifiers) ? Status::Ready : Status::Failed;
+        if (!session) return Status::Failed;
+
+        const SuzuSnapshot *s = nullptr;
+        SuzuStatus status;
+        if (q.op == Op::Key) {
+            status = suzu_session_process_key(session, q.value, q.modifiers, &s);
+        } else {
+            int cmd;
+            switch (q.op) {
+            case Op::Select: cmd = SUZU_CMD_SELECT; break;
+            case Op::Previous: cmd = SUZU_CMD_PAGE_UP; break;
+            case Op::Next: cmd = SUZU_CMD_PAGE_DOWN; break;
+            default: return Status::Failed;
+            }
+            status = suzu_session_command(session, cmd, q.value, &s);
+        }
+        const bool ok = status == SUZU_OK && s && fill(r, *s);
+        suzu_snapshot_release(s);
+        return ok ? Status::Ready : Status::Failed;
+    }
+};
+} // namespace
+
+int main(int argc, char **argv) try {
+    if (!isolate()) return 1;
+    if (argc == 5 && std::string_view(argv[1]) == "--import-model")
+        return importModel(argv[2], argv[3], argv[4]);
+    int type = 0;
+    socklen_t length = sizeof(type);
+    if (argc != 1 || getsockopt(STDIN_FILENO, SOL_SOCKET, SO_TYPE, &type, &length) ||
+        type != SOCK_SEQPACKET) {
+        std::cerr << "用法：suzu-worker --import-model PG200|PG100 模型.gguf 词表.txt\n";
+        return 2;
+    }
+    Worker worker;
+    if (!worker.start(privateDirectory(false))) return 1;
+    Request request{};
+    while (receive(STDIN_FILENO, request)) {
+        Response response{};
+        response.status = worker.handle(request, response);
+        if (!sendPacket(STDIN_FILENO, response)) break;
+    }
+    return 0;
+} catch (...) {
+    return 1;
+}
