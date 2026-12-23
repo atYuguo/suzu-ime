@@ -41,8 +41,8 @@ int main(int argc, char **argv) {
     ic.setCapabilityFlags(CapabilityFlag::Preedit);
     InputContextEvent activation(&ic, EventType::InputContextInputMethodActivated);
     engine->activate(*entry, activation);
-    auto key = [&](int sym, bool release = false) {
-        KeyEvent event(&ic, Key(static_cast<KeySym>(sym)), release);
+    auto key = [&](int sym, bool release = false, KeyStates states = KeyStates()) {
+        KeyEvent event(&ic, Key(static_cast<KeySym>(sym), states), release);
         engine->keyEvent(*entry, event);
         return event.accepted();
     };
@@ -80,6 +80,39 @@ int main(int argc, char **argv) {
         ic.setCapabilityFlags(CapabilityFlag::Preedit);
     }
 
+    // Test physical press/release pairs, including the state bits a desktop
+    // sends while Num Lock is on. A leaked BackSpace would delete host text.
+    for (KeyStates states : {KeyStates{}, KeyStates{KeyState::NumLock},
+                             KeyStates{KeyState::NumLock, KeyState::Mod5}}) {
+        auto tap = [&](int sym) {
+            const bool handled = key(sym, false, states);
+            key(sym, true, states);
+            return handled;
+        };
+        CHECK(!tap(FcitxKey_BackSpace) && !tap(FcitxKey_Escape) && !tap(FcitxKey_Return));
+        CHECK(tap('n') && tap('i') && tap('n'));
+        CHECK(tap(FcitxKey_BackSpace) && panel.clientPreedit().toString() == "ni");
+        CHECK(key(FcitxKey_BackSpace, false, states | KeyState::Repeat));
+        key(FcitxKey_BackSpace, true, states);
+        CHECK(panel.clientPreedit().toString() == "n");
+        CHECK(tap('i') && panel.clientPreedit().toString() == "ni");
+        auto cancelled = panel.candidateList();
+        CHECK(cancelled && tap(FcitxKey_Escape));
+        CHECK(!panel.candidateList() && panel.clientPreedit().empty());
+        cancelled->candidate(0).select(&ic);
+        CHECK(ic.committed == "你好");
+        CHECK(tap('h') && panel.clientPreedit().toString() == "h");
+        CHECK(tap(FcitxKey_BackSpace) && panel.clientPreedit().empty());
+        CHECK(!tap(FcitxKey_BackSpace));
+        for (int enter : {FcitxKey_Return, FcitxKey_KP_Enter}) {
+            for (char c : std::string("hello")) CHECK(tap(c));
+            CHECK(tap(enter));
+            CHECK(ic.committed == "你好hello");
+            CHECK(panel.clientPreedit().empty() && !panel.candidateList());
+            CHECK(!tap(enter));
+            ic.committed = "你好";
+        }
+    }
     ic.setCapabilityFlags(CapabilityFlag::NoFlag);
     CHECK(key('a') && panel.preedit().toString() == "a");
     engine->reset(*entry, activation);

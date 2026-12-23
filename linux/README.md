@@ -7,12 +7,16 @@
 在仓库根目录安装本机构建的包。APT 在缺少依赖时可能需要访问 Ubuntu 软件源。安装包没有联网脚本，也不会改写输入法列表。
 
 ```sh
-sudo apt install ./tmp/linux-build/fcitx5-suzu_2.3.0.1+local1_amd64.deb
+sudo apt install ./tmp/linux-build/fcitx5-suzu_2.3.0.1+local2_amd64.deb
 ```
 
 1. 重启 Fcitx 5 或重新登录。在「Fcitx 5 配置」的输入法列表添加 **Suzu 拼音（Hardened）**。若列表中没有，取消「仅显示当前语言」。原有 Rime 可以保留。
 2. 切换到 Suzu，首次使用等词库部署提示消失。部署期间和服务不可用时，按键会直接交给应用。输入 `nihao`，用空格选首项，数字键或鼠标选其他项，用 PageUp / PageDown 翻页，Esc 取消。切换输入框时清除未完成的组字。
-3. 在输入法右侧的配置按钮中设置简繁体、候选方向、拼音注释和本地 AI。未安装模型时可一直使用普通拼音。
+3. 在 GNOME 应用列表搜索 **Suzu 设置**，或在终端运行 `suzu-settings`。可以设置简繁体、候选方向、拼音注释和本地 AI，修改即时生效。未安装模型时可一直使用普通拼音。
+
+按普通回车或小键盘回车可直接上屏输入的英文字母。组字时退格每次删除一个字母，Esc 取消本次组字。没有组字时，这些键交给应用处理。
+
+已安装 `local1` 的用户也可从仓库根目录运行 `./linux/suzu-settings` 打开设置。要使用按键修复，请升级安装包并重启 Fcitx 5。已有用户词库和设置会保留。
 
 卸载时先从 Fcitx 列表移除 Suzu，再运行 `sudo apt remove fcitx5-suzu` 并重启 Fcitx。个人数据会保留。
 
@@ -34,14 +38,14 @@ sudo apt install ./tmp/linux-build/fcitx5-suzu_2.3.0.1+local1_amd64.deb
   /path/to/suzu-uer6-pg200.q8_0.gguf /path/to/suzu.vocab.txt
 ```
 
-导入器按安装包内的名录校验文件大小和 SHA-256，成功后将模型复制到私有目录并选中。打开 Suzu 配置中的「使用已安装的本地模型重排候选」，切换离开再切回 Suzu。候选窗会显示模型状态。程序不会下载模型。
+导入器按安装包内的名录校验文件大小和 SHA-256，成功后将模型复制到私有目录并选中。在「Suzu 设置」中开启「本地 AI 重排」，切换离开再切回 Suzu。候选窗会显示模型状态。程序不会下载模型。
 
 ## 本机构建与验证
 
 下面的依赖准备需要访问 Ubuntu 软件源和 GitHub。已有开发包和固定版本源码时，可以跳过下载。配置、编译与测试不下载模型、词库或依赖。使用与系统 librime 配套的 Boost 和 Rime 头文件。
 
 ```sh
-sudo apt install build-essential cmake ninja-build git python3 python3-gi dbus-daemon \
+sudo apt install build-essential cmake ninja-build git python3 python3-gi gir1.2-adw-1 dbus-daemon \
   fcitx5 libfcitx5core-dev libxkbcommon-dev librime-dev libboost-dev darts \
   libmarisa-dev libgoogle-glog-dev libyaml-cpp-dev libleveldb-dev libseccomp-dev \
   rime-data-luna-pinyin rime-data-stroke rime-prelude libopencc-data
@@ -51,7 +55,7 @@ cmake -G Ninja -S linux -B tmp/linux-build -DCMAKE_BUILD_TYPE=Release \
 cmake --build tmp/linux-build --parallel 3
 ctest --test-dir tmp/linux-build --output-on-failure
 (cd tmp/linux-build && cpack -G DEB)
-python3 -I linux/tests/package.py tmp/linux-build/fcitx5-suzu_2.3.0.1+local1_amd64.deb
+python3 -I linux/tests/package.py tmp/linux-build/fcitx5-suzu_2.3.0.1+local2_amd64.deb
 ```
 
 构建核对 Hardened 固定的 llama.cpp 提交 `62df1815bc053066761f4eac58e288f23778e164`。CTest 在临时 HOME 中加载插件，测试候选、提交、受限输入、日志开关、错误模型拒绝和临时零权重模型加载。最后一条命令在独立 D-Bus 会话中运行系统 Fcitx 并测试解包后的插件，不安装软件、不切换当前桌面的输入法。两者都需要本地 Unix 套接字。测试不衡量正式模型的准确率或图形应用中的候选窗定位。

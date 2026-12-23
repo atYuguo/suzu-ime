@@ -1,6 +1,7 @@
 """Exercise the extracted DEB with the real Fcitx daemon and a private D-Bus."""
 from pathlib import Path
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -70,6 +71,22 @@ def session(tmp):
                 time.sleep(0.05)
         if pid != proc.pid:
             raise RuntimeError("Fcitx service does not belong to the test process")
+        # The launcher must work even before the first activation of the IM.
+        desktop = Path(tmp) / "usr/share/applications/org.suzu.Fcitx5Settings.desktop"
+        assert "Exec=suzu-settings" in desktop.read_text()
+        launcher = Path(tmp) / "usr/bin/suzu-settings"
+        assert os.access(launcher, os.X_OK)
+        settings = runpy.run_path(str(launcher), run_name="suzu_settings")
+        initial = settings["read_settings"]()
+        assert initial == dict(LocalAI=False, Simplified=True, Horizontal=True, Comments=True)
+        settings["write_setting"]("Comments", False)
+        settings["write_setting"]("Horizontal", False)
+        assert settings["read_settings"]() == dict(initial, Comments=False, Horizontal=False)
+        settings["write_setting"]("Horizontal", True)
+        assert settings["read_settings"]() == dict(initial, Comments=False)
+        settings["write_setting"]("Comments", True)
+        assert settings["read_settings"]() == initial
+
         ic, _ = call(name, "/org/freedesktop/portal/inputmethod", "org.fcitx.Fcitx.InputMethod1",
                      "CreateInputContext", "(a(ss))", ([("program", "suzu-test"), ("display", "wayland:")],))
         iface = "org.fcitx.Fcitx.InputContext1"
@@ -77,8 +94,11 @@ def session(tmp):
         def invoke(method, *args):
             return call(name, ic, iface, method, *args)
 
-        def key(c):
-            return invoke("ProcessKeyEvent", "(uuubu)", (ord(c), 0, 0, False, 0))[0]
+        def key(c, state=0):
+            sym = ord(c) if isinstance(c, str) else c
+            handled = invoke("ProcessKeyEvent", "(uuubu)", (sym, 0, state, False, 0))[0]
+            invoke("ProcessKeyEvent", "(uuubu)", (sym, 0, state, True, 0))
+            return handled
 
         commits = []
         conn.signal_subscribe(name, iface, "CommitString", ic, None, 0,
@@ -99,13 +119,20 @@ def session(tmp):
         invoke("SetCapability", "(t)", (2,))
         for c in "zhongguo ":
             assert key(c)
+        num_lock = 1 << 4
+        backspace, escape, enter, kp_enter = 0xff08, 0xff1b, 0xff0d, 0xff8d
+        for c in ("n", "i", escape, "h", "e", "l", "x", backspace, "l", "o", enter,
+                  "a", backspace, "t", "e", "s", "t", kp_enter):
+            assert key(c, num_lock), c
+        for sym in (backspace, escape, enter, kp_enter):
+            assert not key(sym, num_lock), sym
         invoke("FocusOut")
         invoke("DestroyIC")
         context = GLib.MainContext.default()
         while context.pending():
             context.iteration(False)
-        assert commits == ["你好", "中国"], commits
-        print("Suzu DEB passed, including the sensitive input transition")
+        assert commits == ["你好", "中国", "hello", "test"], commits
+        print("Suzu DEB passed: settings, sensitive fields, Num Lock editing and English commits")
         subprocess.run(["fcitx5-remote", "-e"], check=True)
         proc.wait(timeout=5)
     finally:

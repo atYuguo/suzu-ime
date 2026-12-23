@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Suzu 设置
+GenericName=输入法设置
+Comment=设置 Suzu 拼音的简繁体、候选窗和本地 AI
+Keywords=Suzu;Fcitx5;拼音;输入法;设置;Pinyin;
+Icon=fcitx-suzu
+Exec=suzu-settings
+Terminal=false
+Categories=Settings;
+StartupNotify=true

@@ -54,6 +54,8 @@ set(addondir "${CMAKE_INSTALL_LIBDIR}/fcitx5")
 install(TARGETS suzu DESTINATION "${addondir}")
 install(TARGETS suzu-worker suzu_input_core DESTINATION "${addondir}/suzu")
 install(FILES ../models.json default.custom.yaml luna_pinyin_simp.custom.yaml DESTINATION "${addondir}/suzu")
+install(PROGRAMS suzu-settings DESTINATION "${CMAKE_INSTALL_BINDIR}")
+install(FILES org.suzu.Fcitx5Settings.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
 install(DIRECTORY addon inputmethod DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5")
 install(FILES ../assets/branding/source/app-icon.svg
         DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps" RENAME fcitx-suzu.svg)
@@ -73,11 +75,12 @@ install(FILES ../LICENSE ../NOTICE.md README.md DESTINATION "${CMAKE_INSTALL_DAT
 install(FILES "${SUZU_LLAMA_DIR}/LICENSE" DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/fcitx5-suzu" RENAME LICENSE.llama)
 set(CPACK_GENERATOR DEB)
 set(CPACK_PACKAGE_NAME fcitx5-suzu)
-set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}+local1")
+set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}+local2")
 set(CPACK_PACKAGE_CONTACT "Suzu IME contributors")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Suzu Hardened offline Pinyin for Fcitx 5")
 set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 string(CONCAT CPACK_DEBIAN_PACKAGE_DEPENDS
+  "python3-gi, gir1.2-adw-1 (>= 1.4), gir1.2-gtk-4.0, "
   "fcitx5 (>= 5.1.13), libfcitx5core7, libfcitx5config6, libfcitx5utils2, "
   "librime1t64 (>= 1.16.1), librime1t64 (<< 1.17), rime-data-luna-pinyin, "
   "rime-data-stroke, rime-prelude, libopencc-data, libseccomp2, libstdc++6, libc6 (>= 2.34)")

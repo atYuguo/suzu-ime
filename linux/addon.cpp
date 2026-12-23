@@ -142,11 +142,15 @@ public:
             return;
         }
         const auto key = event.rawKey();
-        // Strip Fcitx internal flags (notably Repeat); preserve X11 modifiers.
-        auto mods = static_cast<int32_t>(key.states().toInteger() & 0x1c0000ff);
-        if (key.states().test(KeyState::Super)) mods |= 1 << 26;
+        // Rime matches editor bindings against the exact modifier mask. NumLock,
+        // layout state and Fcitx repeat flags must not turn BackSpace into a
+        // shortcut. Keep the raw symbol and Shift for Rime's ASCII composer.
+        const auto states = key.states() & KeyState::SimpleMask;
+        auto mods = static_cast<int32_t>(states.toInteger());
+        if (states.test(KeyState::Super)) mods |= 1 << 26;
         if (event.isRelease()) mods |= 1 << 30;
-        if (ensure(ic) && perform(ic, {Op::Key, static_cast<int32_t>(key.sym()), mods}))
+        const auto sym = key.sym() == FcitxKey_KP_Enter ? FcitxKey_Return : key.sym();
+        if (ensure(ic) && perform(ic, {Op::Key, static_cast<int32_t>(sym), mods}))
             event.filterAndAccept();
     }
 
