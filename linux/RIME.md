@@ -4,6 +4,8 @@ Fcitx5 版把 librime 1.18.0 和 Octagram 静态链接进 `libsuzu_input_core.so
 
 Suzu 固定版方案设置了 `translator/max_sentences: 16`。当拼音没有完全匹配的词条、需要组句时，Rime 最多生成 16 条整句供候选管线排序。未安装额外的语法模型或 AI 模型也可组句。首次从 1.16 升级时，输入核心在 Rime 更新 `installation.yaml` 之前检查旧版本，触发一次完整部署检查，以便重建格式过旧的 `*.prism.bin`。用户词库保留。
 
+多整句搜索可能多次查询同一词组的语法分数。每个使用万象语法的翻译器按需分配最多 2 MiB 缓存，语境、词条、句尾标志均相同时才复用分数。冲突和超长键直接重新计算。缓存只接收 Rime 组句时的词条，不接入应用回读通道，不保存到磁盘，随翻译器释放。
+
 ## 准备源码
 
 在仓库根目录执行。Ubuntu 26.04 需要 `libboost-regex-dev`、`libyaml-cpp-dev`、`libleveldb-dev`、`libmarisa-dev`、`libopencc-dev` 和 `libopencc-data`。其余前端依赖和配置、词典、llama.cpp 的准备步骤见 [Linux 构建说明](README.md)。

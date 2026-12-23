@@ -576,7 +576,7 @@ SuzuStatus rime_core_init(SuzuCore * core, RimeCoreStatePtr & out_state) {
     api->set_notification_handler(&on_rime_notification, st.get());
     api->initialize(&traits);
 #if defined(SUZU_FCITX5) && defined(SUZU_NATIVE_PIPELINE)
-    if (!native::private_rime_ready()) {
+    if (!native::setup_private_grammar()) {
         api->set_notification_handler(nullptr, nullptr);
         api->finalize();
         return SUZU_E_INTERNAL;

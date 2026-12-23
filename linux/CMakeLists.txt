@@ -45,6 +45,9 @@ foreach(target suzu_logic suzu_runtime suzu_input_core)
 endforeach()
 
 target_compile_definitions(suzu_input_core PRIVATE SUZU_FCITX5=1)
+target_sources(suzu_input_core PRIVATE grammar.cpp)
+set_source_files_properties(grammar.cpp TARGET_DIRECTORY suzu_input_core
+  PROPERTIES INCLUDE_DIRECTORIES "${octagram_src}/src")
 find_library(SECCOMP_LIBRARY seccomp REQUIRED)
 find_path(SECCOMP_INCLUDE_DIR seccomp.h REQUIRED)
 add_executable(suzu-worker worker.cpp)
@@ -95,6 +98,8 @@ if(BUILD_TESTING)
   endforeach()
   add_test(NAME suzu-appearance COMMAND "${Python3_EXECUTABLE}" -I -B
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_appearance.py" "$<TARGET_FILE:suzu_input_core>")
+  add_executable(suzu-grammar-cache tests/grammar_cache.cpp)
+  add_test(NAME suzu-grammar-cache COMMAND suzu-grammar-cache)
   add_executable(suzu-deleted-words ../input-core/tests/deleted_words_test.cpp)
   set_target_properties(suzu-deleted-words PROPERTIES CXX_STANDARD 17)
   target_link_libraries(suzu-deleted-words PRIVATE suzu_input_core)

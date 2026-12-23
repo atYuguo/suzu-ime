@@ -76,8 +76,8 @@ void handle_search_select(RimeSid sid, const std::string & search_key);
 void register_components();
 
 #if defined(SUZU_FCITX5)
-// Only after RimeInitialize. Verify the active registry, not just linked modules.
-bool private_rime_ready();
+// Verify and configure the private Octagram module before creating any sessions.
+bool setup_private_grammar();
 #endif
 
 // 最近一条上屏记录
