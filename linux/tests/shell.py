@@ -16,16 +16,29 @@ ADDONS = "/usr/lib/x86_64-linux-gnu/fcitx5"
 
 PROBE = """
         const path = GLib.get_home_dir() + '/';
+        this.frameCount = (this.frameCount || 0) + 1;
         GLib.file_set_contents(path + 'probe', JSON.stringify([this.seq, this.left,
-            this.top, this.width, this.height, this.frameCount = (this.frameCount || 0) + 1, this.hits.map(h => h[4])]));
+            this.top, this.width, this.height, this.frameCount, this.hits.map(h => h[4])]));
         if (GLib.file_test(path + 'select', GLib.FileTest.EXISTS)) {
             const index = Number(fileText(path + 'select'));
-            const hit = this.hits.find(h => h[4] === index);
+            const hit = this.hits.find(h => h[4] === (index === -3 ? 0 : index));
             if (hit) {
                 GLib.unlink(path + 'select');
                 const [a, b, cw, ch] = hit;
                 const coords = [this.left + (a + cw / 2) * r, this.top + (b + ch / 2) * r];
-                this.send('C', this.hit({get_coords: () => coords}));
+                // This virtual pointer exists only in the disposable headless compositor.
+                this.pointer = testPointer;
+                this.pointer.notify_absolute_motion(GLib.get_monotonic_time(), ...coords);
+                GLib.timeout_add(GLib.PRIORITY_DEFAULT, 75, () => {
+                    const now = GLib.get_monotonic_time();
+                    if (index === -3) {
+                        this.pointer.notify_discrete_scroll(now, Clutter.ScrollDirection.UP, Clutter.ScrollSource.WHEEL);
+                    } else {
+                        this.pointer.notify_button(now, 1, Clutter.ButtonState.PRESSED);
+                        this.pointer.notify_button(now + 1000, 1, Clutter.ButtonState.RELEASED);
+                    }
+                    return GLib.SOURCE_REMOVE;
+                });
             }
         }
 """
@@ -40,17 +53,19 @@ def run(package):
         else:
             subprocess.run(["dpkg-deb", "-x", package, root], check=True)
         extension = home / "usr/share/gnome-shell/extensions" / UUID / "extension.js"
-        script = extension.read_text()
+        script = "let testPointer;\n" + extension.read_text()
         script = script.replace("        this.seq = null;", """
         GLib.file_set_contents(GLib.get_home_dir() + '/probe', '[]');
         this.seq = null;""").replace("            actor.show();\n        }",
                                       "            actor.show();\n        }\n" + PROBE)
         script = script.replace("    enable() {", """    enable() {
+        const seat = global.stage.get_context().get_backend().get_default_seat();
+        testPointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        testPointer.notify_absolute_motion(GLib.get_monotonic_time(), 640, 420);
         GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => {
             Main.overview.hide();
             const windows = global.get_window_actors().map(a => a.meta_window);
             const app = windows.find(w => w.get_title() === 'Suzu synthetic test');
-
             if (app)
                 Main.activateWindow(app);
             return GLib.SOURCE_REMOVE;
@@ -151,18 +166,17 @@ def session(home):
         invoke("SetCursorRect", "(iiii)", (40, 30, 1, 20))
         subprocess.run(["fcitx5-remote", "-s", "suzu"], check=True)
         wait(lambda: key("n"), 80)
-
         for letter in "ihao":
             assert key(letter)
         wait(lambda: probe() and -2 in probe()[-1])
         before = probe()
         assert before[3] > 100 and before[4] > 20
         invoke("SetCursorRect", "(iiii)", (80, 60, 1, 20))
-        wait(lambda: probe()[1:3] != before[1:3])
+        wait(lambda: probe() and probe()[1:3] == [before[1] + 40, before[2] + 30])
         (home / "select").write_text("-2")
         invoke("SetCursorRect", "(iiii)", (80, 62, 1, 20))
         wait(lambda: probe() and -1 in probe()[-1])
-        (home / "select").write_text("-1")
+        (home / "select").write_text("-3")  # scroll back up
         invoke("SetCursorRect", "(iiii)", (80, 63, 1, 20))
         wait(lambda: probe() and -1 not in probe()[-1])
         (home / "select").write_text("0")
@@ -208,7 +222,7 @@ def session(home):
         subprocess.run(["fcitx5-remote", "-e"], check=True)
         fcitx.wait(timeout=5)
         window.destroy()
-        print("GNOME Shell passed: display, cursor movement, paging, hit testing, hide, sensitive, fallback")
+        print("GNOME Shell passed: display, cursor movement, paging, mouse, wheel, animation, focus, sensitive, fallback")
     finally:
         for proc in (fcitx, shell):
             if proc and proc.poll() is None:

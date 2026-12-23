@@ -150,12 +150,12 @@ public:
     void reloadConfig() override {
         forget(current_.get());
         readAsIni(config_, configPath);
-        if (!*config_.customPanel) custom_.stop();
+        custom_.configure(*config_.customPanel);
     }
     void setConfig(const RawConfig &raw) override {
         forget(current_.get());
         config_.load(raw, true);
-        if (!*config_.customPanel) custom_.stop();
+        custom_.configure(*config_.customPanel);
         safeSaveAsIni(config_, configPath);
     }
 
@@ -251,8 +251,9 @@ private:
         if (version != generation_ || current_.get() != ic) return r.handled;
         ic->inputPanel().reset();
         pending_.reset();
-        if ((*r.preedit || r.count) && *config_.customPanel && ic->hasFocus() &&
-            !restricted(ic->capabilityFlags()) && custom_.present(*ic, version, serialize(ic, r))) {
+        const bool inlineCode = *config_.clientPreedit && ic->capabilityFlags().test(CapabilityFlag::Preedit);
+        if ((r.count || (*r.preedit && !inlineCode)) && *config_.customPanel && ic->hasFocus() &&
+            !restricted(ic->capabilityFlags()) && custom_.present(*ic, version, serialize(r, inlineCode))) {
             std::memset(r.commit, 0, sizeof r.commit);
             pending_ = std::make_unique<Response>(r);
             preedit(ic, r, true);
@@ -273,13 +274,13 @@ private:
 
     // NUL-separated UTF-8 fields. Never include commits, raw keys, application
     // identity, surrounding text, or annotations hidden in the settings.
-    std::string serialize(InputContext *ic, const Response &r) const {
+    std::string serialize(const Response &r, bool inlineCode) const {
         using std::to_string;
         std::string state = to_string(*config_.horizontal) + " " + to_string(byteCursor(r.preedit, r.caret))
             + " " + to_string(r.highlighted) + " " + to_string(r.previous) + " " + to_string(r.next)
             + " " + to_string(r.count);
         auto field = [&state](const char *s) { state += '\0'; state += s; };
-        field(*config_.clientPreedit && ic->capabilityFlags().test(CapabilityFlag::Preedit) ? "" : r.preedit);
+        field(inlineCode ? "" : r.preedit);
         field(badge(r));
         for (int i = 0; i < r.count; i++) {
             field(r.candidates[i].label);

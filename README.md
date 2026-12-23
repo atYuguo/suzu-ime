@@ -272,7 +272,7 @@ Suzu for Windows 是基于 TSF 框架开发的原生输入法，内置 Rime 输�
 
 ## 桌面版安全加固
 
-[Linux Fcitx 5 开发版](linux/README.md#数据和联网)只使用本地资源，不提供互联网、局域网同步或外观安装开关。
+[Linux Fcitx 5 开发版](linux/README.md#数据和联网)默认关闭互联网、在线画廊、未签名外观和局域网同步。GNOME Shell 50 / Wayland 下可在「方寸绘境」启用 Suzu 自绘候选窗，内置三套签名外观可离线使用。
 
 `Hardened` 分支基于[上游 Suzu IME v2.3.0](https://github.com/1zumiii/suzu-ime/commit/22c6934d6890f1890fc3f4c0a5c7e72b09a1f805)。[本次合并说明](docs/hardened-release.md#hardened-v2301)列出了输入、渲染和下载方面的变化。以下改动适用于 macOS 和 Windows 桌面版。上游 Android 安装包不包含这些设置。
 

@@ -7,7 +7,7 @@
 在仓库根目录运行以下命令。安装包不含下载脚本，缺少系统依赖时 APT 可能访问 Ubuntu 软件源。
 
 ```sh
-sudo apt install ./tmp/linux-build/fcitx5-suzu_2.3.0.1+local3_amd64.deb
+sudo apt install ./tmp/linux-build/fcitx5-suzu_2.3.0.1+local7_amd64.deb
 ```
 
 1. 关闭旧的 Suzu 设置，重启 Fcitx 5 或重新登录。首次安装时，在「Fcitx 5 配置」里添加 **Suzu 拼音（Hardened）**。已添加的用户无需重复操作。
@@ -17,6 +17,23 @@ sudo apt install ./tmp/linux-build/fcitx5-suzu_2.3.0.1+local3_amd64.deb
 从 local1 或 local2 升级后，输入方案由朙月切换为白霜。旧的朙月用户词典保留在原位置，白霜有独立的词频数据。首次启动会将与旧版原件完全相同的 `default.custom.yaml` 改名为 `default.custom.yaml.local2`。手工修改过的补丁不会被覆盖，若其中仍强制使用朙月，请先备份并去掉该方案限制。已有模型和 Fcitx 开关会保留。
 
 卸载前从 Fcitx 列表移除 Suzu，运行 `sudo apt remove fcitx5-suzu` 后重启 Fcitx。用户目录会保留。
+
+## 自绘候选窗与方寸绘境
+
+自绘候选窗适配本机的 **GNOME Shell 50 / Wayland**。安装包会把 Suzu 扩展放入系统扩展目录。安装和升级均不改动当前会话或其他输入法。
+
+1. 安装 DEB 后，注销并重新登录 GNOME，让桌面发现新扩展并加载新版 Fcitx 插件。已有 Kimpanel 可以继续使用。
+2. 打开 **Suzu 设置 → 方寸绘境 → 候选**，保持「Suzu 自绘候选窗」打开，点击「GNOME 桌面扩展」旁的 **启用扩展**。若系统关闭了扩展总开关，可在 GNOME「扩展」中手动开启，再回到本页刷新状态。
+3. 打开 **方寸画廊**，点击主题卡片预览动画，点击「应用」切换外观。新用户首次打开设置会离线校验并应用「奶油画室」。从旧版升级会保留已有设置，可手动选择「奶油画室」「樱下小憩」或「星夜初雪」。
+4. 在输入框输入 `nihao`，使用数字键、空格、鼠标点击选词，用翻页箭头、滚轮或 Page Up / Page Down 翻页。光标移动时面板跟随，靠近屏幕下沿时会尝试在上方显示。Esc、上屏和失焦会收起候选窗。
+
+「方寸绘境」的固定预览使用示例词。可以切换预览底色、高亮项，暂停动画或拖动挂件。候选方向、页大小、输入码位置、注释和状态开关自动保存。其余调整先进入草稿，点「应用」保存，点「取消」恢复。显示 AI 状态需要开启本地 AI。
+
+- **文字、布局、阴影** 可调字体、各级字重、颜色与透明度、间距、圆角、四边描边和面板或选中项的阴影。
+- **背景、挂件、边框** 支持背景对齐、重复、滚动、蒙版，GIF / APNG 挂件、翻转、去背景、像素还原，整图九宫格及边角分片。打开「个性装饰」后可编辑这些选项，关闭后保留素材，两种模式分别记忆基础样式。
+- **方寸画廊** 支持搜索、筛选、收藏、排序、重命名、覆盖、保存当前、批量选择或拖放 ZIP、导出和更新。删除画廊条目不影响正在使用的副本。自制或修改后导出的包无官方签名，在另一台设备上导入需要单独授权。旧版仅导入过配色的主题可以继续使用，恢复原始素材需重新导入 ZIP。
+
+重启后扩展未启用、没有有效的光标位置、桌面不兼容或自绘进程没有及时响应时，Suzu 使用 Fcitx 候选窗。关闭「Suzu 自绘候选窗」也能立即恢复 Fcitx 显示。只有单独确认「应用配色」才会改变 Fcitx 经典界面及其他使用该界面的输入法。字体回退、系统阴影和桌面缩放由 Linux 实现，与 Windows/macOS 有细微区别。
 
 ## 使用模型
 
@@ -39,16 +56,18 @@ sudo apt install ./tmp/linux-build/fcitx5-suzu_2.3.0.1+local3_amd64.deb
 
 - **输入功能、快捷键、AI 与排序** 使用共享核心提供的字段、范围、默认值和校验。支持全拼、七种双拼、模糊音、中英混输、英文标点、简繁体、Emoji、个人习惯、候选排序。快捷键填写 Rime 键名后按回车确认。切换双拼和模糊音等操作会在下次激活 Suzu 时重新部署。
 - **词库、候选映射、造词工坊** 支持白霜手动检查更新、预览导入 TXT / SCEL / Rime 词库、调整权重模式、词条校音、拼音或词语映射以及 YAML 规则的校验和预览。候选映射及造词规则仅在本机编辑。
-- **方寸绘境、方寸画廊** 支持候选方向、页大小、注释、输入码位置、AI 状态、字体、间距和配色。应用主题前会确认，Fcitx 经典界面的主题和字体会影响其他输入法，可恢复原主题。GNOME 等桌面自行绘制的面板可能忽略布局或配色。桌面 ZIP 可导入颜色，动态挂件、自绘边框和画布没有移植。在线画廊使用官方源，不加载远程预览图。
 - **同步与迁移** 读写与 Windows、macOS 兼容的 v1 设置备份，包含核心设置和候选映射，Linux 前端开关只在 Linux 恢复。联网授权和配对信息不进入备份。迁移可从只读的 Rime 快照目录导入 `.userdb.txt`，不会直接打开其他输入法正在使用的数据库。
 - **状态与诊断、关于** 包含独立权限、线路选择与手动探测、数据位置、重新部署和手动检查 Hardened 发布版本。Linux 本机构建通过 DEB 升级。没有自动更新安装器、依赖应用上文的光标换词或已删除词恢复。系统 librime 1.16 不支持新版多整句候选和用户词典缓存刷新接口。
 
 ## 数据和联网
 
 - 插件通过匿名 Unix 套接字对连接独立 `suzu-worker`。该进程启动时用 seccomp 禁止创建套接字、连接、监听或执行其他程序，限制失败直接退出。无论设置程序的网络权限如何，输入进程的限制始终生效。Fcitx 本身和其他插件独立运行。
+- 自绘插件通过匿名 Unix 套接字对连接独立 `suzu-panel`。它在本机会话总线上核对 GNOME Shell 进程并移交另一端匿名套接字。扩展检查 Fcitx 服务、父进程和包内程序路径。交接后渲染进程关闭总线连接，对全部线程安装 seccomp 限制，之后才接收候选。它接收显示所需的文字、标志和位置，扩展只接收像素与几何信息，返回序号、点击和翻页等事件。候选数据不会在会话总线上广播，也不写入主题或设置。
 - 不读取应用名、剪贴板或光标周围文本。Fcitx 将输入框标为密码、敏感、禁用输入法、数字或拨号时清除会话并直通按键。应用未标记的隐私场景请先切换到键盘布局。输入日志、选词语料、回放和推理日志在编译时关闭，旧开关文件也无法启用。用户词频和启用的个性化数据仍保存在本机。
 - 数据位于 `${XDG_DATA_HOME:-$HOME/.local/share}/suzu-fcitx5`，必须归当前用户所有、权限 0700。Fcitx 选项位于 `${XDG_CONFIG_HOME:-$HOME/.config}/fcitx5/conf/suzu.conf`。不会改写 `fcitx5/rime`。
-- 互联网、在线画廊、未签名外观及局域网同步默认关闭。设置页打开时只读本机状态。明确授权后，主动点击才会下载、探测或检查更新。模型优先使用选定的 Hugging Face 或 HF-Mirror，原站失败后按设置的顺序尝试两个摘要镜像。撤销授权会阻止后续请求，已发送的请求可能完成。画廊需要额外授权，校验 ZIP 长度、摘要、内容指纹与签名，未签名包需要单独授权，签名无效始终拒绝。
+- 互联网、在线画廊、未签名外观及局域网同步默认关闭。设置页打开时只使用本机数据。明确授权后，主动点击才会下载、探测或检查更新。模型优先使用选定的 Hugging Face 或 HF-Mirror，原站失败后按设置的顺序尝试两个摘要镜像。撤销授权会阻止后续请求，已发送的请求可能完成。画廊需要额外授权，校验 ZIP 长度、摘要、内容指纹与签名，未签名包需要单独授权，签名无效始终拒绝。
+- 画廊在本机 `gallery/` 保存外观库，`appearance.json` 与 `skins/` 保存当前外观。ZIP 最大 64 MiB，单图最大 32 MiB、边长 4096、单帧 800 万像素、动图最多 240 帧且累计 2400 万像素。导入会检查路径、素材格式、解码预算和签名。
+- 「在线画廊」与「允许访问互联网」同时开启后才可手动刷新。官方源失败时可尝试 Hardened 镜像，镜像目录仅接受公钥验签条目。点击在线卡片时才会向原站获取预览图。自定义源填写完整的 HTTPS `catalog.json` 地址，限域名与 443 端口，资源限于同源同目录及其子目录，不接受重定向，不使用官方镜像。自定义源和网络权限只在本机保存。
 - 仅在可信网络中开启本次局域网同步。设置窗口使用 TCP 47321，接受私有、链路本地和回环地址，手动填 IP 配对，双方核对短码后建立信任。按设备设置词频、最近用词、冷词、设置与候选映射权限。映射默认关闭，双方开启后才交换。词频交换使用最近的本机快照，可先点「同步本机快照」并激活 Suzu。接收的快照由输入进程下次激活时合并。关闭窗口或停止同步会中断连接并保留配对。没有自动发现和后台监听。
 
 ## 本机构建与验证
@@ -57,7 +76,7 @@ sudo apt install ./tmp/linux-build/fcitx5-suzu_2.3.0.1+local3_amd64.deb
 
 ```sh
 sudo apt install build-essential cmake ninja-build git curl unzip libdigest-sha-perl \
-  python3 python3-gi python3-cryptography gir1.2-adw-1 libgtk-4-bin dbus-daemon \
+  python3 python3-gi python3-pil python3-cryptography gir1.2-adw-1 libgtk-4-bin dbus-daemon \
   fcitx5 libfcitx5core-dev libxkbcommon-dev librime-dev librime-plugin-octagram \
   libboost-dev darts libmarisa-dev libgoogle-glog-dev libyaml-cpp-dev libleveldb-dev libseccomp-dev libopencc-data
 mkdir -p tmp/linux-deps
@@ -72,9 +91,10 @@ cmake -G Ninja -S linux -B tmp/linux-build -DCMAKE_BUILD_TYPE=Release \
 cmake --build tmp/linux-build --parallel 3
 ctest --test-dir tmp/linux-build --output-on-failure
 (cd tmp/linux-build && cpack -G DEB)
-python3 -I linux/tests/package.py tmp/linux-build/fcitx5-suzu_2.3.0.1+local3_amd64.deb
+python3 -I linux/tests/package.py tmp/linux-build/fcitx5-suzu_2.3.0.1+local7_amd64.deb
+python3 -I linux/tests/shell.py tmp/linux-build/fcitx5-suzu_2.3.0.1+local7_amd64.deb
 DESTDIR="$PWD/tmp/linux-stage" cmake --install tmp/linux-build
 python3 -I linux/tests/lan.py tmp/linux-stage/usr/lib/x86_64-linux-gnu/fcitx5/suzu
 ```
 
-构建核对 llama.cpp 提交、方案提交和词库摘要。CTest 包含离线下载模拟、签名、备份、模型、敏感输入和旧方案迁移测试。安装包测试在临时 HOME 和独立 D-Bus 中启动系统 Fcitx 5。安装了 gtk4-broadwayd 时也检查 GTK 各页。局域网测试单独运行，只在 127.0.0.1 使用两个临时端口。
+构建核对 llama.cpp 提交、方案提交和词库摘要。CTest 包含离线渲染、匿名通道、动态素材、主题包、画廊授权、离线下载模拟、签名、备份、模型、敏感输入和旧方案迁移测试。安装包测试在临时 HOME 和独立 D-Bus 中启动系统 Fcitx 5。安装了 gtk4-broadwayd 时也检查 GTK 各页。可选的 `shell.py` 要求 GNOME Shell 50，在独立的无头 Wayland 和临时 HOME 验证扩展、鼠标、滚轮、动态主题、敏感框与回退，不操作当前桌面。局域网测试单独运行，只在 127.0.0.1 使用两个临时端口。

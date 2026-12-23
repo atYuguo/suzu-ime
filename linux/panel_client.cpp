@@ -24,6 +24,11 @@ PanelClient::PanelClient(EventLoop &loop, std::string path, Callback callback)
 }
 PanelClient::~PanelClient() { stop(); }
 
+void PanelClient::configure(bool enabled) {
+    if (!enabled) stop();
+    retry_ = {};
+}
+
 void PanelClient::start() {
     if (fd_ >= 0 || path_.empty() || path_[0] != '/' || steady_clock::now() < retry_) return;
     retry_ = steady_clock::now() + 5s;
@@ -77,8 +82,11 @@ void PanelClient::stop() {
 
 void PanelClient::failed() {
     auto serial = visible_;
+    // Do not keep starting Python on desktops without the extension. Changes
+    // made via Settings explicitly clear this cooldown.
+    auto backoff = ready_ ? 2s : 60s;
     stop();
-    retry_ = steady_clock::now() + 5s;
+    retry_ = steady_clock::now() + backoff;
     if (serial) callback_(serial, Fallback);
 }
 

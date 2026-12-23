@@ -17,6 +17,7 @@ public:
     PanelClient(fcitx::EventLoop &loop, std::string path, Callback callback);
     ~PanelClient();
     void start();
+    void configure(bool enabled);
     void stop();
     bool present(fcitx::InputContext &ic, uint64_t serial, const std::string &state);
     void move(fcitx::InputContext &ic);

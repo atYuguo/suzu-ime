@@ -138,8 +138,10 @@ class Controls:
         def activate():
             if not shell_extension("EnableExtension"):
                 raise ValueError("无法启用，请检查 GNOME 扩展总开关。")
-            GLib.timeout_add(500, refresh)
-            self.notify_core()
+            def activated():
+                refresh()
+                self.notify_core()
+            GLib.timeout_add(500, activated)
 
         enable = button("启用扩展", lambda: self.guard(activate), "suggested-action")
         retry = button("检查扩展状态", refresh, "flat", "view-refresh-symbolic")

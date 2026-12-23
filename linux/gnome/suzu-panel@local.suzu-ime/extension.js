@@ -179,10 +179,11 @@ class Panel {
             const words = new Int32Array(bytes.buffer);
             if (this.dismissed === words[0] || (size === 28 && this.seq !== words[0]))
                 continue;
+            const updated = this.seq !== words[0];
             if (size !== 28)
                 this.frame(words, bytes);
             this.place(words);
-            if (size !== 28)
+            if (updated)
                 this.send('A');
         }
     }
