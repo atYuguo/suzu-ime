@@ -1,6 +1,6 @@
 """Suzu Hardened for GNOME. One navigation tree for all desktop settings."""
 import threading
-from controls import (Adw, GLib, Gtk, Controls, box, button, combo, label, read_settings, row,
+from controls import (Adw, GLib, Gtk, Controls, box, button, combo, label, patch_config, read_settings, row,
                       spin, toggle)
 from data_pages import DataPages
 from default_theme import install_default
@@ -10,7 +10,7 @@ from appearance import Appearance
 PAGES = (
     ("features", "输入功能", "input-keyboard-symbolic", "全拼 双拼 简繁体 模糊音 表情 标点"),
     ("models", "模型", "folder-download-symbolic", "下载 导入 组合 PG200 PG100 Pleroma 万象"),
-    ("ranking", "AI 与排序", "view-sort-descending-symbolic", "重排 分数 习惯"),
+    ("ranking", "AI 与排序", "view-sort-descending-symbolic", "重排 分数 习惯 回读 光标换词 上下文 隐私"),
     ("shortcuts", "快捷键", "preferences-desktop-keyboard-shortcuts-symbolic", "热键"),
     ("dicts", "词库", "accessories-dictionary-symbolic", "白霜 附加词库 萌娘百科 口语句式 moegirl colloquial SCEL 拼音 导入"),
     ("mapping", "候选映射", "face-smile-symbolic", "自定义 表情 emoji"),
@@ -227,13 +227,54 @@ class Window(Adw.ApplicationWindow, Controls, ModelPages, DataPages, Appearance)
 
     def ranking_page(self):
         g = self.group("本地推理", "调整参数会影响候选顺序和响应速度。没有模型时仍可使用白霜拼音。")
-        self.frontend(g, "LocalAI", "本地 AI 重排")
+        ai = self.frontend(g, "LocalAI", "本地 AI 重排")
         row(g, "模型与组合权重", "", button("管理模型", lambda: self.show_page("models")))
+        self.context_controls(ai)
         self.fields_for_page()
+
+    def context_controls(self, ai):
+        group = self.group("光标与上文", "需启用本地 AI，并由应用向 Fcitx 提供文字。密码、敏感和终端输入框不读取。")
+
+        def change(key, active):
+            def save():
+                values = {key: active}
+                if key == "ReadContext" and not active:
+                    values["CursorSwap"] = False
+                patch_config(values)
+                self.show_page("ranking")
+
+            if not active:
+                self.guard(save, True)
+                return
+            if key == "ReadContext":
+                title = "允许本地 AI 读取光标前文？"
+                detail = ("只在当前输入框获得焦点时读取光标前最多 160 个 UTF-16 单位，用于区分同音词和预先计算。"
+                          "读到的文字只在内存中处理，不写入日志，不上传。应用未标记的敏感内容也可能被读取。")
+            else:
+                title = "允许光标换词？"
+                detail = ("移动光标到汉字前，或按 Ctrl+Alt+. 时，会取光标前最多 40 字、后最多 24 字供本机模型比较。"
+                          "只有按数字或点击候选才会替换原文。请在支持周围文本删除的应用中使用。")
+            self.ask(title, detail, "允许", lambda: self.guard(save, True),
+                     reject=lambda: self.show_page("ranking"))
+
+        read = toggle(group, "读取光标前文", self.front.get("ReadContext", False),
+                      lambda v: change("ReadContext", v), "关闭时使用本次输入已上屏的文字，并同时关闭光标换词。")
+        swap = toggle(group, "光标换词", self.front.get("CursorSwap", False),
+                      lambda v: change("CursorSwap", v), "在汉字前停顿或按 Ctrl+Alt+. 查看同音词，按 Esc 取消。")
+
+        def sensitivity(*_):
+            read.set_sensitive("ReadContext" in self.front and (ai.get_active() or read.get_active()))
+            swap.set_sensitive("CursorSwap" in self.front and (swap.get_active() or (ai.get_active() and read.get_active())))
+
+        ai.connect("notify::active", sensitivity)
+        sensitivity()
+        if self.front and "ReadContext" not in self.front:
+            row(group, "请升级并重启 Fcitx 5 以启用回读选项")
 
     def shortcuts_page(self):
         g = self.group("编辑快捷键", "填写 Rime 键名，例如 Control+Shift+5。按回车保存，核心会检查按键冲突。")
         row(g, "组字期间", "空格选词，回车提交英文，Esc 取消，Page Up / Page Down 翻页。")
+        row(g, "光标换词", "在「AI 与排序」授权后，将光标放在汉字前按 Ctrl+Alt+.，用数字或鼠标选词。")
         self.fields_for_page()
 
     def status_page(self):
@@ -255,7 +296,10 @@ class Window(Adw.ApplicationWindow, Controls, ModelPages, DataPages, Appearance)
         g = self.group("隐私保护")
         row(g, "输入进程隔离", "禁止创建网络套接字、执行外部程序和生成核心转储。局域网监听仅可在设置程序中单独授权。")
         row(g, "本地个性化", "用户词频和选词习惯保存在本机。可在「输入功能」分别关闭最近使用、个人词对和纠错记忆。")
-        row(g, "不记录输入日志", "不读取剪贴板、应用名称或光标周围文本。已标记的敏感输入框直接透传按键。")
+        row(g, "不记录输入日志", "不读取剪贴板或应用名称。已标记的敏感输入框直接透传按键。")
+        row(g, "光标前文回读", "已授权，仅在本地 AI 开启时生效。" if self.front.get("ReadContext")
+            else "默认关闭。授权只在本机生效，不随备份迁移。",
+            button("管理权限", lambda: self.show_page("ranking")))
 
     def redeploy(self):
         self.b.deploy()
@@ -265,7 +309,7 @@ class Window(Adw.ApplicationWindow, Controls, ModelPages, DataPages, Appearance)
     def about_page(self):
         g = self.group()
         status = Adw.StatusPage(title="Suzu 拼音", icon_name="fcitx-suzu",
-                                description="Hardened 2.3.0.1+local10  ·  Fcitx 5\nLinux x86_64")
+                                description="Hardened 2.3.0.1+local11  ·  Fcitx 5\nLinux x86_64")
         g.add(status)
         g = self.group("版本与许可")
         row(g, "Suzu IME", "GPL-3.0  ·  本机构建，通过本地 DEB 升级", button("检查版本", self.check_version))

@@ -38,6 +38,11 @@ def saved_rows(items):
     return "".join(x["key"] + "\t" + x["candidates"] + "\n" for x in items)
 
 
+def transferable(front):
+    # A backup cannot grant permission to inspect or modify an application's text.
+    return {k: v for k, v in front.items() if k not in ("ReadContext", "CursorSwap")}
+
+
 def read_backup(path, keys, front):
     if path.stat().st_size > 1024 * 1024:
         raise ValueError("备份文件超过 1 MB")
@@ -48,7 +53,7 @@ def read_backup(path, keys, front):
     settings = {k: v for k, v in value["settings"].items() if k in keys}
     appearance = {}
     if value.get("platform") == "linux" and isinstance(value.get("appearance"), dict):
-        appearance = {k: v for k, v in value["appearance"].items() if k in front and type(v) is bool}
+        appearance = transferable({k: v for k, v in value["appearance"].items() if k in front and type(v) is bool})
     items = None
     if isinstance(value.get("candidate_mapping"), list):
         items = [mapping(x.get("key"), x.get("candidates")) for x in value["candidate_mapping"] if isinstance(x, dict)]
@@ -226,7 +231,7 @@ class DataPages(Devices):
     def migration_page(self):
         self.devices()
         g = self.group("设置备份", "与 Windows 和 macOS 共用 JSON 格式。备份包含核心设置和候选映射，请妥善保管。"
-                       "联网授权、用户词频、模型文件和输入记录均不写入。")
+                       "联网、回读与换词授权、用户词频、模型文件和输入记录均不写入。")
         row(g, "导出到本机", "", button("导出…", lambda: self.choose(
             "导出设置", self.export, "save", "suzu-settings.json")))
         row(g, "导入备份", "其他平台的外观和设备相关配置不会覆盖 Linux 设置。",
@@ -261,7 +266,8 @@ class DataPages(Devices):
         values = self.b.read()
         backup = encode(dict(format="suzu-settings", version=1, platform="linux",
                              settings={f["key"]: values[f["key"]] for f in self.fields},
-                             appearance=self.front, candidate_mapping=mappings(file.read_text() if file.exists() else "")))
+                             appearance=transferable(self.front),
+                             candidate_mapping=mappings(file.read_text() if file.exists() else "")))
         if len(backup.encode()) > 1024*1024:
             raise ValueError("备份超过 1 MB")
         atomic(path, backup)

@@ -26,7 +26,8 @@ def patch_config(values, uri=CONFIG):
 
 def read_settings():
     return {k: v == "True" for k, v in get_config(CONFIG).items() if k in ("Simplified", "LocalAI",
-            "Horizontal", "CustomPanel", "Comments", "Badge", "ClientPreedit", "Emoji", "AsciiPunct")}
+            "Horizontal", "CustomPanel", "Comments", "Badge", "ClientPreedit", "Emoji", "AsciiPunct",
+            "ReadContext", "CursorSwap")}
 
 
 def write_setting(name, enabled):

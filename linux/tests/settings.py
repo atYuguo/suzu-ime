@@ -12,7 +12,7 @@ import zipfile
 root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "linux/settings"))
 from backend import Backend, atomic, encode
-from data_pages import mapping, read_backup, saved_rows
+from data_pages import mapping, read_backup, saved_rows, transferable
 from gallery import palette
 from transfer import Transfer, Cancelled, endpoint
 
@@ -146,6 +146,11 @@ def test(b):
     values, items, front = read_backup(backup, set(b.read()), {"LocalAI": False})
     assert values == {"suzu_personal/recent": True} and not front
     assert saved_rows(items) == "nihao\t你好 你好呀\n"
+    permissions = dict(ReadContext=True, CursorSwap=True, Comments=False)
+    assert transferable(permissions) == dict(Comments=False)
+    atomic(backup, encode(dict(format="suzu-settings", version=1, platform="linux",
+                              settings={}, appearance=permissions)))
+    assert read_backup(backup, set(), permissions)[2] == dict(Comments=False)
     assert not b.network()["internet"]
     from data_pages import EXAMPLE
     assert b.formula(EXAMPLE, True)["ok"]

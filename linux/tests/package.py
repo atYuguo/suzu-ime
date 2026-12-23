@@ -88,6 +88,26 @@ def window_test(settings):
         assert not errors, (tag, errors)
         if tag == "models":
             assert len(win.b.inventory()[0]) == 7
+        if tag == "ranking":
+            def toggle_item(title):
+                return next(w for w in tree(win.page) if isinstance(w, Adw.SwitchRow) and w.get_title() == title)
+            assert not toggle_item("读取光标前文").get_active()
+            assert not toggle_item("光标换词").get_sensitive()
+            toggle_item("本地 AI 重排").set_active(True)
+            with patch.object(win, "ask") as ask:
+                toggle_item("读取光标前文").set_active(True)
+                ask.assert_called_once()
+                ask.call_args.kwargs["reject"]()
+                assert not settings["read_settings"]()["ReadContext"]
+                toggle_item("读取光标前文").set_active(True)
+                ask.call_args.args[3]()
+                assert settings["read_settings"]()["ReadContext"]
+                toggle_item("光标换词").set_active(True)
+                ask.call_args.args[3]()
+                assert settings["read_settings"]()["CursorSwap"]
+            toggle_item("读取光标前文").set_active(False)
+            assert not settings["read_settings"]()["CursorSwap"]
+            toggle_item("本地 AI 重排").set_active(False)
         if tag == "dicts":
             for title in ("萌娘百科", "口语句式"):
                 item, = (w for w in tree(win.page) if isinstance(w, Adw.ActionRow) and w.get_title() == title)
@@ -175,7 +195,8 @@ def session(tmp):
             settings = runpy.run_path(str(launcher), run_name="suzu_settings")
             stage_addon(settings["Backend"](settings["resources"]))
         initial = settings["read_settings"]()
-        assert initial == dict(LocalAI=False, Simplified=True, Horizontal=True, Comments=True,
+        assert initial == dict(LocalAI=False, ReadContext=False, CursorSwap=False,
+                               Simplified=True, Horizontal=True, Comments=True,
                                Badge=True, CustomPanel=True, ClientPreedit=True, Emoji=True, AsciiPunct=False)
         settings["write_setting"]("Comments", False)
         settings["write_setting"]("Horizontal", False)
@@ -184,6 +205,8 @@ def session(tmp):
         assert settings["read_settings"]() == dict(initial, Comments=False)
         settings["write_setting"]("Comments", True)
         assert settings["read_settings"]() == initial
+        backend = settings["Backend"](settings["resources"])
+        runpy.run_path(str(Path(__file__).with_name("fixture.py")))["make_model"](backend.data)
 
         ic, _ = call(name, "/org/freedesktop/portal/inputmethod", "org.fcitx.Fcitx.InputMethod1",
                      "CreateInputContext", "(a(ss))", ([("program", "suzu-test"), ("display", "wayland:")],))
@@ -227,7 +250,6 @@ def session(tmp):
         for sym in (backspace, escape, enter, kp_enter):
             assert not key(sym, num_lock), sym
         # Settings app and worker must share a deployed schema, not just JSON.
-        backend = settings["Backend"](settings["resources"])
         build = backend.dicts()["build"]
         assert build["active_entries"] == 1 and build["active_user_entries"] == 0, build
         from controls import patch_config
@@ -244,13 +266,41 @@ def session(tmp):
         assert "page_size: 7" in deployed
         for c in "sgo ":  # 小鹤双拼 zhong guo
             assert key(c), c
-        invoke("FocusOut")
-        invoke("DestroyIC")
+        # Exercise the Fcitx D-Bus frontend too. Its delete and commit are
+        # asynchronous, unlike the synchronous mock in surrounding.cpp.
         context = GLib.MainContext.default()
         while context.pending():
             context.iteration(False)
         assert commits == ["你好", "铃喵星球", "中国", "hello", "test", "中國"], commits
-        print("Suzu DEB passed: settings, dictionary add-ons, sensitive fields, Num Lock editing and English commits")
+        commits.clear()
+        menus, deletes = [], []
+        conn.signal_subscribe(name, iface, "UpdateClientSideUI", ic, None, 0,
+                              lambda *a: menus.append(a[5].unpack()))
+        conn.signal_subscribe(name, iface, "DeleteSurroundingText", ic, None, 0,
+                              lambda *a: deletes.append(a[5].unpack()))
+        invoke("SetCapability", "(t)", (2 | (1 << 6) | (1 << 39),))
+        patch_config(dict(LocalAI=True, CustomPanel=False, ReadContext=True, CursorSwap=True))
+        assert key("n") and key(escape)
+        invoke("SetSurroundingText", "(suu)", ("你", 1, 1))
+        invoke("SetSurroundingTextPosition", "(uu)", (0, 0))
+        deadline = time.monotonic() + 5
+        retry = time.monotonic() + 1
+        while not menus or "光标换词" not in str(menus[-1]):
+            if time.monotonic() > deadline:
+                raise RuntimeError("Missing cursor replacement menu")
+            if time.monotonic() >= retry:
+                assert key(".", 4 | 8)  # Ctrl+Alt+.
+                retry = time.monotonic() + 1
+            context.iteration(False)
+            time.sleep(.01)
+        assert not deletes and not commits
+        assert key("1")
+        invoke("FocusOut")
+        invoke("DestroyIC")
+        while context.pending():
+            context.iteration(False)
+        assert deletes == [(0, 1)] and len(commits) == 1 and commits[0] != "你", (deletes, commits)
+        print("Suzu DEB passed: settings, dictionaries, sensitive fields, editing, English and cursor replacement")
         subprocess.run(["fcitx5-remote", "-e"], check=True)
         proc.wait(timeout=5)
     finally:

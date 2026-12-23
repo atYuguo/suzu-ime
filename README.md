@@ -83,7 +83,7 @@ Android、macOS 与 Windows 共用同一套 AI 推理核心，并提供各自的
 | [Android](#android) | Android 11 及以上，arm64 | 骁龙 8 Gen 1 及后续支持 i8mm 设备选 `i8mm` 版，其余选通用 `arm64` 版 |
 | [macOS](#macos) | macOS 15 及以上，Apple 芯片 | `suzu-macos-*.pkg` |
 | [Windows](#windows) | Windows 10 或 11，x64 | `suzu-windows-*-x64.exe` |
-| [Linux 开发版](linux/README.md) | Ubuntu 26.04 amd64、Fcitx 5、librime 1.16.1 | 本地构建 DEB，默认离线，不包含模型 |
+| [Linux 开发版](linux/README.md) | Ubuntu 26.04 amd64、Fcitx 5、内置 librime 1.18.0 | 本地构建 DEB，默认离线，不包含模型 |
 
 ### Android
 
@@ -272,7 +272,7 @@ Suzu for Windows 是基于 TSF 框架开发的原生输入法，内置 Rime 输�
 
 ## 桌面版安全加固
 
-[Linux Fcitx 5 开发版](linux/README.md#数据和联网)默认关闭互联网、在线画廊、未签名外观和局域网同步。GNOME Shell 50 / Wayland 下可在「方寸绘境」启用 Suzu 自绘候选窗，内置三套签名外观可离线使用。
+[Linux Fcitx 5 开发版](linux/README.md#数据和联网)默认关闭互联网、在线画廊、未签名外观和局域网同步。读取光标前文与光标换词也默认关闭，可在「AI 与排序」中分别授权。GNOME Shell 50 / Wayland 下可在「方寸绘境」启用 Suzu 自绘候选窗，内置三套签名外观可离线使用。
 
 `Hardened` 分支基于[上游 Suzu IME v2.3.0](https://github.com/1zumiii/suzu-ime/commit/22c6934d6890f1890fc3f4c0a5c7e72b09a1f805)。[本次合并说明](docs/hardened-release.md#hardened-v2301)列出了输入、渲染和下载方面的变化。以下改动适用于 macOS 和 Windows 桌面版。上游 Android 安装包不包含这些设置。
 
