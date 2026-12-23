@@ -7,14 +7,14 @@
 在仓库根目录运行以下命令。安装包不含下载脚本，缺少系统依赖时 APT 可能访问 Ubuntu 软件源。
 
 ```sh
-sudo apt install ./tmp/linux-build/fcitx5-suzu_2.3.0.1+local8_amd64.deb
+sudo apt install ./tmp/linux-build/fcitx5-suzu_2.3.0.1+local9_amd64.deb
 ```
 
-1. 关闭旧的 Suzu 设置，重启 Fcitx 5 或重新登录。首次安装时，在「Fcitx 5 配置」里添加 **Suzu 拼音（Hardened）**。已添加的用户无需重复操作。
+1. 从 local8 升级到 local9 只需关闭并重新打开 Suzu 设置。首次安装或从更早的版本升级，请重启 Fcitx 5 或重新登录。首次安装时，在「Fcitx 5 配置」里添加 **Suzu 拼音（Hardened）**。已添加的用户无需重复操作。
 2. 切换到 Suzu，等「正在部署词库」提示消失。部署期间按键交给应用。输入 `nihao`，空格选首项，数字或鼠标选其他项，Page Up / Page Down 翻页。退格逐字母删除，Esc 取消组字，主键盘和小键盘回车直接上屏原始英文。
 3. 在 GNOME 搜索 **Suzu 设置**，或执行 `suzu-settings`。左上角可按功能或参数名筛选页面。
 
-从 local7 升级到 local8 后，请**注销并重新登录 GNOME**，让新版扩展与绘制程序一起生效。候选窗、方寸绘境和画廊预览会按屏幕的实际缩放比例绘制，包括 125% 等分数缩放。保留原来的主题、字号和字重，无需重新设置。
+从 local7 升级到 local8 或更新版本后，请**注销并重新登录 GNOME**，让新版扩展与绘制程序一起生效。候选窗、方寸绘境和画廊预览会按屏幕的实际缩放比例绘制，包括 125% 等分数缩放。保留原来的主题、字号和字重，无需重新设置。
 
 从 local1 或 local2 升级后，输入方案由朙月切换为白霜。旧的朙月用户词典保留在原位置，白霜有独立的词频数据。首次启动会将与旧版原件完全相同的 `default.custom.yaml` 改名为 `default.custom.yaml.local2`。手工修改过的补丁不会被覆盖，若其中仍强制使用朙月，请先备份并去掉该方案限制。已有模型和 Fcitx 开关会保留。
 
@@ -57,6 +57,7 @@ sudo apt install ./tmp/linux-build/fcitx5-suzu_2.3.0.1+local8_amd64.deb
 ## 设置与平台差异
 
 - **输入功能、快捷键、AI 与排序** 使用共享核心提供的字段、范围、默认值和校验。支持全拼、七种双拼、模糊音、中英混输、英文标点、简繁体、Emoji、个人习惯、候选排序。快捷键填写 Rime 键名后按回车确认。切换双拼和模糊音等操作会在下次激活 Suzu 时重新部署。
+- **词库 → 附加词库** 离线显示安装包名录中的「萌娘百科」和「口语句式」。点击「下载并启用」并授权后从 GitHub 下载，原站失败时尝试备用镜像。校验大小和 SHA-256 后，萌娘百科只补充生词，口语句式保留原权重。安装后可离线停用、重新启用或移除。更改后切走再切回 Suzu，等待部署完成。
 - **词库、候选映射、造词工坊** 支持白霜手动检查更新、预览导入 TXT / SCEL / Rime 词库、调整权重模式、词条校音、拼音或词语映射以及 YAML 规则的校验和预览。候选映射及造词规则仅在本机编辑。
 - **同步与迁移** 读写与 Windows、macOS 兼容的 v1 设置备份，包含核心设置和候选映射，Linux 前端开关只在 Linux 恢复。联网授权和配对信息不进入备份。迁移可从只读的 Rime 快照目录导入 `.userdb.txt`，不会直接打开其他输入法正在使用的数据库。
 - **状态与诊断、关于** 包含独立权限、线路选择与手动探测、数据位置、重新部署和手动检查 Hardened 发布版本。Linux 本机构建通过 DEB 升级。没有自动更新安装器、依赖应用上文的光标换词或已删除词恢复。系统 librime 1.16 不支持新版多整句候选和用户词典缓存刷新接口。
@@ -93,8 +94,8 @@ cmake -G Ninja -S linux -B tmp/linux-build -DCMAKE_BUILD_TYPE=Release \
 cmake --build tmp/linux-build --parallel 3
 ctest --test-dir tmp/linux-build --output-on-failure
 (cd tmp/linux-build && cpack -G DEB)
-python3 -I linux/tests/package.py tmp/linux-build/fcitx5-suzu_2.3.0.1+local8_amd64.deb
-python3 -I linux/tests/shell.py tmp/linux-build/fcitx5-suzu_2.3.0.1+local8_amd64.deb
+python3 -I linux/tests/package.py tmp/linux-build/fcitx5-suzu_2.3.0.1+local9_amd64.deb
+python3 -I linux/tests/shell.py tmp/linux-build/fcitx5-suzu_2.3.0.1+local9_amd64.deb
 DESTDIR="$PWD/tmp/linux-stage" cmake --install tmp/linux-build
 python3 -I linux/tests/lan.py tmp/linux-stage/usr/lib/x86_64-linux-gnu/fcitx5/suzu
 ```

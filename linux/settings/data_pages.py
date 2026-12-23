@@ -122,10 +122,14 @@ class DataPages(Devices):
         row(g, "白霜拼音", "当前版本 " + state["commit"][:12],
             button("检查更新", lambda: self.check_dictionary(state)))
         data = self.b.dicts()
+        imported = {d["id"]: d for d in data["dicts"]}
+        g = self.group("附加词库", "首次下载需要联网，安装后可离线启用或停用。更改在下次激活 Suzu 时生效。")
+        for addon in self.b.dict_addons():
+            self.addon_row(g, addon, imported.pop(addon["id"], None))
         g = self.group("导入词库", "支持 Rime dict.yaml、TXT 与搜狗 SCEL，可先预览读音和重复词。")
         row(g, "添加本地词库", data["build"]["message"] or "合并后下次激活输入法时部署",
             button("导入…", lambda: self.choose("选择词库文件", self.preview_dictionary), "suggested-action"))
-        for d in data["dicts"]:
+        for d in imported.values():
             key = d["id"]
             g = self.group(d["name"])
             def update(changes, k=key):
@@ -138,6 +142,30 @@ class DataPages(Devices):
             row(g, "管理词条", "", button("查看与校音", lambda k=key: self.guard(lambda: self.entries(k))),
                 button("删除", lambda cb=update, name=d["name"]: self.ask("移除词库？", name, "移除",
                                                                           lambda: cb({"delete": True}), True)))
+
+    def addon_row(self, group, addon, installed):
+        key, title = addon["id"], addon["title"]
+        detail = addon["source"] + "\n" + addon["license"] + "  ·  "
+        if installed:
+            def remove():
+                self.ask("移除" + title + "？", "将删除本机副本，再次使用时需要重新下载。", "移除",
+                         lambda: self.apply_dictionary("update", key, {"delete": True}), True)
+
+            item = toggle(group, title, installed["enabled"],
+                          lambda on: self.apply_dictionary("update", key, {"enabled": on}),
+                          detail + f"{installed['counts']['total']:,} 条词语")
+            item.add_suffix(button("移除" + title, remove, "flat", "user-trash-symbolic"))
+            return
+
+        size = addon["size"]
+        amount = f"{size/1e6:.1f} MB" if size >= 1e6 else f"{size/1e3:.1f} KB"
+
+        def download():
+            self.authorized(f"将从 GitHub 下载「{title}」（{amount}），原站失败时尝试备用镜像。下载后校验大小和 SHA-256。",
+                            lambda: self.run("下载" + title, lambda t: t.addon(addon),
+                                             lambda _: self.notify_core(), network=True))
+
+        row(group, title, detail + amount, button("下载并启用", download))
 
     def preview_dictionary(self, path):
         def ready(report):

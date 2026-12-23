@@ -47,8 +47,18 @@ Layout=
                        env=env, check=True, timeout=150)
 
 
+def stage_addon(backend):
+    # Distinct from both the bundled vocabulary and the likely sentence output.
+    sample = backend.data / "moegirl.dict.yaml"
+    sample.write_text("---\nname: moegirl\n...\n铃喵星球\tling miao xing qiu\t17\n")
+    preview = backend.call("dicts_preview_json", backend.data, backend.shared, sample)
+    backend.update_dict("commit", preview["token"],
+                        dict(id="moegirl", name="萌娘百科", mode="supplement", enabled=True))
+
+
 def window_test(settings):
-    from gi.repository import Adw, GLib
+    from gi.repository import Adw, GLib, Gtk
+    from unittest.mock import patch
     app = Adw.Application(application_id="org.suzu.Fcitx5Settings")
     assert app.register()
     settings["activate"](app)
@@ -78,6 +88,21 @@ def window_test(settings):
         assert not errors, (tag, errors)
         if tag == "models":
             assert len(win.b.inventory()[0]) == 7
+        if tag == "dicts":
+            for title in ("萌娘百科", "口语句式"):
+                item, = (w for w in tree(win.page) if isinstance(w, Adw.ActionRow) and w.get_title() == title)
+                download, = (w for w in tree(item) if isinstance(w, Gtk.Button) and w.get_label() == "下载并启用")
+                with patch.object(win, "ask") as ask:
+                    download.emit("clicked")
+                    ask.assert_called_once()
+                    assert title in ask.call_args.args[1]
+                    ask.call_args.kwargs["reject"]()
+            assert not win.b.dicts()["dicts"] and not win.busy
+            stage_addon(win.b)
+            win.show_page("dicts")
+            switch, = (w for w in tree(win.page) if isinstance(w, Adw.SwitchRow) and w.get_title() == "萌娘百科")
+            assert switch.get_active()
+            assert not any(isinstance(w, Adw.PreferencesGroup) and w.get_title() == "萌娘百科" for w in tree(win.page))
         if tag == "gallery":
             assert len(library.entries()) == 3 and all(e.signature for e in library.entries())
         if tag == "appearance":
@@ -148,6 +173,7 @@ def session(tmp):
             window_test(settings)
         else:
             settings = runpy.run_path(str(launcher), run_name="suzu_settings")
+            stage_addon(settings["Backend"](settings["resources"]))
         initial = settings["read_settings"]()
         assert initial == dict(LocalAI=False, Simplified=True, Horizontal=True, Comments=True,
                                Badge=True, CustomPanel=True, ClientPreedit=True, Emoji=True, AsciiPunct=False)
@@ -186,6 +212,8 @@ def session(tmp):
             time.sleep(0.05)
         for c in "ihao ":
             assert key(c)
+        for c in "lingmiaoxingqiu ":
+            assert key(c)
         invoke("SetCapability", "(t)", (2 | (1 << 36),))
         assert not key("x")
         invoke("SetCapability", "(t)", (2,))
@@ -200,6 +228,8 @@ def session(tmp):
             assert not key(sym, num_lock), sym
         # Settings app and worker must share a deployed schema, not just JSON.
         backend = settings["Backend"](settings["resources"])
+        build = backend.dicts()["build"]
+        assert build["active_entries"] == 1 and build["active_user_entries"] == 0, build
         from controls import patch_config
         backend.save({"suzu_shuangpin/scheme": 1, "suzu_shuangpin/raw_preedit": True})
         (backend.data / "suzu_linux.yaml").write_text("patch:\n  menu/page_size: 7\n")
@@ -219,8 +249,8 @@ def session(tmp):
         context = GLib.MainContext.default()
         while context.pending():
             context.iteration(False)
-        assert commits == ["你好", "中国", "hello", "test", "中國"], commits
-        print("Suzu DEB passed: settings, sensitive fields, Num Lock editing and English commits")
+        assert commits == ["你好", "铃喵星球", "中国", "hello", "test", "中國"], commits
+        print("Suzu DEB passed: settings, dictionary add-ons, sensitive fields, Num Lock editing and English commits")
         subprocess.run(["fcitx5-remote", "-e"], check=True)
         proc.wait(timeout=5)
     finally:

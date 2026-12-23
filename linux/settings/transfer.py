@@ -156,6 +156,7 @@ class Transfer:
 
     def file(self, m, prefix, name, total, before):
         size, digest = m[prefix + "size"], m[prefix + "sha256"]
+        unit, scale = ("KB", 1e3) if total < 1e6 else ("MB", 1e6)
         path = self.backend.parts / (digest + ".part")
         for url in self.urls(m, name, digest):
             self.check()
@@ -183,7 +184,7 @@ class Transfer:
                                 if offset > size:
                                     raise ValueError("下载内容超出名录大小")
                                 f.write(block)
-                                self.progress(f"{m['title']}  ·  {(before+offset)/1e6:.1f} / {total/1e6:.1f} MB",
+                                self.progress(f"{m['title']}  ·  {(before+offset)/scale:.1f} / {total/scale:.1f} {unit}",
                                               (before + offset) / total)
                     if offset < size:
                         continue
@@ -209,6 +210,20 @@ class Transfer:
         if v:
             v.unlink(missing_ok=True)
 
+    def addon(self, m):
+        import tempfile
+        from pathlib import Path
+        b = self.backend
+        name = "addon.dict.yaml"
+        path = self.file(m, "", name, m["size"], 0)
+        self.check()
+        self.progress("解析并合并 " + m["title"], 1)
+        with tempfile.TemporaryDirectory(dir=b.parts) as tmp:
+            source = path.rename(Path(tmp) / name)
+            report = b.call("dicts_preview_json", b.data, b.shared, source)
+        self.check()
+        mode = "source" if m["weight"] == "preserve" else "supplement"
+        b.update_dict("commit", report["token"], dict(id=m["id"], name=m["title"], enabled=True, mode=mode))
 
     def frost(self):
         import json

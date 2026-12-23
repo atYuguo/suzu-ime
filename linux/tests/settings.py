@@ -32,6 +32,43 @@ def rejected(error, f):
     raise AssertionError("Operation should have been rejected")
 
 
+def test_addons(b):
+    addons = {m["id"]: m for m in b.dict_addons()}
+    t = Transfer(b, Event(), lambda *_: None)
+    t.opener.open = lambda *a, **kw: sys.exit("unexpected network access")
+    assert not b.network()["internet"]
+    rejected(Cancelled, lambda: t.addon(addons["moegirl"]))
+    b.preferences(internet=True)
+    for key, title, mode, line in [
+        ("moegirl", "萌娘百科", "supplement", "铃喵星球\tling miao xing qiu\t17"),
+        ("colloquial", "口语句式", "source", "咱俩先试试\tzan lia xian shi shi\t309"),
+    ]:
+        m = addons[key]
+        assert m["title"] == title and endpoint(m["url"]) == "github.com"
+        raw = f"---\nname: {key}\n...\n{line}\n".encode()
+        fixture = dict(m, size=len(raw), sha256=sha256(raw).hexdigest())
+        t.open = lambda *_: Response(b"!" * len(raw))
+        rejected(ValueError, lambda: t.addon(fixture))
+        assert key not in {d["id"] for d in b.dicts()["dicts"]}
+        t.open = lambda *_: Response(raw)
+        t.addon(fixture)
+        installed, = (d for d in b.dicts()["dicts"] if d["id"] == key)
+        assert installed["enabled"] and installed["mode"] == mode and installed["name"] == title
+        if mode == "source":
+            assert line in (b.data / "suzu_dicts/next.dict.yaml").read_text()
+    assert not list(b.parts.iterdir())
+    assert (b.data / ".deploy").exists()
+    assert b.dicts()["build"]["next_entries"] == 2 and b.dicts()["build"]["next_user_entries"] == 0
+    b.preferences(internet=False)
+    b.update_dict("update", "colloquial", dict(enabled=False))
+    assert b.dicts()["build"]["next_entries"] == 1
+    b.update_dict("update", "colloquial", dict(enabled=True))
+    assert b.dicts()["build"]["next_entries"] == 2
+    b.update_dict("update", "moegirl", dict(delete=True))
+    assert [d["id"] for d in b.dicts()["dicts"]] == ["colloquial"]
+    assert not b.network()["internet"]
+
+
 def test(b):
     assert len(b.fields) >= 44
     initial = b.read()
@@ -128,4 +165,5 @@ def test(b):
 os.umask(0o077)
 with tempfile.TemporaryDirectory() as d:
     test(Backend(Path(sys.argv[1]).resolve(), Path(d)))
+    test_addons(Backend(Path(sys.argv[1]).resolve(), Path(d) / "addons"))
 print("Settings, offline policy, resume, cancellation, integrity, gallery, backups and dictionaries passed")

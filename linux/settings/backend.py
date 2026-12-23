@@ -203,8 +203,14 @@ class Backend:
     def dicts(self):
         return self.call("dicts_list_json", self.data)
 
+    def dict_addons(self):
+        # Use the packaged pins, never the remote Frost update response.
+        return json.loads((self.shared.parent / "dicts.json").read_text())["addons"]
+
     def update_dict(self, op, key, changes):
-        self.call("dicts_" + op + "_json", self.data, self.shared, key, changes)
+        result = self.call("dicts_" + op + "_json", self.data, self.shared, key, changes)
+        if result["compose"] != "ok":
+            raise ValueError("词库已保存，合并失败，请检查主词库和目录权限。")
         self.deploy()
 
     def formula(self, text, save=False):

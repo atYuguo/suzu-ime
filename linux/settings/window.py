@@ -12,7 +12,7 @@ PAGES = (
     ("models", "模型", "folder-download-symbolic", "下载 导入 组合 PG200 PG100 Pleroma 万象"),
     ("ranking", "AI 与排序", "view-sort-descending-symbolic", "重排 分数 习惯"),
     ("shortcuts", "快捷键", "preferences-desktop-keyboard-shortcuts-symbolic", "热键"),
-    ("dicts", "词库", "accessories-dictionary-symbolic", "白霜 SCEL 拼音 导入"),
+    ("dicts", "词库", "accessories-dictionary-symbolic", "白霜 附加词库 萌娘百科 口语句式 moegirl colloquial SCEL 拼音 导入"),
     ("mapping", "候选映射", "face-smile-symbolic", "自定义 表情 emoji"),
     ("workshop", "造词工坊", "document-edit-symbolic", "规则 YAML"),
     ("appearance", "方寸绘境", "applications-graphics-symbolic", "候选窗 GNOME 自绘 扩展 外观 字体 配色 背景 挂件 边框"),
@@ -265,7 +265,7 @@ class Window(Adw.ApplicationWindow, Controls, ModelPages, DataPages, Appearance)
     def about_page(self):
         g = self.group()
         status = Adw.StatusPage(title="Suzu 拼音", icon_name="fcitx-suzu",
-                                description="Hardened 2.3.0.1+local8  ·  Fcitx 5\nLinux x86_64")
+                                description="Hardened 2.3.0.1+local9  ·  Fcitx 5\nLinux x86_64")
         g.add(status)
         g = self.group("版本与许可")
         row(g, "Suzu IME", "GPL-3.0  ·  本机构建，通过本地 DEB 升级", button("检查版本", self.check_version))
