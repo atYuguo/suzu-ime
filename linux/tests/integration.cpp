@@ -56,6 +56,13 @@ int main(int argc, char **argv) {
     }
     CHECK(panel.clientPreedit().toString() == "n" && panel.auxDown().empty());
     key('n', true);
+    // If a Shift tap reaches the engine, Rime's commit_code binding used to
+    // commit the raw preedit and silently switch every input context to ASCII.
+    for (auto shift : {FcitxKey_Shift_L, FcitxKey_Shift_R}) {
+        CHECK(!key(shift));
+        CHECK(!key(shift, true, KeyState::Shift));
+        CHECK(ic.committed.empty() && panel.clientPreedit().toString() == "n");
+    }
     for (char c : std::string("ihao")) CHECK(key(c));
     auto first = panel.candidateList();
     CHECK(first && first->size() && first->candidate(0).text().toString() == "你好");

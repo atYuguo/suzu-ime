@@ -183,7 +183,10 @@ struct Worker {
         auto status = suzu_session_activate(session, &info, &s);
         suzu_snapshot_release(s);
         if (status != SUZU_OK) return false;
-        for (auto [name, enabled] : {std::pair{"ai_rerank", ai}, {"traditionalization", !q.modifiers},
+        // The shared core remembers ASCII mode across sessions. Fcitx already
+        // tracks the selected input method, so each Suzu session starts in Chinese.
+        for (auto [name, enabled] : {std::pair{"ascii_mode", false}, {"ai_rerank", ai},
+                                     {"traditionalization", !q.modifiers},
                                      {"emoji", !!q.emoji}, {"ascii_punct", !!q.asciiPunct}}) {
             s = nullptr;
             status = suzu_session_set_option(session, name, enabled, &s);

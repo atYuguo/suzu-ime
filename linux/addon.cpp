@@ -228,9 +228,14 @@ public:
             return;
         }
         const auto key = event.rawKey();
+        // Fcitx owns Shift taps and the keyboard owns Caps Lock. Rime can
+        // receive just part of a switch and latch ascii_mode on release.
+        // Leave both edges unhandled, keeping Shift on the actual chord.
+        if (key.sym() == FcitxKey_Shift_L || key.sym() == FcitxKey_Shift_R ||
+            key.sym() == FcitxKey_Caps_Lock) return;
         // Rime matches editor bindings against the exact modifier mask. NumLock,
         // layout state and Fcitx repeat flags must not turn BackSpace into a
-        // shortcut. Keep the raw symbol and Shift for Rime's ASCII composer.
+        // shortcut. Keep the raw symbol and Shift for shortcuts and mixed input.
         const auto states = key.states() & KeyState::SimpleMask;
         auto mods = static_cast<int32_t>(states.toInteger());
         if (states.test(KeyState::Super)) mods |= 1 << 26;

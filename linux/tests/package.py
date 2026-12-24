@@ -18,6 +18,12 @@ def run_package(deb):
             subprocess.run(["dpkg-deb", "-x", deb, tmp], check=True)
         cfg = home / ".config/fcitx5"
         cfg.mkdir(parents=True)
+        (cfg / "config").write_text("""[Hotkey]
+ModifierOnlyKeyTimeout=250
+
+[Hotkey/AltTriggerKeys]
+0=Shift_L
+""")
         (cfg / "profile").write_text("""[Groups/0]
 Name=Default
 Default Layout=us
@@ -215,10 +221,13 @@ def session(tmp):
         def invoke(method, *args):
             return call(name, ic, iface, method, *args)
 
-        def key(c, state=0):
+        def event(c, state, release):
             sym = ord(c) if isinstance(c, str) else c
-            handled = invoke("ProcessKeyEvent", "(uuubu)", (sym, 0, state, False, 0))[0]
-            invoke("ProcessKeyEvent", "(uuubu)", (sym, 0, state, True, 0))
+            return invoke("ProcessKeyEvent", "(uuubu)", (sym, 0, state, release, 0))[0]
+
+        def key(c, state=0):
+            handled = event(c, state, False)
+            event(c, state, True)
             return handled
 
         commits = []
@@ -249,6 +258,35 @@ def session(tmp):
             assert key(c, num_lock), c
         for sym in (backspace, escape, enter, kp_enter):
             assert not key(sym, num_lock), sym
+
+        # Left Shift belongs to Fcitx. Overlapping modifiers can deliver a
+        # different sequence to Rime than a normal switch in either direction.
+        shift_l, shift_r, caps_lock = 0xffe1, 0xffe2, 0xffe5
+        for expected in ("keyboard-us", "suzu"):
+            event(shift_l, 0, False)
+            event(shift_l, 1, True)
+            assert call(name, "/controller", "org.fcitx.Fcitx.Controller1", "CurrentInputMethod") == (expected,)
+        assert key("n") and key(escape)
+        event(shift_l, 0, False)
+        event(shift_r, 1, False)
+        event(shift_l, 1, True)
+        event(shift_r, 1, True)
+        assert key("n") and key(escape)
+        key(caps_lock)
+        key(caps_lock, 2)
+        assert key("n") and key(escape)
+        # A deliberate switch via F4 still works until the input loses focus.
+        assert key(0xffc1) and key("2") and key("2")
+        assert not key("n")
+        invoke("FocusOut")
+        invoke("FocusIn")
+        assert key("n") and key(escape)
+        # The modifier bits on shortcuts are still delivered to the engine.
+        assert key("4", 4 | 1)
+        for c in "zhongguo ":
+            assert key(c)
+        assert key("4", 4 | 1)
+
         # Settings app and worker must share a deployed schema, not just JSON.
         build = backend.dicts()["build"]
         assert build["active_entries"] == 1 and build["active_user_entries"] == 0, build
@@ -271,7 +309,7 @@ def session(tmp):
         context = GLib.MainContext.default()
         while context.pending():
             context.iteration(False)
-        assert commits == ["你好", "铃喵星球", "中国", "hello", "test", "中國"], commits
+        assert commits == ["你好", "铃喵星球", "中国", "hello", "test", "中國", "中國"], commits
         commits.clear()
         menus, deletes = [], []
         conn.signal_subscribe(name, iface, "UpdateClientSideUI", ic, None, 0,

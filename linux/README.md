@@ -7,14 +7,16 @@
 在仓库根目录运行以下命令。安装包不含下载脚本。此命令禁止 APT 下载，首次安装时须先准备好系统依赖。
 
 ```sh
-sudo apt install --no-download ./tmp/linux-build/fcitx5-suzu_2.3.0.1+local11_amd64.deb
+sudo apt install --no-download ./tmp/linux-build/fcitx5-suzu_2.3.0.1+local12_amd64.deb
 ```
 
-1. 安装或升级到 local11 后，请重启 Fcitx 5 或重新登录，以加载新版插件和推理进程。首次安装时，在「Fcitx 5 配置」里添加 **Suzu 拼音（Hardened）**。已添加的用户无需重复操作。
+1. 安装或升级到 local12 后，请重启 Fcitx 5 或重新登录，以加载新版插件和推理进程。首次安装时，在「Fcitx 5 配置」里添加 **Suzu 拼音（Hardened）**。已添加的用户无需重复操作。
 2. 切换到 Suzu，等「正在部署词库」提示消失。部署期间按键交给应用。输入 `nihao`，空格选首项，数字或鼠标选其他项，Page Up / Page Down 翻页。退格逐字母删除，Esc 取消组字，主键盘和小键盘回车直接上屏原始英文。
 3. 在 GNOME 搜索 **Suzu 设置**，或执行 `suzu-settings`。左上角可按功能或参数名筛选页面。
 
-从 local10 或更早版本升级到 local11 后，首次部署会检查并重建过期的拼音索引，保留用户词库。不替换系统的 Rime 或其他输入法使用的组件。需要组句时，白霜方案最多生成 16 条整句供排序。详见[私有引擎说明](RIME.md)。
+从 local12 起，单按 Shift 切换输入法由 Fcitx 5 的快捷键设置控制。Suzu 不再用左右 Shift 或 Caps Lock 切换引擎内部的中英文模式。Shift 组合键照常使用。每次重新激活 Suzu 时从中文开始。在 F4 方案选单里手动选择英文只对当前输入会话生效。
+
+从 local10 或更早版本升级到 local11 或更新版本后，首次部署会检查并重建过期的拼音索引，保留用户词库。不替换系统的 Rime 或其他输入法使用的组件。需要组句时，白霜方案最多生成 16 条整句供排序。详见[私有引擎说明](RIME.md)。
 
 从 local7 升级到 local8 或更新版本后，请**注销并重新登录 GNOME**，让新版扩展与绘制程序一起生效。候选窗、方寸绘境和画廊预览会按屏幕的实际缩放比例绘制，包括 125% 等分数缩放。保留原来的主题、字号和字重，无需重新设置。
 
@@ -113,8 +115,8 @@ cmake -G Ninja -S linux -B tmp/linux-build -DCMAKE_BUILD_TYPE=Release \
 cmake --build tmp/linux-build --parallel 3
 ctest --test-dir tmp/linux-build --output-on-failure
 (cd tmp/linux-build && cpack -G DEB)
-python3 -I linux/tests/package.py tmp/linux-build/fcitx5-suzu_2.3.0.1+local11_amd64.deb
-python3 -I linux/tests/shell.py tmp/linux-build/fcitx5-suzu_2.3.0.1+local11_amd64.deb
+python3 -I linux/tests/package.py tmp/linux-build/fcitx5-suzu_2.3.0.1+local12_amd64.deb
+python3 -I linux/tests/shell.py tmp/linux-build/fcitx5-suzu_2.3.0.1+local12_amd64.deb
 DESTDIR="$PWD/tmp/linux-stage" cmake --install tmp/linux-build
 python3 -I linux/tests/lan.py tmp/linux-stage/usr/lib/x86_64-linux-gnu/fcitx5/suzu
 ```
