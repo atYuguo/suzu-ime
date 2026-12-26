@@ -20,7 +20,7 @@ final class CoreLibrary: @unchecked Sendable {
     static func load(at url: URL) throws -> CoreLibrary {
         var buffer = [CChar](repeating: 0, count: 512)
         guard let api = suzu_core_api_load(url.path, &buffer, UInt(buffer.count)) else {
-            throw LoadError(detail: String(cString: buffer))
+            throw LoadError(detail: String(decoding: buffer.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self))
         }
         return CoreLibrary(url: url, api: api)
     }
@@ -67,9 +67,8 @@ enum CoreBridge {
             print("握手失败：status \(status.rawValue)")
             return false
         }
-        let rimeVersion = info.librime_version.map { String(cString: $0) } ?? "-"
         print("Suzu Input Core \(String(cString: info.core_version)) (\(String(cString: info.git_commit)))，"
-            + "ABI \(info.abi_version)，librime \(rimeVersion)，rime+lua \(info.has_rime)，ai \(info.has_ai)")
+            + "ABI \(info.abi_version)，ai \(info.has_ai)")
 
         let dir = FileManager.default.temporaryDirectory.path
         guard let core = CoreHandle(library: lib, sharedDataDir: dir, userDataDir: dir) else {
@@ -86,7 +85,7 @@ enum CoreBridge {
             return false
         }
         print("快照：serial \(snap.serial) → \(key.serial)，按键已处理 \(key.handled)，候选 \(key.candidateCount)")
-        return info.has_rime && snap.serial == 1 && key.serial == 2 && !key.handled
+        return info.has_ai && snap.serial == 1 && key.serial == 2 && !key.handled
     }
 }
 
@@ -130,6 +129,10 @@ final class CoreHandle: @unchecked Sendable {
     }
 
     func makeSession() -> SessionHandle? { SessionHandle(core: self) }
+    func rebuildIndex() -> Bool {
+        api.pointee.suzu_core_rebuild_index?(raw) == SUZU_OK
+    }
+
     var isDeploying: Bool { api.pointee.suzu_core_deploy_state(raw) == SUZU_DEPLOY_RUNNING }
 
     @discardableResult
@@ -227,6 +230,40 @@ final class CoreHandle: @unchecked Sendable {
         return (st, json)
     }
 
+    /// 动态个人词汇的筛选条件；日期形如 20261224，0 为不限
+    struct PhraseQuery {
+        var text = "", dayFrom: Int32 = 0, dayTo: Int32 = 0, sort: Int32 = 0
+
+        func with<T>(_ body: (UnsafePointer<SuzuPhraseFilter>) -> T) -> T {
+            text.withCString { q in
+                var f = SuzuPhraseFilter()
+                f.struct_size = UInt32(MemoryLayout<SuzuPhraseFilter>.size)
+                f.query = q
+                f.day_from = dayFrom
+                f.day_to = dayTo
+                f.sort = sort
+                return withUnsafePointer(to: &f, body)
+            }
+        }
+    }
+
+    func phrasesJSON(_ query: PhraseQuery, offset: Int32, limit: Int32) -> (status: SuzuStatus, json: String) {
+        guard let fn = api.pointee.suzu_core_phrases_list_json else { return (SUZU_E_NOT_IMPLEMENTED, "{}") }
+        var out: UnsafeMutablePointer<CChar>?
+        let st = query.with { fn(raw, $0, offset, limit, &out) }
+        defer { if let out { api.pointee.suzu_string_free(out) } }
+        return (st, out.map { String(cString: $0) } ?? "{}")
+    }
+
+    /// items 每行一条“编码<Tab>文字”。给了 matching 就删符合它的全部，items 里的留下
+    func removePhrases(_ items: String, matching query: PhraseQuery? = nil) -> SuzuStatus {
+        guard let query else { return api.pointee.suzu_core_phrases_remove?(raw, items, nil) ?? SUZU_E_NOT_IMPLEMENTED }
+        guard let fn = api.pointee.suzu_core_phrases_remove_matching else { return SUZU_E_NOT_IMPLEMENTED }
+        return query.with { fn(raw, $0, items, nil) }
+    }
+
+    func clearPhrases() -> SuzuStatus { api.pointee.suzu_core_phrases_clear?(raw) ?? SUZU_E_NOT_IMPLEMENTED }
+
     /// 方案配置里的字符串项；读不到时返回 nil
     func schemaString(_ key: String) -> String? {
         let text = key.withCString { cKey in
@@ -257,9 +294,8 @@ final class CoreHandle: @unchecked Sendable {
     }
     nonisolated(unsafe) private static var signalTarget = SignalTarget()
     private static let signalLock = NSLock()
-    nonisolated(unsafe) private static var signalSource: (any DispatchSourceSignal)?
 
-    /// 把本核心设为 SIGTERM 时要标记的核心。
+    /// 把本核心设为 SIGTERM 时要标记的核心
     func becomeSignalTarget() {
         CoreHandle.signalLock.withLock {
             CoreHandle.signalTarget = SignalTarget(raw: raw, api: api)
@@ -272,23 +308,10 @@ final class CoreHandle: @unchecked Sendable {
         }
     }
 
-    /// 安装 SIGTERM 处理（进程内只装一次），并把本核心设为要标记的核心。
-    @discardableResult
-    func handleSIGTERM() -> any DispatchSourceSignal {
-        becomeSignalTarget()
-        return CoreHandle.signalLock.withLock {
-            if let source = CoreHandle.signalSource { return source }
-            let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global(qos: .userInitiated))
-            signal(SIGTERM, SIG_IGN)
-            source.setEventHandler {
-                let target = CoreHandle.signalLock.withLock { CoreHandle.signalTarget }
-                if let raw = target.raw, let api = target.api { api.pointee.suzu_core_mark_planned_exit(raw) }
-                _exit(EXIT_SUCCESS)
-            }
-            source.activate()
-            CoreHandle.signalSource = source
-            return source
-        }
+    /// 进程即将退出（收到 SIGTERM）：标记当前核心是按计划退出，不算崩溃。可在任何线程调用
+    static func markPlannedExit() {
+        let target = signalLock.withLock { signalTarget }
+        if let raw = target.raw, let api = target.api { api.pointee.suzu_core_mark_planned_exit(raw) }
     }
 }
 
@@ -326,6 +349,19 @@ final class SessionHandle: @unchecked Sendable {
 
     func command(_ command: SuzuCommand, _ argument: Int32 = 0) -> Snapshot? {
         take { api.pointee.suzu_session_command(raw, Int32(command.rawValue), argument, $0) }
+    }
+
+    /// 紧接着的那个按键晚到了多少毫秒
+    func noteLate(_ ms: Int32) {
+        if ms > 0 { _ = command(SUZU_CMD_KEY_LATE, ms) }
+    }
+
+    /// 点击候选：带上点击时画面的页令牌，候选已经换过时核心不执行
+    func select(_ index: Int32, on page: Snapshot?) -> Snapshot? {
+        guard let token = page?.pageToken, token != 0, let call = api.pointee.suzu_session_page_command else {
+            return command(SUZU_CMD_SELECT, index)
+        }
+        return take { call(raw, Int32(SUZU_CMD_SELECT.rawValue), token, index, $0) }
     }
 
     func snapshot() -> Snapshot? {
@@ -385,8 +421,14 @@ final class Snapshot {
     var commitText: String? { ptr.pointee.commit_text.map { String(cString: $0) } }
     var preedit: String { String(cString: ptr.pointee.preedit) }
     var rawInput: String? {
-        guard ptr.pointee.struct_size >= MemoryLayout<SuzuSnapshot>.size else { return nil }
+        guard has(\.raw_input) else { return nil }
         return ptr.pointee.raw_input.map { String(cString: $0) }
+    }
+    var pageToken: UInt64 { has(\.page_token) ? ptr.pointee.page_token : 0 }
+    /// 旧版核心的快照可能没有末尾新加的字段
+    private func has<T>(_ field: KeyPath<SuzuSnapshot, T>) -> Bool {
+        guard let offset = MemoryLayout<SuzuSnapshot>.offset(of: field) else { return false }
+        return Int(ptr.pointee.struct_size) >= offset + MemoryLayout<T>.size
     }
     var caret: Int { Int(ptr.pointee.preedit_caret) }
     var selectedStart: Int { Int(ptr.pointee.preedit_sel_start) }

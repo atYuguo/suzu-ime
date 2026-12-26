@@ -37,9 +37,26 @@ public partial class App : Application
         pickers.WindowHandle = WindowNative.GetWindowHandle(window);
 
         _window = window;
+        window.Closed += (_, _) => _window = null;   // 关闭途中又被激活时不再动它
+        FlushOnClose(window);
         _window.Activate();
         // 只在本机明确授权时监测设置界面卡顿，随开关启停。
-        void SetWatchdog(bool enabled) => HangWatchdog.SetEnabled(window.DispatcherQueue, enabled);
+        ClickWatch? clicks = null;
+        void SetWatchdog(bool enabled)
+        {
+            HangWatchdog.SetEnabled(window.DispatcherQueue, enabled);
+            if (enabled) clicks ??= new ClickWatch(window, pickers.WindowHandle);
+            else
+            {
+                clicks?.Dispose();
+                clicks = null;
+            }
+        }
+        window.Closed += (_, _) =>
+        {
+            HardenedAccess.DiagnosticsChanged -= SetWatchdog;
+            SetWatchdog(false);
+        };
         HardenedAccess.DiagnosticsChanged += SetWatchdog;
         SetWatchdog(HardenedAccess.Enabled(HardenedAccess.Feature.SettingsDiagnostics));
         PopupGuard.Start(window);
@@ -49,6 +66,30 @@ public partial class App : Application
 
         // 用户再次点托盘或开始菜单时，后启动的实例会把激活转到这里（见 Program）。
         AppInstance.GetCurrent().Activated += OnRedirectedActivation;
+    }
+
+    /// <summary>刚改的外观和主题停手后才写，关窗口时可能还没写：先收起窗口，写完再关。</summary>
+    private static void FlushOnClose(Window window)
+    {
+        bool flushing = false, done = false;
+        window.AppWindow.Closing += async (sender, e) =>
+        {
+            if (done || s_gallery is not { HasUnsavedCard: true } gallery) return;
+            e.Cancel = true;
+            if (flushing) return;
+            flushing = true;
+            try
+            {
+                sender.Hide();
+                await Task.WhenAny(gallery.FlushAsync(), Task.Delay(TimeSpan.FromSeconds(5)));
+            }
+            catch (Exception ex)
+            {
+                Models.ErrorLog.Write("FlushOnClose", ex);
+            }
+            done = true;
+            window.Close();
+        };
     }
 
     // 照 Mac：模型页选了 Syzygy（联合推理）时换主题。启动时按已保存的选择定一次，之后跟着模型页的模式选择走
@@ -111,7 +152,7 @@ public partial class App : Application
         const uint yesNo = 0x04, question = 0x20, defaultNo = 0x100;
         const int yes = 6;
         return owner != IntPtr.Zero && MessageBoxW(owner,
-            "允许 Suzu 访问互联网并下载模型？\n\n开启后将立即下载所选模型，也允许应用更新和词库等功能联网。此设置会保留，可随时在“状态与诊断”中关闭。",
+            "允许 Suzu 访问互联网并下载模型？\n\n开启后将立即下载所选模型，也允许应用更新和词库等功能联网。此设置会保留，可随时在“高级与诊断”中关闭。",
             "Suzu 设置", yesNo | question | defaultNo) == yes;
     }
 
@@ -161,26 +202,37 @@ public partial class App : Application
             new NavSection(
                 "gallery",
                 "方寸画廊",
-                "收藏、切换与管理你的外观作品。",
+                "",
                 gallery),
             new NavSection(
                 "features",
                 "输入功能",
-                "管理输入辅助功能，设置自动保存。",
-                new DynamicSettingsViewModel(service, shell, shell, shell, safeOnly: true, excludeGroup: ShortcutsGroup, snapshots: snapshots)),
+                "",
+                new DynamicSettingsViewModel(service, shell, shell, shell, safeOnly: true, excludeGroup: ShortcutsGroup, snapshots: snapshots,
+                    excludePath: PersonalWordsViewModel.SwitchPath)
+                {
+                    English = new InputPrefs(),
+                }),
             new NavSection(
                 "shortcuts",
                 "快捷键",
-                "改候选操作的快捷键，查看其他按键和输入工具。改动自动保存，几秒后生效。",
+                "改动几秒后生效。",
                 new DynamicSettingsViewModel(service, shell, shell, shell, safeOnly: true, onlyGroup: ShortcutsGroup, snapshots: snapshots)
                 {
                     ReferenceGroups = Models.ShortcutReference.Groups,
                 }),
             new NavSection(
                 "mapping",
-                "候选映射",
-                "为常用拼音或词语添加自定义候选。",
-                new CandidateMappingViewModel(shell, shell, shell)),
+                "个人词汇系统",
+                "",
+                new PersonalWordsViewModel(shell, shell,
+                    new DynamicSettingsViewModel(service, shell, shell, shell, safeOnly: true, snapshots: snapshots,
+                        onlyPath: PersonalWordsViewModel.SwitchPath),
+                    new LearnedWordsViewModel(new LearnedWordsService(Program.CustomControlPipe)),
+                    new CandidateMappingViewModel(shell, shell, shell)))
+            {
+                TitleNote = "Mneme",
+            },
             new NavSection(
                 "workshop",
                 "造词工坊",
@@ -193,7 +245,7 @@ public partial class App : Application
             new NavSection(
                 "dicts",
                 "词库",
-                "管理内置词库与自定义词库。",
+                "",
                 new DictsViewModel(new DictService(Program.CustomControlPipe), shell, shell)
                 {
                     PickFile = pickers.PickDictFileAsync,
@@ -202,36 +254,37 @@ public partial class App : Application
             new NavSection(
                 "ai",
                 "AI 与排序",
-                "调整候选排序和生成参数。改动自动保存，几秒后生效。",
+                "改动几秒后生效。",
                 new DynamicSettingsViewModel(service, shell, shell, shell, safeOnly: false, snapshots: snapshots)),
             new NavSection(
                 "models",
                 "模型",
-                "管理本地 AI 推理模式与语法模型。",
+                "",
                 WatchSyzygy(new ModelsViewModel(service, shell, shell, pickers, shell, downloader,
                     new PleromaService(Program.CustomControlPipe), launcher,
                     confirmInternet: () => ConfirmModelInternet(pickers.WindowHandle)))),
             new NavSection(
                 "migration",
                 "同步与迁移",
-                "在局域网里的设备之间同步输入习惯，或从小狼毫导入用户词库。",
+                "",
                 new MigrationViewModel(service, shell, shell, pickers)
                 {
                     Sync = new SyncViewModel(new SyncService(Program.CustomControlPipe)),
                 }),
             new NavSection(
                 "status",
-                "状态与诊断",
-                "查看运行状态、网络线路及维护数据。",
+                "高级与诊断",
+                "",
                 new StatusViewModel(service, shell, shell, shell, launcher)
                 {
                     PickBackupSaveFile = pickers.PickBackupSaveFileAsync,
                     PickBackupOpenFile = pickers.PickBackupOpenFileAsync,
+                    PickDiagnosticsSaveFile = pickers.PickDiagnosticsSaveFileAsync,
                 }),
             new NavSection(
                 "about",
                 "关于",
-                "版本、更新与项目信息。",
+                "",
                 new AboutViewModel(shell, shell, updater)
                 {
                     UpdateStateChanged = shell.RefreshUpdateBadge,

@@ -3,8 +3,8 @@ import SwiftUI
 // MARK: - 设备同步（ime-201）
 //
 // “同步与迁移”页：上面是设备同步，下面是从鼠须管迁移。
-// 同步服务在输入法进程里（那里持有 Rime）。本页经控制通道每秒读一次状态；
-// 打开本页或点“重新查找”时输入法查找附近设备 30 秒，之后停下。
+// 同步服务在输入法进程里（那里持有输入核心）。本页经控制通道每秒读一次状态；
+// 输入法只在本页打开时接通蓝牙，离开就断开。
 
 struct SyncPeer: Identifiable, Sendable {
     let id: String
@@ -19,7 +19,6 @@ struct SyncPeer: Identifiable, Sendable {
     let lastMs: Double
     let lastOk: Bool
     let lastError: String
-    let addr: String      // 上次连通的地址，没开附近设备发现时也能同步
 }
 
 struct SyncNearby: Identifiable, Sendable {
@@ -31,6 +30,7 @@ struct SyncNearby: Identifiable, Sendable {
 struct SyncPrompt: Equatable, Sendable {
     let peer: String
     let name: String
+    let platform: String
     let code: String
     let host: Bool        // 本机在这次配对里是主机
 }
@@ -38,7 +38,6 @@ struct SyncPrompt: Equatable, Sendable {
 @MainActor
 final class SyncStore: ObservableObject {
     @Published var available = true
-    @Published var enabled = false
     @Published var error: String?
     @Published var myName = ""
     @Published var peers: [SyncPeer] = []
@@ -57,46 +56,54 @@ final class SyncStore: ObservableObject {
         }
     }
     @Published var pairing = false
-    @Published var searching = false
     @Published var nearbyOn = false
+    @Published var radio = ""           // 蓝牙状态，取值见 SyncBluetooth.Radio
     @Published var prompt: SyncPrompt?
 
     private let userDataDir: URL
     private var timer: Timer?
     private var lastSeq = -1
     private var inFlight = false
+    private var generation = 0
+    // 跨页面实例也按发出顺序发送。不能让旧的状态轮询在 sync.leave 之后重启蓝牙。
+    private static let requests = DispatchQueue(label: "suzu.settings.sync.requests", qos: .userInitiated)
 
     init(userDataDir: URL) {
         self.userDataDir = userDataDir
     }
 
     func appear() {
-        discover()
+        generation += 1
         timer?.invalidate()
+        let current = generation
         timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.generation == current else { return }
                 self.refresh()
                 if self.busy.isEmpty { self.timer?.fireDate = Date(timeIntervalSinceNow: 1) }
             }
         }
+        refresh()
     }
 
     func disappear() {
+        generation += 1
         timer?.invalidate()
         timer = nil
+        prompt = nil
+        nearby.removeAll()
+        busy.removeAll()
+        progress.removeAll()
+        pairing = false
+        radio = ""
+        inFlight = false
+        send(.init(action: "sync.leave"))
     }
 
     func refresh() { send(.init(action: "sync.state")) }
-    func setEnabled(_ on: Bool) { send(.init(action: "sync.enabled", accept: on)) }
     func setNearby(_ on: Bool) {
         nearbyOn = on
-        searching = on
         send(.init(action: "sync.nearby", accept: on))
-    }
-    func discover() {
-        searching = true
-        send(.init(action: "sync.discover"))
     }
     /// asHost：本机做主机（本机的配置同步给对方），否则对方做主机
     func pair(_ n: SyncNearby, asHost: Bool) { send(.init(action: "sync.pair", peer: n.id, accept: asHost)) }
@@ -124,15 +131,18 @@ final class SyncStore: ObservableObject {
     }
 
     private func send(_ req: UserDictControlIPC.Request) {
+        guard timer != nil || req.action == "sync.leave" else { return }
         // 状态轮询不排队：上一次还没回来就跳过；操作总是发出
         if req.action == "sync.state" {
             if inFlight { return }
             inFlight = true
         }
         let dir = userDataDir
-        Task.detached(priority: .userInitiated) {
+        let current = generation
+        Self.requests.async { [weak self] in
             let result = UserDictControlIPC.send(request: req, userDataDir: dir, timeoutSec: 5)
-            await MainActor.run {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == current, self.timer != nil else { return }
                 if req.action == "sync.state" { self.inFlight = false }
                 self.apply(result)
             }
@@ -159,7 +169,6 @@ final class SyncStore: ObservableObject {
     }
 
     private func parse(_ o: [String: Any]) {
-        enabled = o["enabled"] as? Bool ?? false
         myName = o["name"] as? String ?? ""
         peers = (o["peers"] as? [[String: Any]] ?? []).map {
             SyncPeer(id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "",
@@ -168,8 +177,7 @@ final class SyncStore: ObservableObject {
                      mapping: $0["mapping"] as? Bool ?? false,
                      host: $0["role"] as? String == "host", config: $0["config"] as? Bool ?? true,
                      lastMs: ($0["last_ms"] as? NSNumber)?.doubleValue ?? 0,
-                     lastOk: $0["last_ok"] as? Bool ?? false, lastError: $0["last_error"] as? String ?? "",
-                     addr: $0["addr"] as? String ?? "")
+                     lastOk: $0["last_ok"] as? Bool ?? false, lastError: $0["last_error"] as? String ?? "")
         }
         nearby = (o["nearby"] as? [[String: Any]] ?? []).map {
             SyncNearby(id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "", platform: $0["platform"] as? String ?? "")
@@ -177,10 +185,11 @@ final class SyncStore: ObservableObject {
         busy = Set(o["busy"] as? [String] ?? [])
         progress = o["progress"] as? [String: String] ?? [:]
         pairing = o["pairing"] as? Bool ?? false
-        searching = o["searching"] as? Bool ?? false
         nearbyOn = o["nearby_on"] as? Bool ?? false
+        radio = o["radio"] as? String ?? ""
         if let p = o["prompt"] as? [String: Any] {
-            let next = SyncPrompt(peer: p["peer"] as? String ?? "", name: p["name"] as? String ?? "", code: p["code"] as? String ?? "",
+            let next = SyncPrompt(peer: p["peer"] as? String ?? "", name: p["name"] as? String ?? "",
+                                  platform: p["platform"] as? String ?? "", code: p["code"] as? String ?? "",
                                   host: p["role"] as? String == "host")
             if prompt != next { prompt = next }
         } else {
@@ -227,13 +236,6 @@ struct SyncView: View {
                         .foregroundStyle(.secondary)
                 }
             } else {
-                Section {
-                    Toggle("局域网同步", isOn: Binding(get: { store.enabled }, set: { store.setEnabled($0) }))
-                } footer: {
-                    Text("开启后允许已配对设备连接。关闭会停止监听和设备发现，保留配对记录。")
-                }
-            }
-            if store.available && store.enabled {
                 Section("本机") {
                     LabeledContent("设备名称") {
                         Text(store.myName).foregroundStyle(.secondary)
@@ -256,8 +258,8 @@ struct SyncView: View {
                 Section {
                     Toggle(isOn: Binding(get: { store.nearbyOn }, set: { store.setNearby($0) })) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("发现附近的设备")
-                            Text("关闭后不查找附近的设备，本机也不会被发现").font(.caption).foregroundStyle(.secondary)
+                            Text("蓝牙同步与发现")
+                            Text("仅在此页打开时广播、扫描与连接。关闭后断开，保留配对记录。").font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     if store.nearbyOn {
@@ -283,22 +285,12 @@ struct SyncView: View {
                                 .disabled(store.pairing)
                             }
                         }
-                        HStack(spacing: 8) {
-                            if store.searching {
-                                ProgressView().controlSize(.small)
-                                Text("正在查找附近的设备…").foregroundStyle(.secondary)
-                            } else {
-                                Text(store.nearby.contains { !paired.contains($0.id) } ? String(localized: "查找完成") : String(localized: "没有找到其他设备"))
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Button("重新查找") { store.discover() }
-                            }
-                        }
+                        radioRow(waiting: !store.nearby.contains { !paired.contains($0.id) })
                     }
                 } header: {
                     Text("附近的设备")
                 } footer: {
-                    if store.nearbyOn { Text("配对时，请在两台设备上打开“同步与迁移”页面。") }
+                    if store.nearbyOn { Text("两台设备都要使用 3.0 或更高版本，并打开同步页面，离开后会断开。") }
                 }
             }
 
@@ -307,13 +299,40 @@ struct SyncView: View {
         .onAppear { store.appear() }
         .onDisappear { store.disappear() }
         .sheet(isPresented: Binding(get: { store.prompt != nil }, set: { if !$0 { store.confirm(false) } })) {
-            if let p = store.prompt { pairSheet(p) }
+            if let p = store.prompt {
+                PairSheet(code: p.code, peerName: p.name, peerIcon: icon(p.platform), host: p.host) { store.confirm($0) }
+            }
         }
         .confirmationDialog("解除配对", isPresented: Binding(get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }),
                             presenting: forgetting) { p in
             Button("解除配对", role: .destructive) { store.forget(p) }
         } message: { p in
             Text("之后与“\(p.name)”不再同步，要同步得重新配对。")
+        }
+    }
+
+    @ViewBuilder
+    private func radioRow(waiting: Bool) -> some View {
+        switch store.radio {
+        case "denied":
+            HStack {
+                Text("Suzu 没有使用蓝牙的权限").foregroundStyle(.secondary)
+                Spacer()
+                Button("打开系统设置") {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth") { NSWorkspace.shared.open(url) }
+                }
+            }
+        case "disabled":
+            Text("蓝牙已关闭，请先在系统设置中打开").foregroundStyle(.secondary)
+        case "unsupported":
+            Text("这台 Mac 不支持蓝牙同步").foregroundStyle(.secondary)
+        default:
+            if waiting {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在等待附近的设备…").foregroundStyle(.secondary)
+                }
+            }
         }
     }
 
@@ -341,17 +360,14 @@ struct SyncView: View {
                     Text(store.progressText(p.id)).foregroundStyle(.secondary)
                 } else {
                     Button("立即同步") { store.syncNow(p) }
-                        .disabled(!store.isNear(p) && p.addr.isEmpty)
+                        .disabled(!store.isNear(p))
                 }
             }
             DisclosureGroup(isExpanded: expanded) {
                 VStack(alignment: .leading, spacing: 0) {
                     Divider().padding(.top, 8)
                     Toggle(isOn: Binding(get: { p.userdb }, set: { store.setUserdb(p, $0) })) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("同步词频")
-                            Text("合并两台设备的用户词典").font(.caption).foregroundStyle(.secondary)
-                        }
+                        Text("同步词频")
                     }
                     .padding(.vertical, 10)
 
@@ -359,17 +375,14 @@ struct SyncView: View {
                     Toggle(isOn: Binding(get: { p.cold }, set: { store.setCold(p, $0) })) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("同步小黑屋")
-                            Text("合并删词、隐藏与置顶记录").font(.caption).foregroundStyle(.secondary)
+                            Text("包括删词、隐藏与置顶").font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     .padding(.vertical, 10)
 
                     Divider()
                     Toggle(isOn: Binding(get: { p.recent }, set: { store.setRecent(p, $0) })) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("同步最近用词")
-                            Text("合并两台设备的近期用词").font(.caption).foregroundStyle(.secondary)
-                        }
+                        Text("同步最近用词")
                     }
                     .padding(.vertical, 10)
 
@@ -431,37 +444,13 @@ struct SyncView: View {
         return items.isEmpty ? String(localized: "未开启同步项") : items.joined(separator: "、")
     }
 
-    private func pairSheet(_ p: SyncPrompt) -> some View {
-        VStack(spacing: 14) {
-            Image(systemName: "lock.shield").font(.system(size: 32)).foregroundStyle(.tint)
-            HStack(spacing: 8) {
-                Text("确认配对码").font(.title3)
-                roleBadge(host: p.host)
-            }
-            Text(p.code.count == 6 ? "\(p.code.prefix(3)) \(p.code.suffix(3))" : p.code)
-                .font(.system(size: 40, weight: .bold, design: .rounded))
-            Text("请确认 \(p.name) 上显示的配对码一致。\n两台设备均确认后即可完成配对。")
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-            HStack {
-                Button("取消") { store.confirm(false) }
-                    .keyboardShortcut(.cancelAction)
-                Button("确认配对") { store.confirm(true) }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(28)
-        .frame(width: 380)
-    }
-
     private func roleBadge(host: Bool) -> some View {
         Text(host ? "主机" : "连接方")
             .font(.caption.weight(.medium))
-            .foregroundStyle(host ? Color.accentColor : Color.secondary)
+            .foregroundStyle(host ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
             .padding(.horizontal, 8)
             .padding(.vertical, 2)
-            .background((host ? Color.accentColor : Color.secondary).opacity(0.14), in: Capsule())
+            .background(host ? AnyShapeStyle(.tint.opacity(0.14)) : AnyShapeStyle(.secondary.opacity(0.14)), in: Capsule())
     }
 
     private func status(_ p: SyncPeer) -> String {
@@ -474,7 +463,7 @@ struct SyncView: View {
             let when = RelativeDateTimeFormatter().localizedString(for: Date(timeIntervalSince1970: p.lastMs / 1000), relativeTo: Date())
             s = p.lastOk ? String(localized: "上次同步：\(when)") : String(localized: "上次同步失败（\(when)）：\(p.lastError)")
         }
-        if store.nearbyOn && !store.isNear(p) && p.addr.isEmpty { s += " · " + String(localized: "不在附近") }
+        if !store.isNear(p) { s += " · " + String(localized: "不在附近") }
         return s
     }
 

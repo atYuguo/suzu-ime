@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Suzu macOS 客户端发布签名、Hardened Runtime、公证装订与 .pkg 打包脚本。
 #
-# 安装包只装到当前用户的 ~/Library/Input Methods（Distribution 只开 enable_currentUserHome）：
-# 安装器以当前用户身份运行，不要 root，不会把打包机的路径写进包里。
+# 安装时由用户选位置：“仅为我安装”装到 ~/Library/Input Methods，不要管理员密码；
+# “为所有用户安装”装到 /Library/Input Methods，要管理员授权。只在首次安装时选，已经装在一处的不能改装另一处（见 pkg_preinstall.sh）。
 #
 # 用法：
 #   macos/scripts/package_release.sh [--local | --release] [--notarize]
@@ -69,7 +69,6 @@ ditto "$SRC_APP" "$STAGED_APP"
 
 echo "[2/5] 由内到外统一签名（模式：${MODE}，身份：${SIGN_ID}）..."
 # Hardened Runtime 要求所有内嵌 dylib 与主 App 使用同一 Team ID
-# librime 带版本令牌（stage_frameworks.sh），按目录列出全部 dylib
 DYLIBS=()
 while IFS= read -r -d '' dylib; do DYLIBS+=("$dylib"); done \
   < <(find "$STAGED_APP/Contents/Frameworks" -maxdepth 1 -type f -name '*.dylib' -print0)
@@ -81,6 +80,7 @@ if [[ -d "$STAGED_APP/Contents/Helpers/SuzuSettings.app" ]]; then
   codesign "${SIGN_FLAGS[@]}" "$STAGED_APP/Contents/Helpers/SuzuSettings.app"
 fi
 codesign "${SIGN_FLAGS[@]}" "$STAGED_APP/Contents/Helpers/SuzuSettingsLauncher.app"
+codesign "${SIGN_FLAGS[@]}" "$STAGED_APP/Contents/Helpers/SuzuUpdater.app"
 codesign "${SIGN_FLAGS[@]}" --identifier izumiii.suzu.input-source "$STAGED_APP/Contents/Helpers/suzu-input-source"
 
 codesign "${SIGN_FLAGS[@]}" "$STAGED_APP"
@@ -92,7 +92,7 @@ team_of() {
   codesign -dv "$1" 2>&1 | awk -F= '/^TeamIdentifier=/{print $2}'
 }
 APP_TEAM="$(team_of "$STAGED_APP")"
-for bin in "${DYLIBS[@]}" "$STAGED_APP/Contents/Helpers/SuzuSettings.app" "$STAGED_APP/Contents/Helpers/SuzuSettingsLauncher.app" "$STAGED_APP/Contents/Helpers/suzu-input-source"; do
+for bin in "${DYLIBS[@]}" "$STAGED_APP/Contents/Helpers/SuzuSettings.app" "$STAGED_APP/Contents/Helpers/SuzuSettingsLauncher.app" "$STAGED_APP/Contents/Helpers/SuzuUpdater.app" "$STAGED_APP/Contents/Helpers/suzu-input-source"; do
   BIN_TEAM="$(team_of "$bin")"
   if [[ "$BIN_TEAM" != "$APP_TEAM" ]]; then
     echo "错误：TeamIdentifier 不一致：$bin ($BIN_TEAM) != Suzu.app ($APP_TEAM)" >&2
@@ -101,19 +101,10 @@ for bin in "${DYLIBS[@]}" "$STAGED_APP/Contents/Helpers/SuzuSettings.app" "$STAG
 done
 echo "TeamIdentifier 校验通过：$APP_TEAM"
 
-# postinstall 以当前用户身份运行。先用 stop_or_swap.sh 请正在运行的输入法进程在进程内换核心，换不了才结束进程。
-{
-  cat "$SCRIPT_DIR/stop_or_swap.sh"
-  cat <<'POSTINSTALL'
-/usr/bin/killall SuzuSettings 2>/dev/null || true
-# 注册输入源，Suzu 不在启用列表里时尝试启用。macOS 26.5 起系统不让程序启用第三方输入法，这时由收尾步骤打开设置引导。
-"$HOME/Library/Input Methods/Suzu.app/Contents/Helpers/suzu-input-source" install || true
-# 把设置启动器放进“应用程序”，没有输入框聚焦时也能从 Spotlight、启动台打开设置
-"$HOME/Library/Input Methods/Suzu.app/Contents/Helpers/suzu-input-source" install-launcher || true
-exit 0
-POSTINSTALL
-} > "$OUT_DIR/scripts/postinstall"
-chmod +x "$OUT_DIR/scripts/postinstall"
+# 两个组件包的脚本。keep_running.sh、stop_or_swap.sh 与开发安装脚本共用，pkg_location.sh 判断装在哪个位置、以哪个用户执行
+cp "$SCRIPT_DIR/pkg_preinstall.sh" "$OUT_DIR/scripts/preinstall"
+cp "$SCRIPT_DIR/pkg_postinstall.sh" "$OUT_DIR/scripts/postinstall"
+cp "$SCRIPT_DIR/pkg_location.sh" "$SCRIPT_DIR/keep_running.sh" "$SCRIPT_DIR/stop_or_swap.sh" "$OUT_DIR/scripts/"
 
 PKG_ID="izumiii.suzu.inputmethod.Suzu.pkg"
 
@@ -121,22 +112,25 @@ PKG_ID="izumiii.suzu.inputmethod.Suzu.pkg"
 # 首次安装时打开设置引导（添加输入法、辅助功能、下载模型），升级时什么都不做。
 FINISH_SCRIPTS="$OUT_DIR/finish-scripts"
 mkdir -p "$FINISH_SCRIPTS"
-cat > "$FINISH_SCRIPTS/postinstall" <<'FINISH'
-#!/usr/bin/env bash
-"$HOME/Library/Input Methods/Suzu.app/Contents/Helpers/suzu-input-source" finish || true
-exit 0
-FINISH
-chmod +x "$FINISH_SCRIPTS/postinstall"
+cp "$SCRIPT_DIR/pkg_finish.sh" "$FINISH_SCRIPTS/postinstall"
+cp "$SCRIPT_DIR/pkg_location.sh" "$FINISH_SCRIPTS/"
 pkgbuild --nopayload --scripts "$FINISH_SCRIPTS" --identifier "$PKG_ID.finish" --version "$VERSION" \
   "$OUT_DIR/components/Suzu-finish.pkg" >/dev/null
 
 COMPONENT_PKG="$OUT_DIR/components/Suzu-component.pkg"
 PKG_PATH="$OUT_DIR/Suzu-${VERSION}.pkg"
-echo "[4/5] 生成安装包：${PKG_PATH}（安装到当前用户的 ~/Library/Input Methods）..."
-# 家目录域里，安装位置按用户家目录解析：/Library/Input Methods 落到 ~/Library/Input Methods
+echo "[4/5] 生成安装包：${PKG_PATH}..."
+# 装到临时位置，由 postinstall 换入 Input Methods（原因见 suzu-input-source 的 BundleReplacer）。
+# 选“仅为我安装”时，安装位置按用户家目录解析：/Library 落到 ~/Library
+# 不许重定位，否则安装器会按包 ID 找到已装的 Suzu.app，直接覆盖它
+BUNDLES="$OUT_DIR/components/bundles.plist"
+pkgbuild --analyze --root "$OUT_DIR/payload" "$BUNDLES" >/dev/null
+plutil -replace 0.BundleIsRelocatable -bool NO "$BUNDLES"
+plutil -replace 0.BundleIsVersionChecked -bool NO "$BUNDLES"
 pkgbuild \
-  --component "$STAGED_APP" \
-  --install-location "/Library/Input Methods" \
+  --root "$OUT_DIR/payload" \
+  --component-plist "$BUNDLES" \
+  --install-location "/Library/Application Support/SuzuInstaller" \
   --scripts "$OUT_DIR/scripts" \
   --identifier "$PKG_ID" \
   --version "$VERSION" \
@@ -149,7 +143,25 @@ cat > "$OUT_DIR/components/Distribution" <<DIST
 <installer-gui-script minSpecVersion="2">
   <title>Suzu 输入法</title>
   <options customize="never" require-scripts="false" hostArchitectures="${ARCHS}"/>
-  <domains enable_anywhere="false" enable_currentUserHome="true" enable_localSystem="false"/>
+  <conclusion file="conclusion.html" mime-type="text/html"/>
+  <domains enable_anywhere="false" enable_currentUserHome="true" enable_localSystem="true"/>
+  <installation-check script="placeHint()"/>
+  <script><![CDATA[
+    // 安装器不能按现有的位置预选，打开时先告诉用户该选哪一项；选错了由 preinstall 拦下。命令行安装不提示。
+    function placeHint() {
+      var env = system.env || {};
+      if (env.COMMAND_LINE_INSTALL) return true;
+      var name = '/Library/Input Methods/Suzu.app';
+      var place = '';
+      if (system.files.fileExistsAtPath(env.HOME + name)) place = '仅为我安装';
+      else if (system.files.fileExistsAtPath(name)) place = '为所有用户安装';
+      if (!place) return true;
+      my.result.title = '这台电脑上已经装有 Suzu';
+      my.result.message = '现有的 Suzu 是“' + place + '”的。升级时，请在“安装位置”中选择同一项。';
+      my.result.type = 'Warn';
+      return false;
+    }
+  ]]></script>
   <allowed-os-versions><os-version min="${MIN_OS}"/></allowed-os-versions>
   <choices-outline>
     <line choice="suzu"/>
@@ -162,7 +174,19 @@ cat > "$OUT_DIR/components/Distribution" <<DIST
 </installer-gui-script>
 DIST
 
-PRODUCTBUILD_ARGS=(--distribution "$OUT_DIR/components/Distribution" --package-path "$OUT_DIR/components")
+mkdir -p "$OUT_DIR/resources"
+cat > "$OUT_DIR/resources/conclusion.html" <<'HTML'
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head><meta charset="utf-8"><style>:root{color-scheme:light dark}body{font:13px/1.6 -apple-system,sans-serif;margin:16px}</style></head>
+<body>
+<h3>Suzu 已安装</h3>
+<p>如果这次是升级，已打开的应用（例如微信）可能无法用 Suzu 打字。遇到这种情况，请重新打开该应用。</p>
+</body>
+</html>
+HTML
+
+PRODUCTBUILD_ARGS=(--distribution "$OUT_DIR/components/Distribution" --package-path "$OUT_DIR/components" --resources "$OUT_DIR/resources")
 if [[ "$MODE" == "release" && -n "${SUZU_INSTALLER_IDENTITY:-}" ]]; then
   PRODUCTBUILD_ARGS+=(--sign "$SUZU_INSTALLER_IDENTITY")
 fi

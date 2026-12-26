@@ -1,7 +1,7 @@
 #!/bin/bash
 # 从源码编出带 AI 重排的 Trime APK（arm64-v8a）：
-#   本目录的 Trime 源码（硬分叉自上游 ad5a14be）+ 守护进程 librimellmd.so + 应用内推理服务 librimellm_service.so
-#   （均由 core/ 构建）→ Gradle → 签名。客户端与原生候选管线已并进 librime_jni.so，由 Gradle 的 CMake 一并编译
+#   本目录的 Trime 源码（硬分叉自上游 ad5a14be）+ 守护进程 libsuzud.so + 应用内推理服务 libsuzu_ai_service.so
+#   （均由 core/ 构建）→ Gradle → 签名。客户端与输入引擎都编进 libsuzu_jni.so，由 Gradle 的 CMake 一并编译
 # 用法：android/trime/build_apk.sh [输出.apk]
 # 前提：JDK 17（brew install openjdk@17）、Android SDK（Gradle 会自动装平台）、NDK r28c（Trime 与推理部分共用）、
 #       CMake 3.31.6 的官方预编译包、llama.cpp 源码（见 core/README.md）、签名密钥（见 sign_apk.sh）。
@@ -21,14 +21,11 @@ STRIP="$NDK/toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-strip"
 # 如骁龙 8 Gen 2 用 ARM_ARCH=armv8.6-a+dotprod+fp16+i8mm（没有 i8mm 的芯片运行会直接崩溃）
 ARM_ARCH="${ARM_ARCH:-armv8.2-a+dotprod+fp16}"
 
-# 1. 第三方源码（librime、OpenCC 等）是固定提交的子模块，缺了就拉取
-if [[ ! -f "$SRC/app/src/main/jni/librime/deps/spdlog/CMakeLists.txt" ]]; then
-  git -C "$REPO" submodule update --init --recursive --depth 1
-fi
+# 1. 版本与方案资源
 printf 'sdk.dir=%s\ncmake.dir=%s\n' "$HOME/Library/Android/sdk" "$CMAKE_DIR" > "$SRC/local.properties"
 # 版本名：应用版本 + 本仓库提交，工作区有未提交改动时加 -dirty
 REV="$(git -C "$REPO" rev-parse --short HEAD)"
-git -C "$REPO" diff --quiet HEAD -- android core 2>/dev/null || { REV="$REV-dirty"; echo "警告：android/ 或 core/ 有未提交的改动，版本名带 -dirty"; }
+git -C "$REPO" diff --quiet HEAD -- android core input-core shared 2>/dev/null || { REV="$REV-dirty"; echo "警告：android/、core/、input-core/ 或 shared/ 有未提交的改动，版本名带 -dirty"; }
 APP_VERSION="$(sed -n 's/^ *versionName = "\(.*\)"/\1/p' "$SRC/app/build.gradle.kts")"   # 应用版本只在 app/build.gradle.kts 里改
 export BUILD_VERSION_NAME="v$APP_VERSION-$REV"
 
@@ -50,7 +47,7 @@ fi
 python3 -I "$SRC/gen_assets.py" --rime-suzu "$RS" --assets "$SRC/app/src/main/assets" --pack "${PACK:-frost}" --pack-out "$W/dict-packs" \
   --sources "suzu-ime $REV" "rime-suzu $RS_REV"
 
-# 2. 守护进程与应用内推理服务（由 core/ 交叉编译；客户端已并进 librime_jni.so，不构建 rime_llm_client）
+# 2. 守护进程与应用内推理服务（由 core/ 交叉编译；客户端已并进 libsuzu_jni.so，不构建 rime_llm_client）
 DEPS="${DEPS:-$IME_DEPS}"     # llama.cpp 源码所在目录（布局见 core/README.md）
 # 构建目录默认是 $W/build_host。CMake 缓存记着源码目录，同一父目录下的另一个 git worktree 也会用到这个工作目录，
 # 缓存属于别的工作树时 CMake 会拒绝配置，所以改用带源码路径散列的构建目录。可用 HOST_BUILD 指定
@@ -65,12 +62,13 @@ fi
 cmake -S "$REPO/core" -B "$HOST_BUILD" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-30 -DCMAKE_BUILD_TYPE=Release \
   -DSUZU_ANDROID_ARM_ARCH="$ARM_ARCH" -DSUZU_DEPS_ROOT="$DEPS" -DSUZU_BUILD_DAEMON=ON >/dev/null
-cmake --build "$HOST_BUILD" --target rimellmd rimellm_service -j8
+cmake --build "$HOST_BUILD" --target suzud suzu_ai_service -j8
 JL="$SRC/app/src/main/jniLibs/arm64-v8a"; mkdir -p "$JL"
-rm -f "$JL/librime_llm.so"   # 旧版本残留，客户端已并进 librime_jni.so
-"$STRIP" --strip-unneeded -o "$JL/librimellmd.so" "$HOST_BUILD/rimellmd"
+# 旧版本残留不能打进包里：librime_llm.so 已并进 libsuzu_jni.so，librimellmd.so、librimellm_service.so 是改名前的产物
+rm -f "$JL/librime_llm.so" "$JL/librimellmd.so" "$JL/librimellm_service.so"
+"$STRIP" --strip-unneeded -o "$JL/libsuzud.so" "$HOST_BUILD/suzud"
 # 应用自己的推理服务（AI 推理方式选“应用内”时由独立进程 :suzu_ai 加载）
-"$STRIP" --strip-unneeded -o "$JL/librimellm_service.so" "$HOST_BUILD/librimellm_service.so"
+"$STRIP" --strip-unneeded -o "$JL/libsuzu_ai_service.so" "$HOST_BUILD/libsuzu_ai_service.so"
 
 # 3. Gradle（只编 arm64；未签名）
 ( cd "$SRC" && JAVA_HOME="$JAVA_HOME" PATH="$JAVA_HOME/bin:$PATH" ANDROID_HOME="$HOME/Library/Android/sdk" BUILD_ABI=arm64-v8a \

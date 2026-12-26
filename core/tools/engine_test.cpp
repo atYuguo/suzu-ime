@@ -697,7 +697,7 @@ int run_fusion(Caller & c, const std::string & model, const std::string & vocab,
 
 int main(int argc, char ** argv) {
     if (argc < 5) {
-        std::fprintf(stderr, "用法：%s <student|gen|ctx_miss|idle|race|loading|reinit|toggles|exit_wait|exit_window> <suzu.gguf> <suzu.vocab.txt> <临时目录>\n", argv[0]);
+        std::fprintf(stderr, "用法：%s <student|gen|ctx_miss|idle|race|loading|reinit|toggles|fusion|exit_wait|exit_window> <suzu.gguf> <suzu.vocab.txt> <临时目录>\n", argv[0]);
         return 64;
     }
     const std::string kase = argv[1], model = argv[2], vocab = argv[3];

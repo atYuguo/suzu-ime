@@ -139,6 +139,7 @@ enum AppUpdaterError: LocalizedError {
 }
 
 enum AppUpdater {
+    private static let maxPackageBytes: Int64 = 1024 * 1024 * 1024
     private static let repository = "atYuguo/suzu-ime"
     static let repoWebURL = "https://github.com/\(repository)"
     static let githubReleasesAPI = URL(string: "https://api.github.com/repos/\(repository)/releases?per_page=20")!
@@ -302,7 +303,7 @@ enum AppUpdater {
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("Suzu-macOS/\(currentVersion.description)", forHTTPHeaderField: "User-Agent")
 
-        let (data, response) = try await URLSession.shared.data(for: req)
+        let (data, response) = try await HardenedAccess.metadata(req, limit: 8 * 1024 * 1024)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             if http.statusCode == 403 || http.statusCode == 429, let page,
                let release = try? await releaseFromAssetNames(tag: page.tag, pageURL: page.url, currentVersion: currentVersion) {
@@ -324,16 +325,18 @@ enum AppUpdater {
     }
 
     /// .sha256 文件（“哈希  文件名”）里的哈希。
-    static func sha256FromChecksumFile(_ text: String) -> String? {
-        guard let first = text.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" }).first else { return nil }
-        let hex = first.lowercased()
+    static func sha256FromChecksumFile(_ text: String, assetName: String) -> String? {
+        let fields = text.split(whereSeparator: { $0.isWhitespace })
+        guard fields.count == 2, fields[1] == assetName else { return nil }
+        let hex = fields[0].lowercased()
         return hex.count == 64 && hex.allSatisfy({ $0.isHexDigit }) ? hex : nil
     }
 
     /// API、缓存和下载入口共用同一套标签、附件和摘要规则。
     static func accepts(_ release: GitHubReleaseInfo) -> Bool {
         if devReleasesAPI != nil { return true }
-        guard let digest = release.assetSHA256, digest.count == 64, digest.allSatisfy({ $0.isHexDigit }),
+        guard (0...maxPackageBytes).contains(release.assetSize),
+              let digest = release.assetSHA256, digest.count == 64, digest.allSatisfy({ $0.isHexDigit }),
               let expected = fallbackRelease(tag: release.tagName, pageURL: release.htmlURL, sha256: digest, size: release.assetSize)
         else { return false }
         return release.version == expected.version && release.assetName == expected.assetName
@@ -355,7 +358,7 @@ enum AppUpdater {
         head.httpMethod = "HEAD"
         head.timeoutInterval = 15
         head.setValue("Suzu-macOS/\(currentVersion.description)", forHTTPHeaderField: "User-Agent")
-        let (_, resp) = try await URLSession.shared.data(for: head, delegate: HardenedAccess.NoRedirect())
+        let (_, resp) = try await HardenedAccess.network.data(for: head, delegate: HardenedAccess.NoRedirect())
         guard let http = resp as? HTTPURLResponse, (300...399).contains(http.statusCode),
               let loc = http.value(forHTTPHeaderField: "Location"), let url = URL(string: loc),
               let tag = tagOfReleaseURL(url) else { return nil }
@@ -370,25 +373,26 @@ enum AppUpdater {
         var shaReq = URLRequest(url: probe.assetURL.appendingPathExtension("sha256"))
         shaReq.timeoutInterval = 15
         shaReq.setValue(ua, forHTTPHeaderField: "User-Agent")
-        let (shaData, shaResp) = try await URLSession.shared.data(for: shaReq)
+        let (shaData, shaResp) = try await HardenedAccess.metadata(shaReq, limit: 4096, asset: true)
         guard let shaHTTP = shaResp as? HTTPURLResponse, shaHTTP.statusCode == 200,
-              let sha = sha256FromChecksumFile(String(decoding: shaData, as: UTF8.self)) else { return nil }
+              let sha = sha256FromChecksumFile(String(decoding: shaData, as: UTF8.self), assetName: probe.assetName) else { return nil }
 
         try HardenedAccess.requireInternet()
         var sizeReq = URLRequest(url: probe.assetURL)
         sizeReq.httpMethod = "HEAD"
         sizeReq.timeoutInterval = 15
         sizeReq.setValue(ua, forHTTPHeaderField: "User-Agent")
-        let size = (try? await URLSession.shared.data(for: sizeReq).1.expectedContentLength).map { max($0, 0) } ?? 0
+        let resp = try? await HardenedAccess.network.data(for: sizeReq, delegate: HardenedAccess.AssetRedirect()).1 as? HTTPURLResponse
+        let size = resp?.statusCode == 200 ? max(resp?.expectedContentLength ?? 0, 0) : 0
         return fallbackRelease(tag: tag, pageURL: pageURL, sha256: sha, size: size)
     }
 
-    /// 流式下载安装包到缓存目录，实时汇报进度并在有 digest 时校验 SHA-256。
+    /// 流式下载安装包到缓存目录，实时汇报进度并核对大小与 SHA-256。
     static func downloadPackage(
         release: GitHubReleaseInfo,
         progress: @escaping @Sendable (Int64, Int64) -> Void
     ) async throws -> URL {
-        guard accepts(release) else { throw AppUpdaterError.integrityMismatch }
+        guard accepts(release), let digest = release.assetSHA256 else { throw AppUpdaterError.integrityMismatch }
         try HardenedAccess.requireInternet()
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("izumiii.suzu.settings/updates", isDirectory: true)
@@ -401,19 +405,22 @@ enum AppUpdater {
             where old.lastPathComponent != safeName {
             try? FileManager.default.removeItem(at: old)
         }
-        let part = dest.appendingPathExtension("part")
-        try? FileManager.default.removeItem(at: part)
+        let part = caches.appendingPathComponent(UUID().uuidString).appendingPathExtension("part")
+        defer { try? FileManager.default.removeItem(at: part) }
 
         var req = URLRequest(url: release.assetURL)
         req.timeoutInterval = 60
         req.setValue("Suzu-macOS/\(currentVersion.description)", forHTTPHeaderField: "User-Agent")
 
-        let (bytes, response) = try await URLSession.shared.bytes(for: req)
+        let (bytes, response) = try await HardenedAccess.network.bytes(for: req, delegate: HardenedAccess.AssetRedirect())
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw AppUpdaterError.httpStatus(http.statusCode)
         }
 
         let expectedTotal = release.assetSize > 0 ? release.assetSize : response.expectedContentLength
+        guard expectedTotal <= maxPackageBytes, response.expectedContentLength < 0 || expectedTotal == response.expectedContentLength
+        else { throw AppUpdaterError.invalidPackage }
+        let limit = expectedTotal > 0 ? expectedTotal : maxPackageBytes
         FileManager.default.createFile(atPath: part.path, contents: nil)
         let handle = try FileHandle(forWritingTo: part)
         defer { try? handle.close() }
@@ -424,44 +431,32 @@ enum AppUpdater {
         chunk.reserveCapacity(64 * 1024)
         var lastReported: Int64 = 0
 
-        do {
-            for try await byte in bytes {
-                try Task.checkCancellation()
-                chunk.append(byte)
-                if chunk.count >= 64 * 1024 {
-                    try handle.write(contentsOf: chunk)
-                    hasher.update(data: chunk)
-                    received += Int64(chunk.count)
-                    chunk.removeAll(keepingCapacity: true)
-                    if received - lastReported >= 128 * 1024 {
-                        lastReported = received
-                        progress(received, expectedTotal)
-                    }
+        func flush() throws {
+            try Task.checkCancellation()
+            try HardenedAccess.requireInternet()
+            guard received + Int64(chunk.count) <= limit else { throw AppUpdaterError.invalidPackage }
+            try handle.write(contentsOf: chunk)
+            hasher.update(data: chunk)
+            received += Int64(chunk.count)
+            chunk.removeAll(keepingCapacity: true)
+        }
+        for try await byte in bytes {
+            chunk.append(byte)
+            if chunk.count >= 64 * 1024 {
+                try flush()
+                if received - lastReported >= 128 * 1024 {
+                    lastReported = received
+                    progress(received, expectedTotal)
                 }
             }
-            if !chunk.isEmpty {
-                try handle.write(contentsOf: chunk)
-                hasher.update(data: chunk)
-                received += Int64(chunk.count)
-            }
-            progress(received, expectedTotal)
-        } catch {
-            try? FileManager.default.removeItem(at: part)
-            throw error
         }
-
-        guard received > 0 else {
-            try? FileManager.default.removeItem(at: part)
-            throw AppUpdaterError.invalidPackage
-        }
-
-        if let expectedSHA = release.assetSHA256 {
-            let actual = hasher.finalize().map { String(format: "%02x", $0) }.joined()
-            if actual != expectedSHA {
-                try? FileManager.default.removeItem(at: part)
-                throw AppUpdaterError.integrityMismatch
-            }
-        }
+        if !chunk.isEmpty { try flush() }
+        try handle.close()
+        try Task.checkCancellation()
+        guard received > 0, expectedTotal <= 0 || received == expectedTotal else { throw AppUpdaterError.invalidPackage }
+        let actual = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        guard actual == digest.lowercased() else { throw AppUpdaterError.integrityMismatch }
+        progress(received, expectedTotal)
 
         if FileManager.default.fileExists(atPath: dest.path) {
             try? FileManager.default.removeItem(at: dest)

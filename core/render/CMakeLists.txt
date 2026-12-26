@@ -1,0 +1,125 @@
+cmake_minimum_required(VERSION 3.20)
+project(suzu_render_core LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+add_library(suzu_render_core STATIC
+  src/comment.cpp
+  src/skin_geom.cpp
+  src/image_ops.cpp
+  src/layout.cpp
+  src/decor_ops.cpp
+  src/c_api.cpp
+  src/json_reader.cpp
+  src/glb_loader.cpp
+  src/scene_theme.cpp
+  src/scene_motion.cpp
+  src/scene_tremor.cpp
+  src/scene_pager.cpp
+  src/scene_texture.cpp
+  src/scene_renderer.cpp
+  src/scene_overlays.cpp
+  src/scene_adjust.cpp
+  src/scene_glow.cpp
+  src/scene_bloom.cpp
+  src/pixel_theme.cpp
+  src/pixel_place.cpp
+  src/pixel_paint.cpp
+  src/stroke.cpp
+  src/appearance/json_edit.cpp
+  src/appearance/nodes.cpp
+  src/appearance/schema.cpp
+  src/appearance/scene_editor.cpp
+  src/appearance/scene_editor_ext.cpp
+)
+
+target_include_directories(suzu_render_core PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+)
+
+if(MSVC)
+  target_compile_options(suzu_render_core PRIVATE /utf-8 /W4)
+else()
+  target_compile_options(suzu_render_core PRIVATE -Wall -Wextra)
+endif()
+
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+  set(_suzu_render_default_tests ON)
+else()
+  set(_suzu_render_default_tests OFF)
+endif()
+option(SUZU_RENDER_BUILD_TESTS "Build suzu_render_core unit tests and headless renderer" ${_suzu_render_default_tests})
+if(SUZU_RENDER_BUILD_TESTS)
+  enable_testing()
+
+  add_executable(suzu_render_tests
+    tests/render_core_tests.cpp
+    tests/scene_tests.cpp
+    tests/scene_motion_tests.cpp
+    tests/scene_glow_tests.cpp
+    tests/pixel_tests.cpp
+    tests/stroke_tests.cpp
+    tests/appearance_tests.cpp
+  )
+  target_link_libraries(suzu_render_tests PRIVATE suzu_render_core)
+  if(MSVC)
+    target_compile_options(suzu_render_tests PRIVATE /utf-8 /W4)
+  else()
+    target_compile_options(suzu_render_tests PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME suzu_render_tests COMMAND suzu_render_tests)
+
+  add_executable(suzu_render_headless
+    tools/headless_main.cpp
+  )
+  target_link_libraries(suzu_render_headless PRIVATE suzu_render_core)
+  if(MSVC)
+    target_compile_options(suzu_render_headless PRIVATE /utf-8 /W4)
+  else()
+    target_compile_options(suzu_render_headless PRIVATE -Wall -Wextra)
+  endif()
+
+  # Headless 像素级视觉回归测试集（入库参考图在 tests/golden/*.png）
+  set(_suzu_render_golden_presets
+    classic_light_h
+    classic_dark_v
+    skin_full_decor
+    pill_light_h
+    emoji_baseline_h
+    card_grid_gradient
+    minimal_inline
+  )
+  foreach(_preset IN LISTS _suzu_render_golden_presets)
+    add_test(
+      NAME "suzu_render_golden_${_preset}"
+      COMMAND suzu_render_headless
+              --preset "${_preset}"
+              --out "${CMAKE_CURRENT_BINARY_DIR}/golden_${_preset}_actual.png"
+              --diff "${CMAKE_CURRENT_SOURCE_DIR}/tests/golden/${_preset}.png"
+              --max-diff 2
+    )
+  endforeach()
+
+  # 场景主题：引擎代码不含主题名，每份主题只是 themes/ 下的数据
+  foreach(_theme IN ITEMS frosted_glass paper_light crystal celestial_orrery liquid_prism alchemy)
+    add_test(
+      NAME "suzu_render_golden_scene_${_theme}"
+      COMMAND suzu_render_headless
+              --preset pill_light_h
+              --theme "${CMAKE_CURRENT_SOURCE_DIR}/themes/${_theme}.json"
+              --out "${CMAKE_CURRENT_BINARY_DIR}/golden_scene_${_theme}_actual.png"
+              --diff "${CMAKE_CURRENT_SOURCE_DIR}/tests/golden/scene_${_theme}.png"
+              --max-diff 3
+    )
+  endforeach()
+  add_test(
+    NAME suzu_render_golden_scene_mac_scroll
+    COMMAND suzu_render_headless
+            --preset mac_scroll_h
+            --theme "${CMAKE_CURRENT_SOURCE_DIR}/themes/celestial_orrery.json"
+            --out "${CMAKE_CURRENT_BINARY_DIR}/golden_scene_mac_scroll_actual.png"
+            --diff "${CMAKE_CURRENT_SOURCE_DIR}/tests/golden/scene_mac_scroll.png"
+            --max-diff 3
+  )
+endif()

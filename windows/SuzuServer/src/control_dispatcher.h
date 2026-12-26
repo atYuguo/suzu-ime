@@ -63,12 +63,20 @@ class ControlDispatcher {
   void DispatchDicts(const std::string& action, const JsonKVList& kv,
                      uint32_t& out_status, std::string& out_result_json,
                      bool& out_request_deploy) const;
+  // user_dict.phrases.* 动作：动态个人词汇的列表、删除、清空
+  void DispatchPhrases(const std::string& action, const JsonKVList& kv,
+                       uint32_t& out_status, std::string& out_result_json) const;
   // pleroma.* 动作：模型库清单、当前选择、写选择
   void DispatchPleroma(const std::string& action, const JsonKVList& kv,
                        uint32_t& out_status, std::string& out_result_json) const;
   // skin.* 动作：导入、重新处理、识别切线、删除候选框图片（skin_store.cpp）
   void DispatchSkin(const std::string& action, const std::string& payload_json,
                     uint32_t& out_status, std::string& out_result_json) const;
+  // core.* / ai.* / models.* 等队列内维护动作（control_maintenance.cpp）
+  bool DispatchMaintenanceOnQueue(const std::string& action,
+                                  const std::string& payload_json,
+                                  uint32_t& out_status,
+                                  std::string& out_result_json) const;
 
   CoreBridge& bridge_;
   const ControlContext& ctx_;

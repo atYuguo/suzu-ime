@@ -1,6 +1,5 @@
 import AppKit
 import Foundation
-import dnssd
 import os
 
 private let syncLog = Logger(subsystem: "izumiii.suzu.inputmethod", category: "sync")
@@ -20,90 +19,108 @@ extension SuzuApp {
     }
 }
 
-/// 设备同步（ime-201）：输入法进程持有 Rime，同步服务跑在这里；设置 App 经控制通道读状态、发操作。
+/// 设备同步（ime-201）：输入法进程持有输入核心，同步服务跑在这里；设置 App 经控制通道读状态、发操作。
 ///
-/// - 本机显式开启后才监听。读状态、打开设置页面或保留旧配对都不会开启同步。
-/// - 另行允许发现后用 Bonjour 广播 `_suzu-sync._tcp`（TXT 带设备 id 和平台），已配对的设备随时可以发起同步。
-/// - 查找附近设备由同步页发起（sync.discover），每次查 30 秒就停；查到的地址留着，供“立即同步”用。
-/// - “发现附近的设备”开关默认关（打开后用户目录里有 suzu_sync/nearby_on.hardened），关着时既不广播也不查找；
-///   已配对的设备用核心记下的上次连通地址同步。
+/// - 设备之间经蓝牙直连（[SyncBluetooth]），不需要共同的网络，也不监听端口。
+/// - 设置 App 打开同步页才启动：页面每秒来读一次状态，停止来读或明说离开后就断开。
+/// - 只有本机明确允许才启用蓝牙，不继承上游发现偏好、原局域网开关或配对记录。
 /// - 换核心（CoreSwap）前先 [stop]，装好新核心后再 [attach]。
 final class DeviceSync: @unchecked Sendable {
     static let shared = DeviceSync()
-    static let serviceType = "_suzu-sync._tcp"
 
     struct Nearby {
         let id: String
         let name: String
         let platform: String
-        let host: String
-        let port: Int32
     }
 
+    // 句柄必须与创建它的核心一起跨队列传递。停用时先在生命周期锁下断开蓝牙队列，
+    // 之后只有后台销毁任务能再访问该句柄。
+    struct Service: @unchecked Sendable {
+        let core: CoreHandle
+        let raw: OpaquePointer
+    }
+
+    /// 同步页多久没来读状态就当它已关掉。App 在后台时定时器会变慢，留出余量
+    private static let pageTimeout: Duration = .seconds(15)
+
+    // 控制请求使用核心裸指针，不能与停用、热替换核心交错。回调只拿 lock。
+    private let lifecycle = NSLock()
     private let lock = NSLock()
-    private let queue = DispatchQueue(label: "izumiii.suzu.sync.dnssd")
-    private var core: CoreHandle?
-    private var syncRef: OpaquePointer?
+    private let bluetooth = SyncBluetooth()
+    private var service: Service?
     private var myId = ""
     private var myName = ""
-    private var port: Int32 = 0
 
-    private var registerRef: DNSServiceRef?
-    private var browseRef: DNSServiceRef?
-    private var browseTimer: DispatchSourceTimer?
-    private var searching = false                         // 受 lock 保护，给状态用
-    private var userDataDir: URL?
+    private var pageTimer: DispatchSourceTimer?
+    private var pageSeen = ContinuousClock.now
     private var pendingCore: CoreHandle?                  // 已装好、还没启动服务的核心
-    private let lifecycle = NSLock()  // 串行化控制请求、启停和换核心
-    private static let enabledKey = "hardened.lanSyncEnabled"
-    private var nearby: [String: Nearby] = [:]           // 按 Bonjour 服务名
-    private var resolving: [String: ResolveBox] = [:]
-
+    private var nearby: [String: Nearby] = [:]           // 蓝牙已接上的设备，按设备 id
     private var prompt: [String: Any]?
     private var busy: [String: String] = [:]
     private var pairing = false
     private var noticeSeq = 0
     private var notices: [[String: Any]] = []             // 最近的结果提示，设置页按 seq 去重
 
-    private var api: UnsafePointer<SuzuCoreApi>? { core?.library.api }
+    private var nearbyOn: Bool { HardenedAccess.bluetoothSync }
+    private var pageActive: Bool { nearbyOn && lock.withLock { pageTimer != nil } }
 
-    private var nearbyOnURL: URL? { userDataDir?.appendingPathComponent("suzu_sync/nearby_on.hardened") }
-    private var nearbyOn: Bool { nearbyOnURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
+    /// 同步页开着：接通蓝牙，并从现在起重新计时
+    private func pageOpen() {
+        guard nearbyOn else { pageClosed(); return }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let service else { return }
+        pageSeen = .now
+        guard pageTimer == nil else { return }
+        bluetooth.start(service)
+        let t = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+        t.schedule(deadline: .now() + 5, repeating: 5)
+        t.setEventHandler { [weak self] in self?.checkPage() }
+        t.resume()
+        pageTimer = t
+    }
 
-    /// 开：广播本机并查找 30 秒；关：停止广播和查找
-    private func setNearby(_ on: Bool) {
-        guard let url = nearbyOnURL else { return }
-        if on {
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            FileManager.default.createFile(atPath: url.path, contents: Data())
-            queue.async { [self] in register() }
-            discover()
-        } else {
-            try? FileManager.default.removeItem(at: url)
-            queue.async { [self] in
-                stopBrowse()
-                if let r = registerRef { DNSServiceRefDeallocate(r) }
-                registerRef = nil
-            }
-        }
+    private func checkPage() {
+        lifecycle.lock()
+        defer { lifecycle.unlock() }
+        lock.lock()
+        // 连续时钟包含睡眠时间，调整系统日期不会延长蓝牙发现窗口。
+        let gone = pageTimer != nil && pageSeen.duration(to: .now) >= Self.pageTimeout
+        lock.unlock()
+        if gone || !nearbyOn { pageClosed() }
+    }
+
+    private func pageClosed() {
+        lock.lock()
+        guard let timer = pageTimer else { lock.unlock(); return }
+        timer.cancel()
+        nearby.removeAll()
+        prompt = nil
+        pairing = false
+        busy.removeAll()
+        pageTimer = nil
+        lock.unlock()
+        bluetooth.stop()
     }
 
     // MARK: - 生命周期
 
+    /// 核心装好后调用。服务等同步页来要时才启动
     func attach(core: CoreHandle, userDataDir: URL) {
         lifecycle.lock()
         defer { lifecycle.unlock() }
+        lock.lock()
         pendingCore = core
-        self.userDataDir = userDataDir
-        if UserDefaults.standard.bool(forKey: Self.enabledKey) { start(core: core) }
+        lock.unlock()
     }
 
     private func start(core: CoreHandle) {
         lock.lock()
         defer { lock.unlock() }
-        guard syncRef == nil else { return }
+        guard service == nil else { return }
         let api = core.library.api
-        guard let create = api.pointee.suzu_sync_create, let start = api.pointee.suzu_sync_start else {
+        guard let create = api.pointee.suzu_sync_create else {
             syncLog.info("core has no device sync")
             return
         }
@@ -123,171 +140,33 @@ final class DeviceSync: @unchecked Sendable {
             syncLog.error("sync create failed \(st.rawValue)")
             return
         }
-        var p: Int32 = 0
-        guard start(out, SUZU_SYNC_PORT, &p) == SUZU_OK, p > 0 else {
-            api.pointee.suzu_sync_destroy?(out)
-            syncLog.error("sync listen failed")
-            return
-        }
-        self.core = core
-        syncRef = out
-        port = p
+        service = Service(core: core, raw: out)
+        pendingCore = nil
         myName = name
         myId = (Self.object(Self.takeString(api, { api.pointee.suzu_sync_identity_json?(out, $0) ?? SUZU_E_NOT_IMPLEMENTED }))?["id"] as? String) ?? ""
-        if nearbyOn { queue.async { [self] in register() } }
-        syncLog.info("sync listening on \(p)")
     }
 
     /// 停掉服务并放下核心引用。销毁要等进行中的会话结束，放到后台做，完成后才放下旧核心。
     func stop(completion: @escaping @Sendable () -> Void = {}) {
         lifecycle.lock()
-        defer { lifecycle.unlock() }
-        detach(keepPending: false, completion: completion)
-    }
-
-    private func detach(keepPending: Bool, completion: @escaping @Sendable () -> Void = {}) {
         lock.lock()
-        let h = syncRef
-        let c = core
-        syncRef = nil
-        core = nil
-        if !keepPending { pendingCore = nil }
-        port = 0
-        myId = ""
-        myName = ""
+        let stopped = service
+        service = nil
+        pendingCore = nil
         nearby.removeAll()
         prompt = nil
         busy = [:]
         pairing = false
         lock.unlock()
-        queue.sync {
-            stopBrowse()
-            if let r = registerRef { DNSServiceRefDeallocate(r) }
-            registerRef = nil
-        }
-        guard let h, let c else { completion(); return }
-        if keepPending {
-            // 由控制队列关闭，等旧服务释放端口再答复，避免立即重开时启用第二个监听。
-            c.library.api.pointee.suzu_sync_destroy?(h)
-            completion()
-            return
-        }
+        pageClosed()
+        bluetooth.detach()
+        lifecycle.unlock()
+        guard let stopped else { completion(); return }
         DispatchQueue.global(qos: .utility).async {
-            c.library.api.pointee.suzu_sync_destroy?(h)
-            withExtendedLifetime(c) {}
+            stopped.core.library.api.pointee.suzu_sync_destroy?(stopped.raw)
+            withExtendedLifetime(stopped) {}
             completion()
         }
-    }
-
-    // MARK: - Bonjour（都在 queue 上）
-
-    private func register() {
-        guard registerRef == nil, port > 0, !myId.isEmpty else { return }
-        var txt = TXTRecordRef()
-        TXTRecordCreate(&txt, 0, nil)
-        defer { TXTRecordDeallocate(&txt) }
-        _ = TXTRecordSetValue(&txt, "id", UInt8(myId.utf8.count), myId)
-        _ = TXTRecordSetValue(&txt, "platform", 5, "macos")
-        var ref: DNSServiceRef?
-        let err = DNSServiceRegister(&ref, 0, 0, myName, Self.serviceType, nil, nil, UInt16(port).bigEndian,
-                                     TXTRecordGetLength(&txt), TXTRecordGetBytesPtr(&txt),
-                                     { _, _, err, _, _, _, _ in
-                                         if err != kDNSServiceErr_NoError { syncLog.error("bonjour register \(err)") }
-                                     }, nil)
-        guard err == kDNSServiceErr_NoError, let ref else {
-            syncLog.error("bonjour register failed \(err)")
-            return
-        }
-        DNSServiceSetDispatchQueue(ref, queue)
-        registerRef = ref
-    }
-
-    /// 查找附近设备 30 秒（已在查找时从现在起重新计时）
-    private func discover() {
-        queue.async { [self] in
-            lock.lock()
-            let running = syncRef != nil
-            lock.unlock()
-            guard running, nearbyOn else { return }
-            browseTimer?.cancel()
-            let t = DispatchSource.makeTimerSource(queue: queue)
-            t.schedule(deadline: .now() + 30)
-            t.setEventHandler { [weak self] in self?.stopBrowse() }
-            t.resume()
-            browseTimer = t
-            guard browseRef == nil else { return }
-            var ref: DNSServiceRef?
-            let ctx = Unmanaged.passUnretained(self).toOpaque()
-            let err = DNSServiceBrowse(&ref, 0, 0, Self.serviceType, nil, { _, flags, iface, err, name, type, domain, ctx in
-                guard err == kDNSServiceErr_NoError, let ctx, let name, let type, let domain else { return }
-                let me = Unmanaged<DeviceSync>.fromOpaque(ctx).takeUnretainedValue()
-                me.browsed(add: flags & kDNSServiceFlagsAdd != 0, iface: iface, name: String(cString: name),
-                           type: String(cString: type), domain: String(cString: domain))
-            }, ctx)
-            guard err == kDNSServiceErr_NoError, let ref else {
-                syncLog.error("bonjour browse failed \(err)")
-                return
-            }
-            DNSServiceSetDispatchQueue(ref, queue)
-            browseRef = ref
-            lock.lock()
-            searching = true
-            lock.unlock()
-        }
-    }
-
-    // 停止查找；查到的地址留着（对方换了地址时，立即同步会连不上，再查一次即可）
-    private func stopBrowse() {
-        browseTimer?.cancel()
-        browseTimer = nil
-        if let r = browseRef { DNSServiceRefDeallocate(r) }
-        browseRef = nil
-        for box in resolving.values { if let r = box.ref { DNSServiceRefDeallocate(r) } }
-        resolving.removeAll()
-        lock.lock()
-        searching = false
-        lock.unlock()
-    }
-
-    private func browsed(add: Bool, iface: UInt32, name: String, type: String, domain: String) {
-        guard add else {
-            lock.lock()
-            nearby.removeValue(forKey: name)
-            lock.unlock()
-            return
-        }
-        guard resolving[name] == nil else { return }
-        let box = ResolveBox(owner: self, name: name)
-        var ref: DNSServiceRef?
-        let err = DNSServiceResolve(&ref, 0, iface, name, type, domain, { _, _, _, err, _, host, port, txtLen, txt, ctx in
-            guard let ctx else { return }
-            let box = Unmanaged<ResolveBox>.fromOpaque(ctx).takeUnretainedValue()
-            guard err == kDNSServiceErr_NoError, let host else { box.owner?.resolved(box.name, nil); return }
-            func value(_ key: String) -> String {
-                var len: UInt8 = 0
-                guard let p = TXTRecordGetValuePtr(txtLen, txt, key, &len), len > 0 else { return "" }
-                return String(decoding: UnsafeRawBufferPointer(start: p, count: Int(len)), as: UTF8.self)
-            }
-            let n = Nearby(id: value("id"), name: box.name, platform: value("platform"),
-                           host: String(cString: host), port: Int32(UInt16(bigEndian: port)))
-            box.owner?.resolved(box.name, n)
-        }, Unmanaged.passUnretained(box).toOpaque())
-        guard err == kDNSServiceErr_NoError, let ref else { return }
-        box.ref = ref
-        resolving[name] = box
-        DNSServiceSetDispatchQueue(ref, queue)
-    }
-
-    private func resolved(_ name: String, _ n: Nearby?) {
-        // 在解析的回调里，等回调返回后再释放
-        queue.async { [self] in
-            if let box = resolving.removeValue(forKey: name), let r = box.ref { DNSServiceRefDeallocate(r) }
-        }
-        guard let n, !n.id.isEmpty, n.id != myId else { return }
-        lock.lock()
-        nearby = nearby.filter { $0.value.id != n.id }
-        nearby[name] = n
-        lock.unlock()
     }
 
     // MARK: - 事件（核心的工作线程）
@@ -296,8 +175,13 @@ final class DeviceSync: @unchecked Sendable {
         let o = Self.object(detail) ?? [:]
         let peer = o["peer"] as? String ?? ""
         lock.lock()
-        guard syncRef != nil else { lock.unlock(); return }
+        // 断开的回调可能晚于关闭页面。不要把已清空的设备和配对码重新放回状态。
+        guard service != nil, pageTimer != nil || (event != "link" && event != "pair_code" && event != "sync_progress")
+        else { lock.unlock(); return }
         switch event {
+        case "link":
+            nearby[peer] = o["up"] as? Bool ?? false
+                ? Nearby(id: peer, name: o["name"] as? String ?? "", platform: o["platform"] as? String ?? "") : nil
         case "pair_code":
             prompt = o
         case "paired":
@@ -343,61 +227,57 @@ final class DeviceSync: @unchecked Sendable {
     func handle(_ req: UserDictControlIPC.Request) -> UserDictControlIPC.Response {
         lifecycle.lock()
         defer { lifecycle.unlock() }
-        let disabled = UserDictControlIPC.Response(status: 0, json: #"{"enabled":false}"#)
-        if req.action == "sync.enabled" {
-            if req.accept != true {
-                UserDefaults.standard.set(false, forKey: Self.enabledKey)
-                setNearby(false)
-                detach(keepPending: true)
-                return disabled
-            }
-            if let pendingCore { start(core: pendingCore) }
-            guard syncRef != nil else {
-                return .init(status: Int32(SUZU_E_INVALID_ARGUMENT.rawValue), json: #"{"error":"无法启动同步服务，请确认输入法已就绪。"}"#)
-            }
-            UserDefaults.standard.set(true, forKey: Self.enabledKey)
+        if req.action == "sync.leave" {
+            pageClosed()
+            return .init(status: Int32(SUZU_OK.rawValue), json: "{}")
         }
-        guard let h = syncRef, let api = self.api else {
-            if req.action == "sync.state" || req.action == "sync.discover" { return disabled }
-            return .init(status: Int32(SUZU_E_INVALID_ARGUMENT.rawValue), json: #"{"error":"请先开启局域网同步。"}"#)
+        let pending = lock.withLock { pendingCore }
+        if let pending { start(core: pending) }   // 打开同步页：开始用同步功能
+        lock.lock()
+        let current = service
+        lock.unlock()
+        guard let current else {
+            return .init(status: Int32(SUZU_E_NOT_READY.rawValue), json: "{\"error\":\"输入核心不支持设备同步或尚未就绪\"}")
         }
+        let h = current.raw
+        let api = current.core.library.api
+        if req.action == "sync.state" { pageOpen() }
         let peer = req.peer ?? ""
         func done(_ ok: Bool, _ err: String = "") -> UserDictControlIPC.Response {
             ok ? .init(status: Int32(SUZU_OK.rawValue), json: state(api, h))
                : .init(status: Int32(SUZU_E_INVALID_ARGUMENT.rawValue), json: Self.json(["error": err]))
         }
         switch req.action {
-        case "sync.enabled", "sync.state":
-            return done(true)
-        case "sync.discover":
-            discover()
+        case "sync.state":
             return done(true)
         case "sync.nearby":
-            setNearby(req.accept ?? true)
+            guard let allow = req.accept else { return done(false, "未指定蓝牙同步权限") }
+            HardenedAccess.bluetoothSync = allow
+            if allow { pageOpen() } else { pageClosed() }
             return done(true)
         case "sync.pair":
-            lock.lock()
-            let n = nearby.values.first { $0.id == peer }
-            lock.unlock()
-            guard let n else { return done(false, "对方不在附近") }
-            let ok = n.host.withCString { api.pointee.suzu_sync_pair?(h, $0, n.port, req.accept ?? false) } == SUZU_OK
-            if ok { lock.lock(); pairing = true; lock.unlock() }
-            return done(ok, "无法发起配对")
+            guard pageActive else { return done(false, "蓝牙同步已关闭") }
+            // 先标“配对中”再发起，理由同 sync.now
+            lock.lock(); pairing = true; lock.unlock()
+            let ok = peer.withCString { api.pointee.suzu_sync_pair_linked?(h, $0, req.accept ?? false) } == SUZU_OK
+            if !ok { lock.lock(); pairing = false; lock.unlock() }
+            return done(ok, "对方不在附近，请确认两台设备都是 3.0 或更高版本，并打开了同步页面")
         case "sync.confirm":
+            guard pageActive else { return done(false, "蓝牙同步已关闭") }
             let ok = peer.withCString { api.pointee.suzu_sync_confirm?(h, $0, req.accept ?? false) } == SUZU_OK
             lock.lock(); prompt = nil; lock.unlock()
             _ = ok   // 已经没有等待确认的配对（超时或对方先取消）时也算处理完
             return done(true)
         case "sync.now":
-            lock.lock()
-            let n = nearby.values.first { $0.id == peer }
-            lock.unlock()
-            // 刚查到的地址优先，否则用核心记下的上次连通地址（传空串）。
+            guard pageActive else { return done(false, "蓝牙同步已关闭") }
             // 先标“同步中”再发起：连不上时 synced 事件可能在调用返回前就到了，后标会一直转圈
-            lock.lock(); busy[peer] = "connect"; lock.unlock()
-            let ok = peer.withCString { p in (n?.host ?? "").withCString { api.pointee.suzu_sync_now?(h, p, $0, n?.port ?? 0) } } == SUZU_OK
+            lock.lock()
+            let near = nearby[peer] != nil
+            if near { busy[peer] = "connect" }
+            lock.unlock()
+            let ok = near && peer.withCString { api.pointee.suzu_sync_now?(h, $0) } == SUZU_OK
             if !ok { lock.lock(); busy[peer] = nil; lock.unlock() }
-            return done(ok, "不知道对方的地址，请打开“发现附近的设备”查找一次")
+            return done(ok, "对方不在附近，请确认两台设备都是 3.0 或更高版本，并打开了同步页面")
         case "sync.set_peer":
             let ok = peer.withCString { p in (req.prefs ?? "{}").withCString { api.pointee.suzu_sync_set_peer?(h, p, $0) } } == SUZU_OK
             return done(ok, "设置没有保存")
@@ -416,24 +296,15 @@ final class DeviceSync: @unchecked Sendable {
         defer { lock.unlock() }
         let near = nearby.values.map { ["id": $0.id, "name": $0.name, "platform": $0.platform] }
         var o: [String: Any] = [
-            "enabled": true, "id": myId, "name": myName, "peers": peers, "nearby": near,
-            "busy": Array(busy.keys), "progress": busy, "pairing": pairing, "searching": searching, "nearby_on": nearbyOn, "notices": notices,
+            "id": myId, "name": myName, "peers": peers, "nearby": near,
+            "busy": Array(busy.keys), "progress": busy, "pairing": pairing,
+            "nearby_on": nearbyOn, "radio": bluetooth.radio.rawValue, "notices": notices,
         ]
         if let prompt { o["prompt"] = prompt }
         return Self.json(o)
     }
 
     // MARK: - 工具
-
-    private final class ResolveBox {
-        weak var owner: DeviceSync?
-        let name: String
-        var ref: DNSServiceRef?
-        init(owner: DeviceSync, name: String) {
-            self.owner = owner
-            self.name = name
-        }
-    }
 
     private static func takeString(_ api: UnsafePointer<SuzuCoreApi>,
                                    _ call: (UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) -> SuzuStatus) -> String? {

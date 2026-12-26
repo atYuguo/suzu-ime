@@ -33,7 +33,7 @@ struct AboutView: View {
                                 .font(.callout.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
-                        Text("基于 Rime 的开源本地 AI 拼音输入法。")
+                        Text("开源的本地 AI 拼音输入法。")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -59,7 +59,7 @@ struct AboutView: View {
             } header: {
                 Text("作者与许可")
             } footer: {
-                Text("基于 Rime、llama.cpp 与雾凇拼音等开源项目构建。")
+                Text("感谢 Rime、llama.cpp 与雾凇拼音等开源项目。")
             }
         }
     }
@@ -111,6 +111,12 @@ private struct UpdateSection: View {
                             .controlSize(.small)
                     }
                 }
+            }
+
+            if CommandLine.arguments.contains(UpdateHandoff.restartedFlag) {
+                Label("更新已完成。如果已打开的应用（例如微信）无法用 Suzu 打字，请重新打开该应用。", systemImage: "info.circle")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             }
 
             Toggle(isOn: Binding(
@@ -189,13 +195,13 @@ private struct UpdateSection: View {
             }
             .padding(.vertical, 2)
 
-        case .readyToInstall(let release, let fileURL):
+        case .readyToInstall(let release, _):
             HStack {
                 Text("已打开 v\(release.version.description) 安装器，请按提示完成更新。")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("重新打开安装器") { NSWorkspace.shared.open(fileURL) }
+                Button("重新打开安装器") { store.reopenInstaller() }
                     .controlSize(.small)
             }
 

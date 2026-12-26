@@ -38,13 +38,20 @@ public class ModelDownloadTests
         {
             string sha = Convert.ToHexString(SHA256.HashData("abc"u8)).ToLowerInvariant();
             string vocab = Convert.ToHexString(SHA256.HashData("vc"u8)).ToLowerInvariant();
-            var item = new ModelCatalogItem("demo", "Test", "demo.gguf", 3, false, false, "org/model", "rev",
+            var item = new ModelCatalogItem("demo", "Test", "demo.gguf", 3, false, false, "IzumiThe3rd/model", new string('a', 40),
                 VocabSizeBytes: 2, Sha256: sha.ToUpperInvariant(), VocabSha256: vocab);
             var handler = new MirrorHandler(sha, corruptBackup);
             using var client = new HttpClient(handler);
             var service = new ModelDownloadService(dir, null, client);
             await Assert.ThrowsAsync<InvalidDataException>(() =>
                 service.DownloadAiModelAsync(item with { Sha256 = new string('g', 64) }, null, default));
+            foreach (var invalid in new[] {
+                item with { Repo = "other/model" }, item with { Repo = "IzumiThe3rd/../other" },
+                item with { Revision = "main" }, item with { VocabFile = "vocab%2ftest" },
+                item with { VocabSizeBytes = 10_000_001 }, item with { SizeBytes = long.MaxValue },
+                item with { VocabSha256 = "" },
+            })
+                await Assert.ThrowsAsync<InvalidDataException>(() => service.DownloadAiModelAsync(invalid, null, default));
             Assert.Empty(handler.Requests);
             if (corruptBackup)
             {
@@ -71,7 +78,7 @@ public class ModelDownloadTests
         using var cts = new CancellationTokenSource();
         int calls = 0;
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            ReleaseMirror.FirstAsync<string>(ReleaseMirror.Blobs(ModelDownloadService.GrammarSha256), url =>
+            ReleaseMirror.FirstAsync<string>(ReleaseMirror.Blobs(NetworkRoutes.ProbeSha256), url =>
             {
                 calls++;
                 cts.Cancel();
@@ -96,7 +103,7 @@ public class ModelDownloadTests
         int weightsRequests = 0;
         int vocabularyRequests = 0;
         byte[] payload = Enumerable.Repeat((byte)'g', weightsSize).ToArray();
-        var model = new ModelCatalogItem("test", "Test", "model.gguf", weightsSize, false, false, "org/model", "revision",
+        var model = new ModelCatalogItem("test", "Test", "model.gguf", weightsSize, false, false, "IzumiThe3rd/model", new string('b', 40),
             VocabSizeBytes: 2, Sha256: Convert.ToHexString(SHA256.HashData(payload)),
             VocabSha256: Convert.ToHexString(SHA256.HashData("vc"u8)));
         var service = new ModelDownloadService(dir, new[] { $"http://127.0.0.1:{port}" });
@@ -192,6 +199,10 @@ public class ModelDownloadTests
     [InlineData("x..y")]
     [InlineData(" lead.gguf")]
     [InlineData("bad|name")]
+    [InlineData("test%2Fmodel")]
+    [InlineData("CON.gguf")]
+    [InlineData("lpt1.txt")]
+    [InlineData("model.gguf.")]
     public void RejectsUnsafeNames(string? name) =>
         Assert.False(ModelDownloadService.IsSafeFileName(name));
 

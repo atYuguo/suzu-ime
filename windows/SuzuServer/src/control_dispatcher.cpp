@@ -83,7 +83,7 @@ bool ControlDispatcher::IsOffQueueAction(const std::string& action) noexcept {
          action == "models.list" || action == "models.install_staged" ||
          action == "migration.preview" || action == "migration.execute" ||
          action.rfind("dicts.", 0) == 0 || action.rfind("pleroma.", 0) == 0 ||
-         action.rfind("user_dict.deleted.", 0) == 0 || action.rfind("sync.", 0) == 0;
+         action.rfind("user_dict.", 0) == 0 || action.rfind("sync.", 0) == 0;
 }
 
 void ControlDispatcher::TriggerSyncUserData() const {
@@ -99,6 +99,58 @@ void ControlDispatcher::TriggerDeployAsync() const {
   SuzuCore* core = bridge_.raw_core();
   if (core != nullptr && api != nullptr && api->deploy != nullptr) {
     (void)api->deploy(core, false);
+  }
+}
+
+// 动态个人词汇（ime-265）。参数与 Mac 的 user_dict.phrases.* 相同；核心用 rime_mu 串行化访问，不进 CoreQueue。
+void ControlDispatcher::DispatchPhrases(const std::string& action, const JsonKVList& kv,
+                                        uint32_t& out_status, std::string& out_result_json) const {
+  const auto* api = bridge_.management_api();
+  SuzuCore* core = bridge_.raw_core();
+  if (api == nullptr || core == nullptr) {
+    out_status = SUZU_E_NOT_READY;
+    out_result_json = "{\"error\":\"输入核心尚未就绪\"}";
+    return;
+  }
+  if (!api->phrases_list_json || !api->phrases_remove || !api->phrases_remove_matching || !api->phrases_clear) {
+    out_status = SUZU_E_NOT_IMPLEMENTED;
+    out_result_json = "{\"error\":\"输入核心版本太旧，不支持管理个人词汇\"}";
+    return;
+  }
+
+  const std::string query = GetStringField(kv, "query");
+  SuzuPhraseFilter filter{};
+  filter.struct_size = sizeof(filter);
+  filter.query = query.c_str();
+  filter.day_from = static_cast<int32_t>(GetNumberField(kv, "day_from", 0));
+  filter.day_to = static_cast<int32_t>(GetNumberField(kv, "day_to", 0));
+  filter.sort = static_cast<int32_t>(GetNumberField(kv, "sort", SUZU_PHRASE_SORT_RECENT));
+
+  if (action == "user_dict.phrases.list") {
+    char* j = nullptr;
+    out_status = static_cast<uint32_t>(api->phrases_list_json(
+        core, &filter, static_cast<int32_t>(GetNumberField(kv, "offset", 0)),
+        static_cast<int32_t>(GetNumberField(kv, "limit", 100)), &j));
+    if (j) out_result_json = TakeCoreString(api->string_free, j);
+  } else if (!ctx_.is_writer) {
+    out_status = SUZU_E_IO;
+    out_result_json = "{\"error\":\"当前会话为只读实例，无法修改个人词汇\"}";
+    return;
+  } else if (action == "user_dict.phrases.remove") {
+    out_status = static_cast<uint32_t>(
+        api->phrases_remove(core, GetStringField(kv, "items").c_str(), nullptr));
+  } else if (action == "user_dict.phrases.remove_matching") {
+    out_status = static_cast<uint32_t>(api->phrases_remove_matching(
+        core, &filter, GetStringField(kv, "items").c_str(), nullptr));
+  } else if (action == "user_dict.phrases.clear") {
+    out_status = static_cast<uint32_t>(api->phrases_clear(core));
+  } else {
+    out_status = SUZU_E_NOT_FOUND;
+    out_result_json = "{\"error\":\"unknown off-queue control action\"}";
+    return;
+  }
+  if (out_status == SUZU_E_NOT_READY) {
+    out_result_json = "{\"error\":\"正在部署或同步词库，请稍后重试\"}";
   }
 }
 
@@ -128,28 +180,9 @@ void ControlDispatcher::DispatchOffQueue(const std::string& action,
     }
     // 外观单独一把锁，不和导入词库、安装模型这类长操作共用 write_io_mu_
     std::lock_guard<std::mutex> write_lock(appearance_mu_);
-    const std::string prev_json = ReadAppearanceJson(ctx_.user_dir_utf8);
     out_status = WriteAppearanceJson(ctx_.user_dir_utf8, payload_json, out_result_json);
-    if (out_status == SUZU_OK) {
-      JsonKV prev_kv, next_kv;
-      std::string err1, err2;
-      int prev_ps = 5, next_ps = 5;
-      if (suzu::input::json::parse_flat_object(prev_json, &prev_kv, &err1)) {
-        if (const auto* v = FindField(prev_kv, "page_size");
-            v && v->kind == suzu::input::json::Value::Number) {
-          prev_ps = static_cast<int>(v->num);
-        }
-      }
-      const std::string next_json = ReadAppearanceJson(ctx_.user_dir_utf8);
-      if (suzu::input::json::parse_flat_object(next_json, &next_kv, &err2)) {
-        if (const auto* v = FindField(next_kv, "page_size");
-            v && v->kind == suzu::input::json::Value::Number) {
-          next_ps = static_cast<int>(v->num);
-        }
-      }
-      if (next_ps != prev_ps) {
-        out_request_deploy = true;
-      }
+    if (const auto* api = bridge_.management_api(); out_status == SUZU_OK && api != nullptr) {
+      out_request_deploy = ApplyPageSize(ctx_.user_dir_utf8, api->settings_write_json, api->string_free);
     }
     return;
   }
@@ -298,6 +331,11 @@ void ControlDispatcher::DispatchOffQueue(const std::string& action,
     } else if (out_status == SUZU_E_NOT_READY) {
       out_result_json = "{\"restored\":false,\"readonly\":false,\"error\":\"正在部署或同步词库，请稍后重试\"}";
     }
+    return;
+  }
+
+  if (action.rfind("user_dict.phrases.", 0) == 0) {
+    DispatchPhrases(action, kv, out_status, out_result_json);
     return;
   }
 
@@ -631,49 +669,6 @@ void ControlDispatcher::DispatchOnQueue(const std::string& action,
     return;
   }
 
-  if (action == "appearance.read") {
-    out_result_json = ReadAppearanceJson(ctx_.user_dir_utf8);
-    return;
-  }
-
-  if (action == "appearance.write") {
-    if (!ctx_.is_writer) {
-      out_status = SUZU_E_VALIDATION;
-      out_result_json = "{\"error\":\"当前会话为只读实例，无法写入外观设置\"}";
-      return;
-    }
-    const std::string prev_json = ReadAppearanceJson(ctx_.user_dir_utf8);
-    out_status = WriteAppearanceJson(ctx_.user_dir_utf8, payload_json, out_result_json);
-    if (out_status == SUZU_OK && core != nullptr && api != nullptr &&
-        api->deploy != nullptr) {
-      JsonKV prev_kv, next_kv;
-      std::string err1, err2;
-      int prev_ps = 5, next_ps = 5;
-      if (suzu::input::json::parse_flat_object(prev_json, &prev_kv, &err1)) {
-        if (const auto* v = FindField(prev_kv, "page_size");
-            v && v->kind == suzu::input::json::Value::Number) {
-          prev_ps = static_cast<int>(v->num);
-        }
-      }
-      const std::string next_json = ReadAppearanceJson(ctx_.user_dir_utf8);
-      if (suzu::input::json::parse_flat_object(next_json, &next_kv, &err2)) {
-        if (const auto* v = FindField(next_kv, "page_size");
-            v && v->kind == suzu::input::json::Value::Number) {
-          next_ps = static_cast<int>(v->num);
-        }
-      }
-      if (next_ps != prev_ps) {
-        (void)api->deploy(core, false);
-      }
-    }
-    return;
-  }
-
-  if (action.rfind("skin.", 0) == 0) {
-    DispatchSkin(action, payload_json, out_status, out_result_json);
-    return;
-  }
-
   if (api == nullptr) {
     out_status = SUZU_E_NOT_READY;
     out_result_json = "{\"error\":\"输入核心尚未就绪\"}";
@@ -723,100 +718,7 @@ void ControlDispatcher::DispatchOnQueue(const std::string& action,
     return;
   }
 
-  if (action == "core.deploy") {
-    if (core == nullptr || !api->deploy) { out_status = SUZU_E_NOT_READY; return; }
-    out_status = static_cast<uint32_t>(api->deploy(core, true));
-    out_result_json = "{\"started\":true}";
-    return;
-  }
-
-  if (action == "core.sync") {
-    if (core == nullptr || !api->sync_user_data) { out_status = SUZU_E_NOT_READY; return; }
-    out_status = static_cast<uint32_t>(api->sync_user_data(core));
-    out_result_json = "{\"started\":true}";
-    return;
-  }
-
-  if (action == "ai.set_enabled") {
-    if (core == nullptr || !api->ai_set_enabled) { out_status = SUZU_E_NOT_READY; return; }
-    JsonKV kv;
-    std::string perr;
-    if (!suzu::input::json::parse_flat_object(payload_json, &kv, &perr)) {
-      out_status = SUZU_E_INVALID_ARGUMENT;
-      out_result_json = "{\"error\":\"invalid json\"}";
-      return;
-    }
-    const auto* v = FindField(kv, "enabled");
-    if (!v || v->kind != suzu::input::json::Value::Bool) {
-      out_status = SUZU_E_INVALID_ARGUMENT;
-      out_result_json = "{\"error\":\"missing enabled bool\"}";
-      return;
-    }
-    out_status = static_cast<uint32_t>(api->ai_set_enabled(core, v->b));
-    out_result_json = v->b ? "{\"enabled\":true}" : "{\"enabled\":false}";
-    return;
-  }
-
-  if (action == "ai.reset_breaker") {
-    if (core == nullptr || !api->ai_reset_breaker) { out_status = SUZU_E_NOT_READY; return; }
-    out_status = static_cast<uint32_t>(api->ai_reset_breaker(core));
-    out_result_json = "{\"reset\":true}";
-    return;
-  }
-
-  if (action == "models.activate") {
-    if (!ctx_.is_writer) {
-      out_status = SUZU_E_VALIDATION;
-      out_result_json = "{\"error\":\"只读实例不允许切换模型\"}";
-      return;
-    }
-    if (!api->models_activate) { out_status = SUZU_E_NOT_IMPLEMENTED; return; }
-    JsonKV kv;
-    std::string perr;
-    if (!suzu::input::json::parse_flat_object(payload_json, &kv, &perr)) {
-      out_status = SUZU_E_VALIDATION;
-      out_result_json = "{\"error\":\"请求 JSON 格式无效\"}";
-      return;
-    }
-    const std::string model_id = GetStringField(kv, "model_id");
-    char* err = nullptr;
-    out_status = static_cast<uint32_t>(api->models_activate(
-        ctx_.catalog_path_utf8.c_str(), model_id.c_str(),
-        ctx_.models_dir_utf8.c_str(), ctx_.user_dir_utf8.c_str(), &err));
-    if (err) {
-      out_result_json = TakeCoreString(api->string_free, err);
-    } else if (out_status == SUZU_OK) {
-      out_result_json = "{\"activated\":true}";
-    }
-    return;
-  }
-
-  // 删除已下载的模型（模型管理）。和 models.activate 同在核心队列上，免得与切换、加载交错；
-  // 正在使用的模型由核心拒绝。
-  if (action == "models.remove") {
-    if (!ctx_.is_writer) {
-      out_status = SUZU_E_VALIDATION;
-      out_result_json = "{\"error\":\"只读实例不允许删除模型\"}";
-      return;
-    }
-    if (!api->models_remove) { out_status = SUZU_E_NOT_IMPLEMENTED; return; }
-    JsonKV kv;
-    std::string perr;
-    if (!suzu::input::json::parse_flat_object(payload_json, &kv, &perr)) {
-      out_status = SUZU_E_VALIDATION;
-      out_result_json = "{\"error\":\"请求 JSON 格式无效\"}";
-      return;
-    }
-    const std::string model_id = GetStringField(kv, "model_id");
-    char* err = nullptr;
-    out_status = static_cast<uint32_t>(api->models_remove(
-        ctx_.catalog_path_utf8.c_str(), model_id.c_str(),
-        ctx_.models_dir_utf8.c_str(), ctx_.user_dir_utf8.c_str(), &err));
-    if (err) {
-      out_result_json = TakeCoreString(api->string_free, err);
-    } else if (out_status == SUZU_OK) {
-      out_result_json = "{\"removed\":true}";
-    }
+  if (DispatchMaintenanceOnQueue(action, payload_json, out_status, out_result_json)) {
     return;
   }
 

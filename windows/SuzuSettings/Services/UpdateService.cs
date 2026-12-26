@@ -72,6 +72,7 @@ public sealed record UpdateState
 /// </summary>
 public static class UpdateService
 {
+    private const long MaxInstallerBytes = 1024L * 1024 * 1024;
     private const string Repository = "atYuguo/suzu-ime";
     public const string RepoWeb = "https://github.com/" + Repository;
     public const string ReleasesApi = "https://api.github.com/repos/" + Repository + "/releases?per_page=20";
@@ -240,9 +241,9 @@ public static class UpdateService
 
     // ---------------------------------------------------------------- 网络
 
-    private static HttpClient CreateClient(SemVer? current)
+    private static HttpClient CreateClient(SemVer? current, bool redirect = true)
     {
-        var http = new HttpClient(new HardenedAccess.Gate()) { Timeout = TimeSpan.FromSeconds(30) };
+        var http = new HttpClient(new HardenedAccess.Gate(redirect: redirect)) { Timeout = TimeSpan.FromSeconds(30), MaxResponseContentBufferSize = 8 * 1024 * 1024 };
         http.DefaultRequestHeaders.UserAgent.ParseAdd($"Suzu-Windows/{current?.ToString() ?? "0.0.0"}");
         return http;
     }
@@ -274,7 +275,7 @@ public static class UpdateService
             return probe;
         }
 
-        using HttpClient http = CreateClient(current);
+        using HttpClient http = CreateClient(current, redirect: false);
         using var req = new HttpRequestMessage(HttpMethod.Get, ReleasesApiUrl);
         req.Headers.Accept.ParseAdd("application/vnd.github+json");
         using HttpResponseMessage resp = await http.SendAsync(req, ct);
@@ -311,17 +312,19 @@ public static class UpdateService
     }
 
     /// <summary>.sha256 文件（“哈希  文件名”）里的哈希。</summary>
-    public static string? Sha256FromChecksumFile(string? text)
+    public static string? Sha256FromChecksumFile(string? text, string assetName)
     {
-        string first = (text ?? "").Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
-        return first.Length == 64 && first.All(Uri.IsHexDigit) ? first.ToLowerInvariant() : null;
+        string[] fields = (text ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        return fields.Length == 2 && fields[1] == assetName && fields[0].Length == 64 && fields[0].All(Uri.IsHexDigit)
+            ? fields[0].ToLowerInvariant() : null;
     }
 
     // API、缓存和下载入口共用同一套标签、附件和摘要规则。
     private static bool Accepts(ReleaseInfo release)
     {
         if (DevReleasesApi() != null) return true;
-        if (release.AssetSha256 is not { Length: 64 } hash || !hash.All(Uri.IsHexDigit) ||
+        if (release.AssetSize is < 0 or > MaxInstallerBytes ||
+            release.AssetSha256 is not { Length: 64 } hash || !hash.All(Uri.IsHexDigit) ||
             FallbackRelease(release.TagName, release.HtmlUrl, hash, release.AssetSize) is not { } expected) return false;
         return release.Version == expected.Version && release.AssetName == expected.AssetName && release.AssetUrl == expected.AssetUrl;
     }
@@ -351,8 +354,9 @@ public static class UpdateService
     {
         if (FallbackRelease(tag, pageUrl, null, 0) is not { } probe) return null;
         using HttpClient http = CreateClient(current);
+        http.MaxResponseContentBufferSize = 4096;
         using HttpResponseMessage shaResp = await http.GetAsync(probe.AssetUrl + ".sha256", ct);
-        if (!shaResp.IsSuccessStatusCode || Sha256FromChecksumFile(await shaResp.Content.ReadAsStringAsync(ct)) is not { } sha) return null;
+        if (!shaResp.IsSuccessStatusCode || Sha256FromChecksumFile(await shaResp.Content.ReadAsStringAsync(ct), probe.AssetName) is not { } sha) return null;
         long size = 0;
         try
         {
@@ -366,14 +370,14 @@ public static class UpdateService
         return FallbackRelease(tag, pageUrl, sha, size);
     }
 
-    /// <summary>下载安装包到 %LOCALAPPDATA%\Suzu\staging\updates，有摘要时校验 SHA-256。</summary>
+    /// <summary>下载安装包到 %LOCALAPPDATA%\Suzu\staging\updates，核对大小和 SHA-256。</summary>
     public static async Task<string> DownloadAsync(
         ReleaseInfo release, SemVer? current, IProgress<double>? progress, CancellationToken ct)
     {
         if (!Accepts(release)) throw new InvalidDataException("更新来源或安装包摘要无效。");
         Directory.CreateDirectory(DownloadDir);
         string dest = Path.Combine(DownloadDir, Path.GetFileName(release.AssetName));
-        string part = dest + ".part";
+        string part = dest + "." + Guid.NewGuid().ToString("N") + ".part";
         using HttpClient http = CreateClient(current);
         http.Timeout = Timeout.InfiniteTimeSpan;
         using HttpResponseMessage resp = await http.GetAsync(release.AssetUrl, HttpCompletionOption.ResponseHeadersRead, ct);
@@ -382,6 +386,8 @@ public static class UpdateService
             throw new HttpRequestException($"GitHub 返回 HTTP {(int)resp.StatusCode}，请稍后重试。");
         }
         long total = release.AssetSize > 0 ? release.AssetSize : resp.Content.Headers.ContentLength ?? 0;
+        if (total > MaxInstallerBytes || (resp.Content.Headers.ContentLength is long size && size != total))
+            throw new InvalidDataException("安装包大小与发布信息不符。");
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         long received = 0;
         try
@@ -393,18 +399,22 @@ public static class UpdateService
                 int n;
                 while ((n = await src.ReadAsync(buf, ct)) > 0)
                 {
+                    HardenedAccess.RequireInternet();
+                    if (received + n > (total > 0 ? total : MaxInstallerBytes))
+                        throw new InvalidDataException("安装包超出预期大小。");
                     await dst.WriteAsync(buf.AsMemory(0, n), ct);
                     sha.AppendData(buf, 0, n);
                     received += n;
                     if (total > 0) progress?.Report((double)received / total);
                 }
             }
-            if (received == 0) throw new InvalidDataException("下载的安装包不完整，请重试。");
+            if (received == 0 || (total > 0 && received != total)) throw new InvalidDataException("下载的安装包不完整，请重试。");
             if (release.AssetSha256 is { } expected &&
                 !string.Equals(Convert.ToHexString(sha.GetHashAndReset()), expected, StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidDataException("安装包校验失败，请重新下载。");
             }
+            ct.ThrowIfCancellationRequested();
             File.Move(part, dest, overwrite: true);
             return dest;
         }
@@ -415,19 +425,24 @@ public static class UpdateService
         }
     }
 
-    /// <summary>
-    /// 打开安装界面。.exe 是 0.1.29 起的安装程序（自己申请管理员权限，不重启电脑）；
-    /// .msi 交给 msiexec，必须带 /norestart：安装输入法不许重启电脑。
-    /// </summary>
-    public static void LaunchInstaller(string installerPath)
+    // 首次打开和手动重试都重新核对缓存文件。校验到启动期间只允许其他进程读取。
+    internal static async Task VerifyInstallerAsync(FileStream file, ReleaseInfo release)
     {
-        bool isExe = installerPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
-        Process.Start(new ProcessStartInfo
-        {
-            FileName = isExe ? installerPath : "msiexec.exe",
-            Arguments = isExe ? "" : $"/i \"{installerPath}\" /norestart",
-            UseShellExecute = true,
-        });
+        if (!Accepts(release) || Path.GetFileName(file.Name) != release.AssetName ||
+            file.Length is <= 0 or > MaxInstallerBytes || (release.AssetSize > 0 && file.Length != release.AssetSize))
+            throw new InvalidDataException("安装包与发布信息不符，请重新下载。");
+        file.Position = 0;
+        byte[] digest = await SHA256.HashDataAsync(file).ConfigureAwait(false);
+        if (!string.Equals(Convert.ToHexString(digest), release.AssetSha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("安装包校验失败，请重新下载。");
+    }
+
+    public static async Task LaunchInstallerAsync(string installerPath, ReleaseInfo release)
+    {
+        await using var file = new FileStream(installerPath, FileMode.Open, FileAccess.Read, FileShare.Read,
+            128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        await VerifyInstallerAsync(file, release);
+        Process.Start(new ProcessStartInfo { FileName = file.Name, UseShellExecute = true });
     }
 
     // ---------------------------------------------------------------- 本机版本
@@ -438,6 +453,7 @@ public static class UpdateService
     /// </summary>
     public static SemVer? InstalledVersion()
     {
+        if (!OperatingSystem.IsWindows()) return null;
         try
         {
             using RegistryKey hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
@@ -505,7 +521,7 @@ public interface IUpdater
     void SaveState(UpdateState state);
     Task<ReleaseInfo?> FetchLatestAsync(CancellationToken ct);
     Task<string> DownloadAsync(ReleaseInfo release, IProgress<double>? progress, CancellationToken ct);
-    void LaunchInstaller(string installerPath);
+    Task LaunchInstallerAsync(string installerPath, ReleaseInfo release);
     void OpenUrl(string url);
 }
 
@@ -519,6 +535,6 @@ public sealed class GitHubUpdater : IUpdater
     public Task<ReleaseInfo?> FetchLatestAsync(CancellationToken ct) => UpdateService.FetchLatestAsync(InstalledVersion, ct);
     public Task<string> DownloadAsync(ReleaseInfo release, IProgress<double>? progress, CancellationToken ct) =>
         UpdateService.DownloadAsync(release, InstalledVersion, progress, ct);
-    public void LaunchInstaller(string installerPath) => UpdateService.LaunchInstaller(installerPath);
+    public Task LaunchInstallerAsync(string installerPath, ReleaseInfo release) => UpdateService.LaunchInstallerAsync(installerPath, release);
     public void OpenUrl(string url) => Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
 }

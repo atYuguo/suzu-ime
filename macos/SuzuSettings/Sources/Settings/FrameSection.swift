@@ -1,28 +1,24 @@
 import SwiftUI
 
-/// 外观页“个性装饰”里的“边缘装饰”一节
+/// 属性栏里的“边缘装饰”
 extension AppearanceForm {
     @ViewBuilder
     var frameSection: some View {
-        FoldSection("边缘装饰", id: "appearance.frame",
-                    summary: options.frameMode == SkinFrameMode.pieces.rawValue
-                        ? String(localized: "分块，已设置 \(options.framePieces.count) 个位置")
-                        : Self.setSummary(options.frameImage),
-                    locked: locked) {
+        Section {
             VStack(spacing: 12) {
                 HStack {
-                    Text("导入方式")
+                    Text("类型")
                     Spacer()
-                    Picker("导入方式", selection: Binding(
+                    Picker("类型", selection: Binding(
                         get: { SkinFrameMode(rawValue: options.frameMode) ?? .whole },
                         set: { v in store.updateAppearance { $0.frameMode = v.rawValue }; store.reloadFramePreview() }
                     )) {
-                        Text("整张图").tag(SkinFrameMode.whole)
-                        Text("分块").tag(SkinFrameMode.pieces)
+                        Text("九宫格").tag(SkinFrameMode.whole)
+                        Text("分块拼接").tag(SkinFrameMode.pieces)
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
-                    .frame(width: 124)
+                    .fixedSize()
                     .tint(SyzygyTheme.accent)
                 }
                 if options.frameMode == SkinFrameMode.pieces.rawValue {
@@ -44,7 +40,7 @@ extension AppearanceForm {
                     ))
                 }
                 if !store.skinFrame.isEmpty {
-                    LabeledContent("分割线") {
+                    LabeledContent("切片位置") {
                         HStack(spacing: 8) {
                             if store.skinBusy { ProgressView().controlSize(.small) }
                             Text(options.framePixelated ? String(localized: "像素画") : String(localized: "图片"))
@@ -53,11 +49,8 @@ extension AppearanceForm {
                                 .controlSize(.small)
                         }
                     }
-                    sliceRow(String(localized: "距顶部"), \.frameSliceTop)
-                    sliceRow(String(localized: "距右侧"), \.frameSliceRight)
-                    sliceRow(String(localized: "距底部"), \.frameSliceBottom)
-                    sliceRow(String(localized: "距左侧"), \.frameSliceLeft)
-                    Picker("铺设方式", selection: Binding(
+                    sliceSides
+                    Picker("边缘填充", selection: Binding(
                         get: { SkinFrameEdge(rawValue: options.frameEdge) ?? .tile },
                         set: { v in store.updateAppearance { $0.frameEdge = v.rawValue } }
                     )) {
@@ -84,13 +77,11 @@ extension AppearanceForm {
                 }
             }
         } footer: {
-            if options.frameMode == SkinFrameMode.pieces.rawValue {
-                Text("放大装饰时，候选框大小保持不变。水平偏移为正时向右移，垂直偏移为正时向上移。")
-            } else {
-                Text("导入一张边框图，系统会自动识别四角和四边。四角保持原样，四边可平铺或拉伸。")
+            if options.frameMode != SkinFrameMode.pieces.rawValue {
+                Text("导入一张边框图，自动识别四角和四边。")
             }
         }
-        .disabled(store.skinBusy)
+        .disabled(locked || store.skinBusy)
     }
 
     @ViewBuilder
@@ -122,6 +113,7 @@ extension AppearanceForm {
     private var pieceGrid: some View {
         func cell(_ piece: FramePiece) -> some View {
             FrameCell(piece: piece, image: store.skinFrame[piece], selected: selectedPiece == piece) {
+                NumericField.commitPending()
                 selectedPiece = piece
             }
         }
@@ -164,7 +156,7 @@ extension AppearanceForm {
                                 Image(systemName: "arrow.counterclockwise")
                             }
                             .buttonStyle(.borderless)
-                            .help("恢复当前位置的默认设置")
+                            .help("恢复默认")
                             .accessibilityLabel("恢复当前位置的默认设置")
                         }
                     }
@@ -195,9 +187,9 @@ extension AppearanceForm {
         let part = options.partOptions[piece.rawValue] ?? FramePart()
         if !piece.isCorner {
             HStack {
-                Text("铺设方式")
+                Text("边缘填充")
                 Spacer(minLength: 8)
-                Picker("铺设方式", selection: Binding(
+                Picker("边缘填充", selection: Binding(
                     get: { part.edge },
                     set: { v in store.updatePart(piece) { $0.edge = v } }
                 )) {
@@ -216,8 +208,8 @@ extension AppearanceForm {
                   range: part.pixelated ? 1...8 : 50...400, step: part.pixelated ? 1 : 5,
                   unit: part.pixelated ? "×" : "%", compact: true)
             .id("scale-\(piece.rawValue)-\(part.pixelated)")
-        offsetRow(piece, String(localized: "水平偏移"), \.x)
-        offsetRow(piece, String(localized: "垂直偏移"), \.y)
+        offsetRow(piece, String(localized: "X 轴偏移"), \.x)
+        offsetRow(piece, String(localized: "Y 轴偏移"), \.y)
     }
 
     @ViewBuilder
@@ -239,6 +231,24 @@ extension AppearanceForm {
                                  set: { v in store.updatePart(piece) { $0[keyPath: key] = v } }),
                   range: FramePart.offsetRange, step: 0.5, unit: "pt", compact: true)
             .id("\(piece.rawValue)-\(title)")
+    }
+
+    /// 切片位置：图标选边，下面调这条边
+    private var sliceSides: some View {
+        let keys: [(cell: StrokeModel.Cell, title: String, key: WritableKeyPath<AppearanceSettings, Double>)] = [
+            (.top, String(localized: "距顶部"), \.frameSliceTop), (.right, String(localized: "距右侧"), \.frameSliceRight),
+            (.bottom, String(localized: "距底部"), \.frameSliceBottom), (.left, String(localized: "距左侧"), \.frameSliceLeft),
+        ]
+        return SideSliders(sides: {
+            let a = store.appearance
+            return keys.map { k in
+                let v = a[keyPath: k.key]
+                return SideSliders.Side(cell: k.cell, title: k.title, on: v > 0, value: "\(NumericField.format(v, step: 1)) px")
+            }
+        }) { side in
+            guard let k = keys.first(where: { $0.cell == side.cell }) else { return AnyView(EmptyView()) }
+            return AnyView(sliceRow(k.title, k.key))
+        }
     }
 
     private func sliceRow(_ title: String, _ kp: WritableKeyPath<AppearanceSettings, Double>) -> some View {

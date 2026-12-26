@@ -18,6 +18,8 @@ def load(p):
     return d
 
 a, b = load(sys.argv[1]), load(sys.argv[2])
+if "--require-all" in sys.argv and (not a or a.keys() != b.keys()):
+    sys.exit(f"case IDs differ or empty: base={len(a)} other={len(b)}")
 meta = None
 if "--meta" in sys.argv:
     meta = json.load(open(sys.argv[sys.argv.index("--meta") + 1], encoding="utf-8"))

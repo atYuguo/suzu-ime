@@ -1,16 +1,16 @@
 # Suzu Input Core
 
-Suzu 独立客户端的跨平台输入核心。平台前端（macOS 的 IMK、Windows 的 TSF 服务）只通过 [`include/suzu_core.h`](include/suzu_core.h) 的窄 C ABI 调用它。核心封装 librime 会话、原生候选管线、进程内推理、AI 熔断和设置读写，Rime 是唯一数据源。
+Suzu 独立客户端的跨平台输入核心。平台前端（macOS 的 IMK、Windows 的 TSF 服务）只通过 [`include/suzu_core.h`](include/suzu_core.h) 的窄 C ABI 调用它。核心封装输入引擎、候选管线、进程内推理、AI 熔断和设置读写。
+
+输入引擎自己合并配置、读词典，不需要 librime。Android 把同一个引擎编进 `libsuzu_jni.so`，经 `src/mobile/` 的单会话接口调用，不经 C ABI。
 
 ## 构成
 
 产物是一个动态库，macOS 上是 `libsuzu_input_core.dylib`，Windows 上沿用旧文件名 `rime_llm.dll`，包含：
 
 - C ABI 的实现（`src/`）。
-- 原生候选管线（`src/native/`）：按键先经 Suzu 的处理器，再交给 Rime。候选由 Rime 的菜单经方案工具（`core/addons`）、最近使用和 AI 重排（`core/logic`）得出。方案里 Suzu 的组件与方案工具是占位组件 `suzu_native_*`，由打包脚本从 rime-suzu 的 `lua_*` 组件换成，列表下标不变。
+- 输入引擎的接入层（`src/hollow/`）：会话在 `core/session`，配置合并在 `core/config`，词图搜索在 `core/input`。用过的配置与词库变了会在后台重新准备，没有组字时换上。用户目录里的方案或词典用不了时，改用安装包自带的，修好后自动换回来。
 - 进程内推理核心 `core/runtime`，静态链入，含 llama.cpp。
-
-本库直接链接 librime 和 librime-octagram，不加载 librime-lua。原生管线用到 librime 的 C++ 接口，编译时要 librime 1.18.0 源码与 boost 1.92.0 的头文件。
 
 ## 目录结构
 
@@ -18,37 +18,22 @@ Suzu 独立客户端的跨平台输入核心。平台前端（macOS 的 IMK、Wi
 |---|---|
 | `include/suzu_core.h` | 对前端公开的 C ABI，唯一的公开头文件 |
 | `src/api/` | C ABI 的实现（`c_api.cpp`）、核心与会话的内部结构（`core_internal.h`）和事件投递队列 |
-| `src/rime/` | librime 后端：会话与按键（`rime_backend.cpp`）、快照组装、配置转 JSON、候选异常诊断。`rime_state.h` 是这几个文件共用的内部状态 |
-| `src/native/` | 原生候选管线：会话（`session.cpp`）、librime C++ 接口的适配（`rime_cxx.cpp`），Windows 上补 `rime.dll` 没导出的方法（`rime_win_compat.cpp`） |
+| `src/hollow/` | 输入引擎的接入层：后台准备与换上（`backend.cpp`）、入口（`entry.cpp`）、旧用户词库的导入（`legacy_db.cpp`，用只读的 `level_db.cpp` 读取，不改动原文件） |
+| `src/backend/` | C ABI 与输入引擎之间的接口（`core_backend.h`）、快照组装、误删词列表与内部状态 |
+| `src/native/` | 进程级初始化与推理后端的接入（`global_init.cpp`、`ai_link_inproc.cpp`） |
+| `src/mobile/` | Android 用的单会话接口（`host.h`）：整列候选、九键、部署与同步的通知 |
 | `src/ai/` | AI 熔断（`ai_breaker.cpp`）、推理后端（`inproc_backend.cpp`）和宿主上文推入（`ctxlink_host.cpp`，实现 `core/platform/ctxlink.h`） |
 | `src/settings/` | 设置读写（`suzu_settings_*`） |
 | `src/util/` | 最小 JSON 读写 |
 | `tests/` | ABI 冒烟、单元测试、熔断故障注入、端到端输入测试 |
 | `tests/replay/` | 无界面回放工具 `suzu_replay` 与对照脚本，见其 README |
-| `cmake/`、`scripts/` | librime 的查找与下载，原生管线头文件的下载 |
+| `cmake/` | Windows 上把进程代码页设为 UTF-8 的清单 |
 
-源码里的 `#include` 一律从 `src/` 写起，如 `#include "rime/rime_backend.h"`。推理核心的头文件从 `core/` 写起，如 `runtime/engine.h`。
+源码里的 `#include` 一律从 `src/` 写起，如 `#include "backend/core_backend.h"`。推理核心的头文件从 `core/` 写起，如 `runtime/engine.h`。
 
 ## 依赖
 
-| 依赖 | 版本 | 位置 |
-|---|---|---|
-| librime | 1.18.0（`1c0a468`），与 Android 端一致，支持多条整句候选 | `~/Dev/ime-deps/librime-1.18.0/dist` |
-| librime-octagram | 随 librime 发布包提供 | 同上，`lib/rime-plugins/` |
-| librime 源码与 boost 头文件 | librime 1.18.0 源码（Android 的 librime 子模块）、boost 1.92.0 | 默认用 `android/trime/app/src/main/jni/` 下的子模块，可用 `-DSUZU_RIME_SOURCE_DIR`、`-DSUZU_BOOST_SOURCE_DIR` 指定 |
-| llama.cpp | 与 `core/` 相同 | 见 `core/cmake/deps.cmake` |
-
-依赖根目录默认取环境变量 `IME_DEPS`，其次 `~/Dev/ime-deps`。librime 用脚本下载官方发布包并校验 sha256：
-
-```bash
-input-core/scripts/fetch_librime.sh
-```
-
-没有初始化 Android 子模块时，用脚本取原生管线要的头文件（Windows 用 `fetch_native_headers_win.ps1`），构建时加 `-DSUZU_BOOST_SOURCE_DIR=<依赖目录>/boost-1.92.0`：
-
-```bash
-input-core/scripts/fetch_native_headers.sh
-```
+只需要 llama.cpp，版本与查找方式见 `core/cmake/deps.cmake`。依赖根目录默认取环境变量 `IME_DEPS`，其次 `~/Dev/ime-deps`。
 
 ## 构建与测试
 
@@ -64,8 +49,6 @@ ctest --test-dir tmp/build-input-core
 
 | 选项 | 默认 | 说明 |
 |---|---|---|
-| `SUZU_INPUT_CORE_WITH_RIME` | `ON` | 链接 librime |
-| `SUZU_INPUT_CORE_WITH_AI` | `ON` | 链入推理核心与原生候选管线，需要 `WITH_RIME` |
 | `SUZU_INPUT_CORE_TESTS` | `ON` | 构建 ABI 冒烟测试、单元测试、熔断故障注入与端到端输入测试 |
 
 macOS 前端工程见 [`macos/`](../macos/README.md)，它用 `add_subdirectory` 引入本目录。
@@ -78,8 +61,8 @@ macOS 前端工程见 [`macos/`](../macos/README.md)，它用 `add_subdirectory`
 - 调用方传入的结构体首个字段是 `struct_size`。以后只在结构体末尾追加字段，主版本 `SUZU_CORE_ABI_VERSION` 不变。
 - 每次按键跨一次边界，返回一份不可变快照 `SuzuSnapshot`。快照是一整块内存，含上屏文字、预编辑、当前页候选和状态，用 `suzu_snapshot_release` 释放。`changed` 标出相对上一份快照变了哪几部分。
 - `SuzuCore` 的函数可在任意线程调用。同一个 `SuzuSession` 同一时刻只能有一个线程调用，`suzu_session_set_host_context` 例外，前端可以在读取宿主上文的后台线程上调用它。
-- 按键路径上只有 AI 重排的同步等待，受 40/70 ms 时限约束。模型加载、下载和读取宿主上文都不在按键路径上。
-- 设置函数 `suzu_settings_*` 只读写用户目录里的覆盖文件，不需要核心实例。设置 App 可以直接调用，不必启动 Rime。
+- 按键路径上只有 AI 重排的同步等待，受时限约束，见 [推理核心设计说明](../docs/design/core-design.md#22-每个请求都有时限)。模型加载、下载和读取宿主上文都不在按键路径上。
+- 设置函数 `suzu_settings_*` 只读写用户目录里的覆盖文件，不需要核心实例。设置 App 可以直接调用。
 
 ## AI 熔断
 
@@ -87,7 +70,7 @@ AI 出问题时，核心少发或停发模型请求，按纯 Rime 输入，打�
 
 | 情况 | 判断方法 | 处理 | 恢复 |
 |---|---|---|---|
-| 单次超时 | 一次打分或生成等满时限（40/70 ms） | 这次按键按 Rime 原序，只计数 | 下一次拿到结果就清零 |
+| 单次超时 | 一次请求等满时限 | 这次按键按 Rime 原序，只计数 | 下一次拿到结果就清零 |
 | 机器忙 | 连续 6 次超时，工作线程仍有进展 | 暂停模型请求与预解码，模型留在内存里。状态为 `SUZU_AI_BUSY` | 暂停 5 秒起，连续再忙就翻倍，最长 60 秒。暂停结束后的下一次请求是试探，拿到结果就恢复，又超时就进入下一档 |
 | 疑似停滞 | 超时时，正在算的任务已经 10 秒没有进展 | 关闭故障闸门，新请求立即返回，并取消该任务 | 任务退出后，下一次请求或输入框激活时解除闸门，先按最长一档暂停再试探。任务一直不退出就保持纯 Rime |
 | 崩溃（设置项 `suzu_ai/crash_breaker`，默认关） | 状态目录里的运行标记：AI 开着时写 `A`，关着写 `R`，`suzu_core_destroy` 写 `C`，`suzu_core_mark_planned_exit` 写 `P`。下次启动读到 `A` 记一次崩溃 | 连续 3 次后熔断，状态为 `SUZU_AI_TRIPPED` | 手动恢复，或换了新构建 |
@@ -111,17 +94,11 @@ AI 出问题时，核心少发或停发模型请求，按纯 Rime 输入，打�
 
 ## 设置读写
 
-`src/settings/settings.cpp` 与 rime-suzu 的 `tools/settings/suzu_settings.py` 用同一套文件约定，两边写出的 `suzu_settings.yaml` 逐字节相同，可以交替使用：
+设置由 `src/settings/settings.cpp` 读写：
 
-- 覆盖值写在 `suzu_settings.yaml`，`rime_ice.custom.yaml` 的 patch 末尾用 `__patch: suzu_settings:/patch?` 引用它。没有这一行时自动加上，原文件先备份成 `.bak-before-settings`。
+- 覆盖值写在用户目录的 `suzu_settings.yaml`，由方案直接引用，优先于 `rime_ice.custom.yaml` 里的同名设置。旧版在 `rime_ice.custom.yaml` 里加过的引用行会自动删除，原文件先备份成 `.bak-before-settings`。
 - 当前值依次取覆盖值、编译产物 `build/rime_ice.schema.yaml` 里的生效值、内置默认值。
-- 字段、范围和校验文案与 Python 版一致。写入后要重新部署才生效，由调用方调用 `suzu_core_deploy`。
-
-过渡期的 Python 设置页可以指向独立客户端的用户目录：
-
-```bash
-python3 tools/settings/suzu_settings.py --rime-dir <用户目录> --deploy-cmd "<部署命令>" --log-dir <日志目录>
-```
+- 写入前校验字段和范围，写入后自动生效。
 
 ## 测试
 
@@ -133,6 +110,6 @@ python3 tools/settings/suzu_settings.py --rime-dir <用户目录> --deploy-cmd "
 | `suzu_breaker_engine_test` | 接真实推理引擎，用故障注入模拟短时尖峰、持续高负载与恢复、可取消的停滞、取消失败且旧任务很晚才退出，以及退出时工作线程仍未返回。需要模型，没有时跳过 |
 
 ```bash
-SUZU_TEST_MODEL=~/Library/Rime/suzu.gguf SUZU_TEST_VOCAB=~/Library/Rime/suzu.vocab.txt \
+SUZU_TEST_MODEL=<模型.gguf> SUZU_TEST_VOCAB=<词表.vocab.txt> \
   ctest --test-dir tmp/build-input-core --output-on-failure
 ```

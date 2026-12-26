@@ -1,12 +1,17 @@
 #pragma once
 
 // 候选框外观（suzu_appearance.json）的解析，不依赖窗口和绘制，单测直接用。
-// 字段约定见 memdb-docs 的 ime/tasks/2026-12-18-windows-appearance-gallery-task.md 附录。
+// 字段约定见 core/render/src/appearance/README.md。
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
+
+#include "suzu/render/display_list.h"
+#include "suzu/render/stroke.h"
+#include "suzu/render/types.h"
 
 namespace suzu::win::tip {
 
@@ -44,6 +49,15 @@ struct FramePart {
 // suzu_appearance.json 的内容。尺寸单位是 96 DPI 下的像素，取值范围与服务端校验一致。
 // 各项含义与 Mac 的 AppearanceSettings 相同：item_padding_x 是候选左右留白之和，
 // corner_radius 同时用于面板和高亮块。颜色一律是 0xRRGGBBAA。
+struct TextGlow {
+  bool on = false;
+  uint32_t color = 0;
+  float size = 4.0f;      // 96 DPI 像素
+  float strength = 1.0f;  // 超过 1 的部分再叠一层
+  bool operator==(const TextGlow& o) const { return on == o.on && color == o.color && size == o.size && strength == o.strength; }
+};
+enum class GlowText { kText, kLabel, kComment, kMarker, kPager };
+
 struct AppearanceConfig {
   bool vertical = false;
   float font_size = 16.0f;
@@ -67,6 +81,12 @@ struct AppearanceConfig {
   float panel_padding_x = 8.0f;
   float panel_padding_y = 7.0f;
   bool show_pagination = true;
+  // 翻页箭头。没有单独设置时（字号、字重 0，间距 -1，没有颜色）跟随序号，间距按箭头本身的宽度留
+  float pager_font_size = 0.0f;
+  int pager_font_weight = 0;
+  float pager_spacing = -1.0f;
+  bool has_pager_color = false;
+  uint32_t pager_color = 0;
   bool show_ai_badge = true;
   bool has_ai_badge_color = false;
   uint32_t ai_badge_color = 0;
@@ -86,6 +106,12 @@ struct AppearanceConfig {
   float border_right = 0.0f;
   float border_bottom = 0.0f;
   float border_left = 0.0f;
+  // 四边、四角各画各的。关着时只有四边粗细，角上逐渐收细（旧样式）
+  bool border_segmented = false;
+  suzu::render::SegmentedStroke border_segments{};
+  // 选中框的描边
+  uint32_t highlight_border_color = 0x0F6CBDFF;
+  suzu::render::SegmentedStroke highlight_border{};
 
   ShadowMode shadow_mode = ShadowMode::kSystem;
   ShadowStyle shadow{};
@@ -96,6 +122,20 @@ struct AppearanceConfig {
   float badge_scale = 1.0f;
   float badge_offset_x = 0.0f;
   float badge_offset_y = 0.0f;
+  float badge_stroke = 1.0f;   // 线宽，相对默认的倍数
+
+  // 每种文字和容器单独设的基础属性，直接用排版的字段，默认都是跟随。只看 ParseAppearanceJson 里填的那些
+  suzu::render::Appearance own{};
+  std::array<std::wstring, 6> role_fonts;   // 按 TextRole，空为跟随 font_family
+  bool has_marker_color = false;
+  uint32_t marker_color = 0;
+  bool has_preedit_color = false;
+  uint32_t preedit_color = 0;
+  // 文字背后的光：哪种文字、是否选中（箭头是翻不动）。跟随关系在读取时已经算好
+  std::array<std::array<TextGlow, 2>, 5> glows{};
+  const TextGlow& Glow(GlowText which, bool active) const { return glows[static_cast<size_t>(which)][active ? 1 : 0]; }
+  bool has_disabled_pager_color = false;
+  uint32_t disabled_pager_color = 0;
 
   // 个性装饰，关闭时不画也不读图片
   bool decorations_enabled = false;
@@ -127,6 +167,23 @@ struct AppearanceConfig {
   // 实际生效的每块摆法：整图模式下八块都取 frame_scale、frame_edge、frame_pixelated
   std::array<FramePart, kFramePieceCount> frame_parts;
 
+  // 场景主题的文件名（不含 .json），空为普通样式。启用后底板、描边和投影由场景决定
+  std::string scene_theme;
+  bool scene_custom_colors = false;  // 用下面的自定义配色覆盖场景自己的颜色
+  float scene_light = 1.0f;
+  float scene_shadow = 1.0f;
+  float scene_speed = 1.0f;
+
+  // Render Core 实验管线字段（向后兼容，默认关闭）
+  std::string render_template;      // "", "classic", "pill", "card_grid", "minimal_inline"
+  bool has_panel_gradient = false;
+  uint32_t panel_gradient_end = 0;
+  float panel_gradient_angle = 135.0f;
+  bool has_highlight_gradient = false;
+  uint32_t highlight_gradient_end = 0;
+  float highlight_gradient_angle = 0.0f;
+  bool glass_sheen = false;
+
   // 上、右、下、左四边实际的描边粗细
   void BorderInsets(float& top, float& right, float& bottom, float& left) const noexcept;
   bool HasBorder() const noexcept;
@@ -139,8 +196,8 @@ struct AppearanceConfig {
 // "#RRGGBB"（不透明）或 "#RRGGBBAA" → 0xRRGGBBAA
 bool ParseHexColor(std::string_view s, uint32_t& out) noexcept;
 
-// 逐项读取，缺的键和格式不对的键保留 cfg 里的值（默认值），越界的数收进范围。
-// other_* 键（另一套基础样式）只供设置程序互换，这里不读。
+// 读一整份外观：缺的键和格式不对的键取默认值，越界的数收进范围，规则在共享外观配置里（core/render/include/suzu/appearance）。
+// other_* 键是旧版留下的另一套基础样式，这里不读。
 // 文件不是一个完整的 JSON 对象时返回 false（例如正被改写），调用方保留上一次的外观。
 bool ParseAppearanceJson(const std::string& json, AppearanceConfig& cfg);
 

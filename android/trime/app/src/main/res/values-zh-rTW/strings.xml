@@ -10,8 +10,6 @@
     <string name="app_name_release">suzu-ime</string>
     <string name="app_name_debug">suzu-ime（除錯）</string>
     <!-- Preference settings -->
-    <string name="librime_version">RIME 版本</string>
-    <string name="opencc_version">OpenCC 版本</string>
     <string name="current_version">當前版本</string>
     <string name="license">許可證</string>
     <string name="build_info_format">建構者：%1$s\n建構 Git 雜湊值：%2$s\n建構時間：%3$s</string>
@@ -35,11 +33,9 @@
     <string name="popup_on_key_press">按鍵時彈出顯示字符</string>
     <string name="expand_keypress_area_to_edge">將按鍵範圍擴展至邊緣</string>
     <string name="use_soft_cursor">預編輯區使用插入符號（^）</string>
-    <string name="deploy">部署</string>
     <string name="sync_user_data_immediately">立即同步使用者資料</string>
     <string name="reset_success">回廠成功</string>
     <string name="reset_failure">回廠失敗</string>
-    <string name="deploy_progress">正在部署…</string>
     <string name="other_ime">其他輸入法</string>
     <string name="ui_mode">設定頁主題</string>
     <string name="advanced">進階與診斷</string>
@@ -57,11 +53,10 @@
     <string name="clipboard_output_rules">剪貼簿過濾規則</string>
     <string name="clipboard_suggestion">顯示剪貼簿建議</string>
     <string name="clipboard_suggestion_timeout">剪貼簿項目逾時</string>
-    <string name="deploy_finish">部署完成</string>
     <string name="open_source_licenses">開放源代碼軟體許可</string>
     <string name="system_default">系統預設</string>
     <string name="key_swipe_travel">觸發滑動手勢的最短距離</string>
-    <string name="trime_app_slogan">基於同文輸入法</string>
+    <string name="ime_subtype_label">中文拼音</string>
     <string name="custom_sound_effect_name">自訂按鍵音效</string>
     <string name="setup__next">下一步</string>
     <string name="done">完成</string>
@@ -209,8 +204,8 @@
     <string name="top_left">左上</string>
     <string name="top_right">右上</string>
     <string name="candidates_window_position">候選詞視窗位置</string>
-    <string name="deploy_failure">部署失敗</string>
-    <string name="view_deploy_failure_log">部署失敗。點此檢視錯誤日誌。</string>
+    <string name="deploy_failure">無法套用變更</string>
+    <string name="view_deploy_failure_log">點按查看錯誤記錄</string>
     <string name="hide_input_bar">隱藏輸入工具欄</string>
     <string name="hide_key_symbol">隱藏按鍵符號</string>
     <string name="hide_key_hint">隱藏按鍵註解</string>
@@ -328,12 +323,7 @@
     <string name="suzu_setup_optional_step">第 %1$d 步（選用）</string>
     <string name="suzu_setup_model_hint">Suzu 模型依上文調整候選順序。從 Hugging Face 下載，約 %1$d MB。</string>
     <string name="suzu_setup_model_picker">評分模型</string>
-    <string name="suzu_setup_grammar_hint">萬象 LTS 語法模型協助整句選字。下載約 %1$d MB，建議使用 Wi-Fi。</string>
     <string name="suzu_grammar_lts_name">萬象 LTS</string>
-    <string name="suzu_grammar_available">點按下載萬象 LTS（約 %1$d MB），或匯入本機檔案。</string>
-    <string name="suzu_grammar_installed">目前模型：%1$s\n點按可刪除。</string>
-    <string name="suzu_grammar_download_lts">下載萬象 LTS（約 %1$d MB）</string>
-    <string name="suzu_grammar_metadata_unavailable">無法取得萬象 LTS 的驗證資訊。請重試，或選擇已下載的檔案。</string>
     <string name="suzu_setup_ai_needs_model">啟動 AI 服務前須下載 Suzu 模型。</string>
     <string name="suzu_setup_ai_app">點按下方按鈕啟動 AI 服務，無需 Shizuku。</string>
     <string name="suzu_setup_ai_ready">Shizuku 已就緒，點選下方按鈕啟動 AI 服務。手機重新啟動後，須先重新啟動 Shizuku。</string>
@@ -358,10 +348,14 @@
     <string name="suzu_pleroma_intro_title">新功能：聯合推理</string>
     <string name="suzu_pleroma_intro_message">兩個模型按權重一起給候選打分，可按日常口語、正式表達、遊戲、技術等場景選擇組合。模型在本機執行，用到時再下載。</string>
     <string name="suzu_pleroma_intro_open">前往模型與推理</string>
+    <string name="suzu_maintenance">維護工具</string>
+    <string name="suzu_rebuild_index">重建索引</string>
+    <string name="suzu_rebuild_index_summary">重新建立詞庫索引，保留已學詞和設定。</string>
+    <string name="suzu_rebuild_index_done">詞庫索引已重建</string>
+    <string name="suzu_rebuild_index_failed">詞庫索引重建失敗</string>
     <string name="suzu_cat_setup">使用引導</string>
     <string name="suzu_reopen_setup">重新開啟使用引導</string>
-    <string name="suzu_reopen_setup_summary">重新設定鍵盤、輸入方案和推理模式</string>
-    <string name="suzu_setup_inference_hint">新增聯合推理：兩個模型按權重一起打分，可按使用情境選組合。模型都在本機執行，不下載也能輸入。</string>
+    <string name="suzu_setup_inference_hint">模型都在本機執行，不下載也能輸入。</string>
     <string name="suzu_setup_inference_needs">需下載約 %1$d MB。</string>
     <string name="suzu_setup_inference_ready">模型已下載。</string>
     <string name="suzu_use">使用</string>
@@ -370,36 +364,29 @@
     <string name="suzu_start_ai">啟動 AI 服務</string>
     <string name="suzu_grant_permission">授予權限</string>
     <string name="suzu_open_shizuku">開啟 Shizuku</string>
-    <string name="suzu_choose_downloaded_file">選擇已下載的檔案</string>
     <string name="suzu_current_color">配色：%1$s</string>
     <string name="suzu_features">AI 與排序</string>
     <string name="suzu_fuzzy">模糊音</string>
     <string name="suzu_fuzzy_ai">AI 模糊音增強</string>
-    <string name="suzu_fuzzy_ai_summary">開啟時把預設扣分 3 改為 2，關閉時把 2 改回 3；在「排序參數」中自訂的其他扣分不受影響。</string>
-    <string name="suzu_fuzzy_pending">已儲存，等待重新部署…</string>
-    <string name="suzu_fuzzy_deploying">正在重新部署…</string>
+    <string name="suzu_fuzzy_ai_summary">識別下面選取的模糊音。</string>
     <string name="suzu_sp_full">全拼</string>
     <string name="suzu_sp_double">雙拼</string>
     <string name="suzu_sp_t9">九鍵</string>
     <string name="suzu_sp_scheme">雙拼方案</string>
-    <string name="suzu_sp_pending">重新部署後生效</string>
-    <string name="suzu_sp_pending_action">點按立即部署</string>
-    <string name="suzu_fuzzy_retry">重新部署失敗，點按重試。</string>
+    <string name="suzu_fuzzy_retry">變更未生效，點按重試</string>
     <string name="suzu_ranking">排序參數</string>
     <string name="suzu_cat_long_sentence">整句輸入</string>
     <string name="suzu_rank_typo">誤觸糾錯</string>
-    <string name="suzu_rank_typo_summary">誤觸相鄰按鍵或把相鄰字母打反時，AI 會結合語境判斷並優先顯示更合理的糾錯結果。</string>
+    <string name="suzu_rank_typo_summary">按到相鄰鍵或字母打反時，結合語境給出糾正。</string>
     <string name="suzu_rank_lattice_async">長句非同步補刷</string>
-    <string name="suzu_rank_lattice_async_summary">長句的整句候選在時限內沒算完時，背景繼續計算，算完後自動重新整理候選。</string>
+    <string name="suzu_rank_lattice_async_summary">長句候選來不及顯示時，稍後自動補上。</string>
     <string name="suzu_rank_stick">前綴穩定性</string>
     <string name="suzu_rank_stick_summary">數值越大，連續輸入時首選候選的前段越穩定。0 為關閉。</string>
     <string name="suzu_rank_long_keep">長句候選上限</string>
-    <string name="suzu_rank_long_keep_summary">限制 6 字以上的整句候選數量，包含 6 字。設為 0 時不限。</string>
+    <string name="suzu_rank_long_keep_summary">6 字以上（含 6 字）的整句候選最多顯示幾條。0 為不限。</string>
     <string name="suzu_cat_candidates">候選顯示</string>
     <string name="suzu_rank_emoji_defer">Emoji 推遲位置</string>
-    <string name="suzu_rank_emoji_defer_summary">將 Emoji 排在指定數量的文字候選之後，設為 0 時不調整位置。</string>
-    <string name="suzu_rank_fuzzy_penalty">模糊音候選扣分</string>
-    <string name="suzu_rank_fuzzy_penalty_summary">預設 3。數值越小，模糊音候選越靠前。設為 0 只關閉扣分，保留模糊音比對。</string>
+    <string name="suzu_rank_emoji_defer_summary">排在幾個文字候選之後。0 為不調整。</string>
     <string name="suzu_module_status">功能狀態</string>
     <string name="suzu_pin_word">置頂</string>
     <string name="suzu_unpin_word">取消置頂</string>
@@ -409,12 +396,9 @@
     <string name="suzu_unmark_word">取消降低排序</string>
     <string name="suzu_word_marked">之後排在同組候選末尾：%1$s</string>
     <string name="suzu_word_unmarked">已取消降低排序：%1$s</string>
-    <string name="suzu_file_unreadable">無法讀取檔案，請重新選擇。</string>
-    <string name="suzu_grammar_file_required">請選擇副檔名為 .gram 的語法模型檔案。</string>
-    <string name="suzu_grammar_file_too_small">檔案過小，無法作為語法模型使用，請選擇完整檔案。</string>
     <string name="suzu_file_save_failed">無法儲存檔案，請檢查儲存空間後重試。</string>
     <string name="suzu_download_http_error">下載請求失敗（HTTP %1$d），請稍後重試。</string>
-    <string name="suzu_file_checksum_failed">檔案驗證失敗，請重新下載。若仍失敗，可能是來源檔案已更新。</string>
+    <string name="suzu_file_checksum_failed">下載的檔案不完整，請重新下載。</string>
     <string name="models">模型與推理</string>
     <string name="based_on_trime">基於同文輸入法（Trime）</string>
     <string name="suzu_update_check">檢查更新</string>
@@ -478,7 +462,6 @@
     <string name="setup_pinyin_hint">點選「雙拼」可選擇具體方案。之後也可以在「%1$s」中變更。</string>
     <string name="setup_pinyin_retry">無法載入輸入方案，點選重試。</string>
     <string name="setup_title_model">選擇推理模式</string>
-    <string name="setup_title_grammar">下載語法模型</string>
     <string name="setup_title_ai">啟動 AI 服務</string>
     <string name="suzu_backend_app">應用內推理</string>
     <string name="suzu_backend_app_summary">預設方式，無需 Shizuku，由系統管理推理程序</string>
@@ -522,9 +505,14 @@
     <string name="suzu_inference_mode">推理方式</string>
     <string name="suzu_ai_inference_mode">AI 推理方式</string>
     <string name="suzu_cat_grammar">語法模型</string>
-    <string name="suzu_grammar_title">永珍語法模型</string>
+    <string name="suzu_grammar_title">萬象語法模型</string>
+    <string name="suzu_grammar_enabled_size">%1$d MB · 已啟用</string>
+    <string name="suzu_grammar_disabled_size">%1$d MB · 已停用</string>
+    <string name="suzu_grammar_retired">經過實驗發現，萬象對於 Suzu 來說已無收益，可安全移除。</string>
+    <string name="suzu_grammar_keep">保留</string>
+    <string name="suzu_grammar_remove">移除</string>
     <string name="suzu_grammar_switch_failed">無法切換語法模型，請稍後重試</string>
-    <string name="suzu_redeploy_failed">重新部署失敗，重啟輸入法後生效</string>
+    <string name="suzu_redeploy_failed">變更未生效</string>
     <string name="suzu_cat_storage">儲存</string>
     <string name="suzu_manage_models">管理已下載的模型</string>
     <string name="suzu_model_name">Suzu 模型</string>
@@ -537,9 +525,6 @@
     <string name="suzu_model_card_missing">Suzu 模型 · 未安裝，AI 重排已關閉</string>
     <string name="suzu_model_none">尚未選擇模型</string>
     <string name="suzu_choose_model_download">選擇模型並下載</string>
-    <string name="suzu_grammar_switch_summary">改善整句組詞效果</string>
-    <string name="suzu_downloading_tap_cancel">正在下載 %1$d%%（%2$d / %3$d MB），點按取消</string>
-    <string name="suzu_download_failed_retry">下載失敗：%1$s\n點按重試</string>
     <string name="suzu_no_models">還沒有下載模型</string>
     <string name="suzu_models_count">%1$d 個模型</string>
     <string name="suzu_models_partial">%1$s，%2$d 項未下載完</string>
@@ -554,12 +539,10 @@
     <string name="suzu_no_models_period">還沒有下載模型。</string>
     <string name="suzu_delete_title">刪除 %1$s？</string>
     <string name="suzu_delete_model_message">刪除後將關閉 AI 重排。</string>
-    <string name="suzu_delete_grammar_message">刪除後，整句選字將停用語法模型。</string>
+    <string name="suzu_delete_grammar_message">Suzu 不再提供這個模型的下載。</string>
     <string name="suzu_delete">刪除</string>
-    <string name="suzu_f_stage2">長句巢狀推理</string>
-    <string name="suzu_f_stage2_summary">將前段推理結果納入上文，對剩餘拼音進行二次推理，補充更符合語境的整句候選。</string>
     <string name="suzu_f_generate">AI 候選生成</string>
-    <string name="suzu_f_generate_summary">輸入簡拼時，透過模型補充原有候選中未出現的詞語。</string>
+    <string name="suzu_f_generate_summary">輸入簡拼時，補充候選裡沒有的詞。</string>
     <string name="suzu_f_fixhint">選錯修正提示</string>
     <string name="suzu_f_fixhint_summary">停頓後在工具欄提示“A → B”，點按才替換</string>
     <string name="suzu_f_cursor">游標換詞</string>
@@ -567,7 +550,7 @@
     <string name="suzu_f_predict">聯想 · 實驗性</string>
     <string name="suzu_f_predict_summary">上屏後在候選欄推薦接下來可能輸入的詞，點按即可上屏</string>
     <string name="suzu_f_recent">最近使用優先</string>
-    <string name="suzu_f_recent_summary">最近上屏過的詞排得更靠前</string>
+    <string name="suzu_f_recent_summary">關閉後不再記錄最近用過的詞。</string>
     <string name="suzu_f_pairs">個人詞對</string>
     <string name="suzu_f_pairs_summary">常用的前後搭配再次出現時優先</string>
     <string name="suzu_f_corr">糾錯記憶</string>
@@ -584,11 +567,7 @@
     <string name="suzu_grammar_short">語法模型</string>
     <string name="suzu_fix_pause_label">停頓時間（秒）：%1$s</string>
     <string name="suzu_seconds">%1$s 秒</string>
-    <string name="suzu_mig_interrupted">資料合併連續 2 次中斷，已暫停自動重試</string>
-    <string name="suzu_mig_prepare_failed">無法準備舊資料，請在功能狀態頁安排重試</string>
-    <string name="suzu_mig_backup_failed">無法備份舊詞庫，請檢查儲存空間後重試</string>
     <string name="suzu_mig_merge_failed">舊詞庫合併失敗，已保留原資料</string>
-    <string name="suzu_mig_check_failed">合併後有 %1$d 條記錄，與原詞庫最多的 %2$d 條相比未透過核對</string>
     <string name="suzu_setup_ai_failed">AI 未能啟動：%1$s</string>
     <string name="suzu_dict_url_unsupported">詞庫下載地址不受支援</string>
     <string name="suzu_dict_redirect_unsupported">詞庫下載跳轉地址不受支援</string>
@@ -750,9 +729,9 @@
     <string name="suzu_udict_name">詞庫名稱</string>
     <string name="suzu_udict_mode">排序策略</string>
     <string name="suzu_udict_mode_supplement">補充</string>
-    <string name="suzu_udict_mode_supplement_desc">只加入新詞，不改變內建詞庫已有詞的順序。</string>
+    <string name="suzu_udict_mode_supplement_desc">只加入新詞，不改變已有詞的順序。</string>
     <string name="suzu_udict_mode_common">常用</string>
-    <string name="suzu_udict_mode_common_desc">按常用詞排序，與內建詞庫重複的詞也會靠前。</string>
+    <string name="suzu_udict_mode_common_desc">與內建詞庫重複的詞也會靠前。</string>
     <string name="suzu_udict_analysis">詞條分析</string>
     <string name="suzu_udict_total">詞條總數</string>
     <string name="suzu_udict_certain">已確定讀音</string>
@@ -760,11 +739,10 @@
     <string name="suzu_udict_no_reading">無法補全讀音（不匯入）</string>
     <string name="suzu_udict_pending">讀音處理</string>
     <string name="suzu_udict_pending_skip">跳過待確認詞條</string>
-    <string name="suzu_udict_pending_skip_desc">僅匯入讀音已確定的詞條。</string>
     <string name="suzu_udict_pending_include">使用自動推斷的讀音</string>
-    <string name="suzu_udict_pending_include_desc">匯入全部詞條，部分讀音可能不準確。</string>
+    <string name="suzu_udict_pending_include_desc">部分讀音可能不準確。</string>
     <string name="suzu_udict_pending_review">手動校對讀音</string>
-    <string name="suzu_udict_pending_review_desc">先匯入讀音已確定的詞條，再逐條校對其餘詞條。</string>
+    <string name="suzu_udict_pending_review_desc">先匯入讀音已確定的，其餘逐條校對。</string>
     <string name="suzu_udict_will_import">將匯入 %1$s 條詞條</string>
     <string name="suzu_udict_import_confirm">匯入</string>
     <string name="suzu_udict_reading_file">正在讀取詞庫…</string>
@@ -784,12 +762,12 @@
     <string name="suzu_udict_low_not_imported">%1$s（未匯入）</string>
     <string name="suzu_udict_low_inferred">%1$s（按推斷讀音匯入）</string>
     <string name="suzu_udict_delete_title">刪除詞庫「%1$s」？</string>
-    <string name="suzu_udict_delete_message">只想暫時不用時，關閉開關即可。刪除後要用需重新匯入原檔案。</string>
+    <string name="suzu_udict_delete_message">再次使用需要重新匯入原檔案。</string>
     <string name="suzu_udict_review_title">校對讀音</string>
     <string name="suzu_udict_review_subtitle">%1$s · 待讀音確認 %2$s 條</string>
     <string name="suzu_udict_review_search">搜尋詞或拼音</string>
     <string name="suzu_udict_review_more">載入更多</string>
-    <string name="suzu_udict_review_hint">修改讀音後按 Enter 確認，音節之間用空格分隔。</string>
+    <string name="suzu_udict_review_hint">音節用空格分隔，按 Enter 確認。</string>
     <string name="suzu_udict_review_accept_all">全部使用推斷讀音</string>
     <string name="suzu_udict_review_empty">沒有待確認的讀音。</string>
     <string name="suzu_udict_src_file">原有讀音</string>
@@ -830,7 +808,7 @@
     <string name="suzu_pleroma_model_b">協同模型</string>
     <string name="suzu_pleroma_weight">組合權重</string>
     <string name="suzu_pleroma_weight_summary">%1$d%% : %2$d%%</string>
-    <string name="suzu_pleroma_weight_message">組合預設的預設值已分別調校，不建議手動更改。</string>
+    <string name="suzu_pleroma_weight_message">已針對組合調校，一般不用改。</string>
     <string name="suzu_pleroma_presets">組合預設</string>
     <string name="suzu_pleroma_unset">未選擇</string>
     <string name="suzu_pleroma_missing_file">模型庫裡缺少檔案</string>
@@ -851,8 +829,8 @@
     <string name="suzu_deleted_refresh">重新整理</string>
     <string name="suzu_deleted_count_all">共 %1$d 條</string>
     <string name="suzu_deleted_count_matched">符合 %1$d / %2$d 條</string>
-    <string name="suzu_deleted_readonly_all">目前使用者詞庫為唯讀，僅可檢視，無法恢復詞條。</string>
-    <string name="suzu_deleted_readonly_partial">部分使用者詞庫為唯讀，對應詞條暫不可恢復。</string>
+    <string name="suzu_deleted_readonly_all">使用者詞庫為唯讀，無法恢復。</string>
+    <string name="suzu_deleted_readonly_partial">部分使用者詞庫為唯讀，其中的詞無法恢復。</string>
     <string name="suzu_deleted_empty">沒有可恢復的已刪除詞條。</string>
     <string name="suzu_deleted_no_match">沒有找到符合的詞條。</string>
     <string name="suzu_deleted_restore">恢復</string>
@@ -865,11 +843,12 @@
     <string name="suzu_sync_this_device">本機</string>
     <string name="suzu_sync_not_running">同步服務沒能啟動</string>
     <string name="suzu_sync_nearby">附近的裝置</string>
-    <string name="suzu_sync_searching">正在尋找附近的裝置…</string>
+    <string name="suzu_sync_searching">正在等待附近的裝置…</string>
     <string name="suzu_sync_pairing">正在連線…</string>
     <string name="suzu_sync_now">立即同步</string>
     <string name="suzu_sync_running">正在同步…</string>
     <string name="suzu_sync_connect">正在連線…</string>
+    <string name="suzu_engine_preparing">正在準備詞庫，輸入的字稍後出現</string>
     <string name="suzu_sync_prepare">正在準備資料…</string>
     <string name="suzu_sync_transfer">正在傳輸…</string>
     <string name="suzu_sync_merge">正在合併資料…</string>
@@ -879,26 +858,28 @@
     <string name="suzu_sync_last_failed">上次同步失敗（%1$s）：%2$s</string>
     <string name="suzu_sync_offline">不在附近</string>
     <string name="suzu_sync_userdb">同步詞頻</string>
-    <string name="suzu_sync_userdb_summary">合併兩台裝置的使用者詞典</string>
     <string name="suzu_sync_config">同步設定</string>
     <string name="suzu_sync_forget">解除配對</string>
     <string name="suzu_sync_forget_confirm">之後與「%1$s」不再同步，要同步得重新配對。</string>
-    <string name="suzu_sync_pair_message">請確認 %1$s 上顯示的配對碼一致。\n兩台裝置均確認後即可完成配對。</string>
+    <string name="suzu_sync_pair_message">請核對 %1$s 上的配對碼是否一致，兩邊都要確認。</string>
     <string name="suzu_sync_pair_confirm">確認配對</string>
     <string name="suzu_sync_pair_failed">配對沒有完成：%1$s</string>
     <string name="suzu_sync_done">同步完成</string>
     <string name="suzu_sync_failed">同步失敗：%1$s</string>
-    <string name="suzu_sync_permission">需要「附近裝置」權限才能找到同一網路裡的裝置</string>
+    <string name="suzu_sync_permission">Suzu 用藍牙連線你的其他裝置，需要「附近的裝置」權限（Android 11 及更早為位置權限）</string>
     <string name="suzu_sync_permission_grant">授予權限</string>
-    <string name="suzu_sync_search_again">重新尋找</string>
-    <string name="suzu_sync_none_found">沒有找到其他裝置</string>
+    <string name="suzu_sync_permission_settings">前往系統設定授予權限</string>
+    <string name="suzu_sync_location_off">定位已關閉，點按開啟</string>
+    <string name="suzu_sync_location_off_summary">Android 11 及更早要開啟定位才能找到藍牙裝置</string>
+    <string name="suzu_sync_bluetooth_off">藍牙已關閉，點按開啟</string>
+    <string name="suzu_sync_bluetooth_unsupported">這台裝置不支援藍牙同步</string>
     <string name="suzu_sync_device_name">裝置名稱</string>
     <string name="suzu_sync_paired">已配對的裝置</string>
     <string name="suzu_sync_pair">配對</string>
     <string name="suzu_sync_just_now">剛剛</string>
-    <string name="suzu_sync_footer">配對時，請在兩台裝置上開啟「同步與遷移」頁面。</string>
+    <string name="suzu_sync_footer">兩台裝置都要使用 3.0 或更高版本，並開啟同步頁面，離開後會中斷連線。</string>
     <string name="suzu_sync_nearby_switch">發現附近的裝置</string>
-    <string name="suzu_sync_nearby_switch_summary">關閉後不尋找附近的裝置，本機也不會被發現</string>
+    <string name="suzu_sync_nearby_switch_summary">透過藍牙連線，不需要網路。關閉後本機不會被發現</string>
     <string name="suzu_sync_pair_title">確認配對碼</string>
     <string name="suzu_sync_migration">遷移</string>
     <string name="suzu_sync_pick_host">與 %1$s 配對</string>
@@ -908,11 +889,10 @@
     <string name="suzu_sync_peer_host_summary">接收對方的設定</string>
     <string name="suzu_sync_paired_empty">尚無已配對的裝置</string>
     <string name="suzu_sync_cold">同步小黑屋</string>
-    <string name="suzu_sync_cold_summary">合併刪詞、隱藏與置頂記錄</string>
+    <string name="suzu_sync_cold_summary">包括刪詞、隱藏與置頂</string>
     <string name="suzu_sync_recent">同步最近用詞</string>
     <string name="suzu_sync_mapping">同步候選映射</string>
-    <string name="suzu_sync_recent_summary">合併兩台裝置的近期用詞</string>
-    <string name="suzu_sync_mapping_summary">雙向合併，刪除的映射也會同步</string>
+    <string name="suzu_sync_mapping_summary">刪除的映射也會同步</string>
     <string name="suzu_sync_options">同步選項</string>
     <string name="suzu_sync_opt_userdb">詞頻</string>
     <string name="suzu_sync_opt_cold">小黑屋</string>
@@ -923,5 +903,79 @@
     <string name="suzu_sync_config_send_to">同步設定到對方</string>
     <string name="suzu_sync_config_host_summary">本機是主機，本機的設定會整份覆蓋 %1$s</string>
     <string name="suzu_sync_config_client_summary">由主機 %1$s 決定，開啟時它的設定會覆蓋本機</string>
-    <string name="suzu_sync_no_address">不知道對方的位址，請開啟「發現附近的裝置」尋找一次</string>
+    <string name="suzu_sync_not_nearby">對方不在附近，請確認兩台裝置都是 3.0 或更高版本，並開啟了同步頁面</string>
+    <string name="suzu_personal_words">個人詞彙系統</string>
+    <string name="suzu_learned_tab_auto">自動學習</string>
+    <string name="suzu_learned_switch">動態個人詞彙系統</string>
+    <string name="suzu_learned_switch_summary">自動記住常連著打的詞，僅存本機。</string>
+    <string name="suzu_learned_words">已學習詞彙</string>
+    <string name="suzu_learned_manage">檢視與管理詞彙</string>
+    <string name="suzu_learned_count_today">今天學習次數</string>
+    <string name="suzu_learned_count_week">最近 7 天次數</string>
+    <string name="suzu_learned_trend">近 30 天學習趨勢</string>
+    <string name="suzu_learned_calendar">學習日曆</string>
+    <string name="suzu_learned_chart">每天的學習次數</string>
+    <string name="suzu_learned_chart_hint">點選某一天，檢視當天學習的詞彙</string>
+    <string name="suzu_learned_times">學習 %1$s 次</string>
+    <string name="suzu_learned_no_record">無記錄</string>
+    <string name="suzu_learned_streak">連續活躍</string>
+    <string name="suzu_learned_peak">單日峰值</string>
+    <string name="suzu_learned_average">活躍日均</string>
+    <string name="suzu_learned_n_days">%1$d 天</string>
+    <string name="suzu_learned_n_times">%1$s 次</string>
+    <string name="suzu_learned_active_days">累計活躍 %1$d 天</string>
+    <string name="suzu_learned_total">累計 %1$s 次</string>
+    <string name="suzu_learned_empty_short">暫無學習記錄</string>
+    <string name="suzu_learned_today">今天</string>
+    <string name="suzu_learned_yesterday">昨天</string>
+    <string name="suzu_learned_day_unknown">日期未知</string>
+    <string name="suzu_learned_month_day">%1$d月%2$d日</string>
+    <string name="suzu_learned_year_month_day">%1$d年%2$d月%3$d日</string>
+    <string name="suzu_learned_all_days">全部日期</string>
+    <string name="suzu_learned_recent_days">最近 %1$d 天</string>
+    <string name="suzu_learned_day_with_count">%1$s（%2$s 條）</string>
+    <string name="suzu_learned_search">搜尋詞彙或拼音</string>
+    <string name="suzu_learned_filter_date">按日期篩選</string>
+    <string name="suzu_learned_sort">排序方式</string>
+    <string name="suzu_learned_sort_recent">最近學習</string>
+    <string name="suzu_learned_sort_count">學習次數</string>
+    <string name="suzu_learned_select">多選</string>
+    <string name="suzu_learned_select_all">全選</string>
+    <string name="suzu_learned_selected">已選 %1$s 條</string>
+    <string name="suzu_learned_delete">刪除</string>
+    <string name="suzu_learned_delete_selected">刪除所選</string>
+    <string name="suzu_learned_delete_n">刪除 %1$s 條詞彙？</string>
+    <string name="suzu_learned_delete_message">刪除後不再出現，也不會再自動學習。</string>
+    <string name="suzu_learned_clear">清空詞彙…</string>
+    <string name="suzu_learned_clear_title">清空已學習詞彙？</string>
+    <string name="suzu_learned_clear_message">學習記錄也會一併清空，無法復原，之後會重新學習。候選映射不受影響。</string>
+    <string name="suzu_learned_clear_confirm">清空</string>
+    <string name="suzu_learned_change_failed">變更沒有儲存成功</string>
+    <string name="suzu_learned_load_failed">讀取已學習詞彙失敗</string>
+    <string name="suzu_learned_empty">還沒有學到詞彙。經常連著打的內容會出現在這裡。</string>
+    <string name="suzu_learned_no_match">沒有找到相符的詞彙</string>
+    <string name="suzu_learned_replaced">這一天只保留了學習次數，詞彙已被後來學習的內容取代。</string>
+    <string-array name="suzu_learned_weekdays">
+        <item>一</item>
+        <item>二</item>
+        <item>三</item>
+        <item>四</item>
+        <item>五</item>
+        <item>六</item>
+        <item>日</item>
+    </string-array>
+    <string-array name="suzu_learned_months">
+        <item>1月</item>
+        <item>2月</item>
+        <item>3月</item>
+        <item>4月</item>
+        <item>5月</item>
+        <item>6月</item>
+        <item>7月</item>
+        <item>8月</item>
+        <item>9月</item>
+        <item>10月</item>
+        <item>11月</item>
+        <item>12月</item>
+    </string-array>
 </resources>

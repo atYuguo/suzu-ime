@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -8,6 +10,7 @@
 #include <suzu/win/protocol/errors.h>
 #include <suzu/win/protocol/messages.h>
 
+#include "english_state.h"
 #include "suzu_core.h"
 
 namespace suzu::win::server {
@@ -29,7 +32,8 @@ class CoreBridge {
                   const std::wstring& shared_data_dir,
                   const std::wstring& user_data_dir,
                   const std::wstring& state_dir,
-                  const std::wstring& log_dir);
+                  const std::wstring& log_dir,
+                  SuzuEventCallback callback = nullptr, void* user_data = nullptr);
 
   void Shutdown();
 
@@ -56,6 +60,13 @@ class CoreBridge {
   protocol::ErrorCode Command(const protocol::CommandRequest& req,
                               protocol::SnapshotResponse& out_snap);
 
+  // 核心通知候选可以补排（SUZU_EVENT_CANDIDATES_STALE 的令牌），可在任意线程调用。
+  // 留到 TIP 来问时用（Command 收到 arg 为 0 的 SUZU_CMD_REFRESH）。
+  void NoteCandidatesStale(int32_t token) noexcept { stale_token_ = token; }
+
+  // 宿主上屏失败的回报。核心没有这个接口时什么也不做。
+  protocol::ErrorCode CommitResult(const protocol::CommitResultRequest& req);
+
   protocol::ErrorCode SetHostContext(const protocol::SetHostContextRequest& req);
 
   // 光标换词（suzu_core_cursor_swap）：只用推理引擎、不碰会话，耗时可达数百毫秒，
@@ -70,6 +81,7 @@ class CoreBridge {
     decltype(&suzu_string_free) string_free = nullptr;
     decltype(&suzu_core_deploy_state) deploy_state = nullptr;
     decltype(&suzu_core_deploy) deploy = nullptr;
+    decltype(&suzu_core_rebuild_index) rebuild_index = nullptr;
     decltype(&suzu_core_sync_user_data) sync_user_data = nullptr;
     decltype(&suzu_core_is_maintaining) is_maintaining = nullptr;
     decltype(&suzu_core_ai_get_status) ai_get_status = nullptr;
@@ -114,17 +126,27 @@ class CoreBridge {
     // 用户词库误删词查询与恢复（ime-199），旧核心没有时为空
     decltype(&suzu_core_deleted_words_list_json) deleted_words_list_json = nullptr;
     decltype(&suzu_core_deleted_word_restore_json) deleted_word_restore_json = nullptr;
+    // 动态个人词汇（ime-265），旧核心没有时为空
+    decltype(&suzu_core_phrases_list_json) phrases_list_json = nullptr;
+    decltype(&suzu_core_phrases_remove) phrases_remove = nullptr;
+    decltype(&suzu_core_phrases_remove_matching) phrases_remove_matching = nullptr;
+    decltype(&suzu_core_phrases_clear) phrases_clear = nullptr;
     // 设备同步（ime-201），旧核心没有时为空
     decltype(&suzu_sync_create) sync_create = nullptr;
     decltype(&suzu_sync_destroy) sync_destroy = nullptr;
-    decltype(&suzu_sync_start) sync_start = nullptr;
     decltype(&suzu_sync_identity_json) sync_identity_json = nullptr;
     decltype(&suzu_sync_peers_json) sync_peers_json = nullptr;
-    decltype(&suzu_sync_pair) sync_pair = nullptr;
     decltype(&suzu_sync_confirm) sync_confirm = nullptr;
     decltype(&suzu_sync_now) sync_now = nullptr;
     decltype(&suzu_sync_set_peer) sync_set_peer = nullptr;
     decltype(&suzu_sync_forget) sync_forget = nullptr;
+    decltype(&suzu_sync_link_open) sync_link_open = nullptr;
+    decltype(&suzu_sync_link_start) sync_link_start = nullptr;
+    decltype(&suzu_sync_link_packet) sync_link_packet = nullptr;
+    decltype(&suzu_sync_link_ready) sync_link_ready = nullptr;
+    decltype(&suzu_sync_link_close) sync_link_close = nullptr;
+    decltype(&suzu_sync_link_free) sync_link_free = nullptr;
+    decltype(&suzu_sync_pair_linked) sync_pair_linked = nullptr;
     // 候选框图片处理（方寸绘境导入背景、挂件、边框），旧核心没有时为空
     decltype(&suzu_skin_process) skin_process = nullptr;
     decltype(&suzu_skin_image_free) skin_image_free = nullptr;
@@ -140,8 +162,26 @@ class CoreBridge {
   bool ReadActiveOption(const char* option, bool& out_value) const;
   // 按最近活跃会话的当前值取反，并同步应用到全部活跃会话。
   bool ToggleOptionAllSessions(const char* option);
+  bool SetOptionAllSessions(const char* option, bool value);
+
+  // 英文状态的两个开关（english_state.h）。以下除 EnglishIdleDue 外都在 CoreQueue 上调用。
+  void SetEnglishPrefsPath(const std::wstring& path);
+  void SetClockForTest(uint64_t (*clock)()) noexcept { clock_ = clock; }
+  // 停在英文满十分钟就切回中文。
+  void RevertEnglishIfIdle();
+  // 到点了没有，可在任意线程调用。
+  bool EnglishIdleDue(uint64_t now_ms) const noexcept {
+    const uint64_t due = english_due_;
+    return due != 0 && now_ms >= due;
+  }
 
  private:
+  // 开关文件变了就重读。
+  void LoadEnglishPrefs();
+  // 处理完一次请求：记下中英状态，把两个开关写进快照。switched 为真时，状态变了算用户切换。
+  void NoteEnglish(uint64_t session_id, bool switched, protocol::SnapshotResponse& snap);
+  // 服务自己处理的命令（kCmdEnglishKey、kCmdFocusHint）。
+  void EnglishCommand(const protocol::CommandRequest& req, SuzuSession* session, protocol::SnapshotResponse& out);
   void ApplyHostEdit(SuzuSession* session, int32_t host_edit);
   void ConvertSnapshot(const SuzuSnapshot* src,
                        uint64_t session_id,
@@ -164,7 +204,18 @@ class CoreBridge {
   std::mutex swap_mu_;
   uint64_t next_session_id_ = 1;
   uint64_t last_active_session_id_ = 0;
+  std::atomic<int32_t> stale_token_{0};
   std::unordered_map<uint64_t, SuzuSession*> sessions_;
+  std::unordered_map<uint64_t, std::string> session_apps_;
+  std::wstring english_path_;
+  uint64_t english_stamp_ = 0;  // 开关文件的修改时间，0 为没有这个文件
+  EnglishPrefs english_prefs_;
+  FocusHint focus_hint_;
+  EnglishIdle english_idle_;
+  bool english_ascii_ = false;
+  static uint64_t TickNow() noexcept;
+  uint64_t (*clock_)() = &TickNow;  // 睡眠的时间也算在内
+  std::atomic<uint64_t> english_due_{0};
 };
 
 }  // namespace suzu::win::server

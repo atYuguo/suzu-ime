@@ -25,7 +25,6 @@ constexpr UINT kTrayIconId = 1;
 constexpr UINT kWmShowNotification = WM_APP + 102;
 
 constexpr UINT kCmdOpenSettings = 1001;
-constexpr UINT kCmdDeploy = 1002;
 constexpr UINT kCmdSync = 1003;
 constexpr UINT kCmdOpenUserDir = 1004;
 constexpr UINT kCmdToggleAsciiMode = 1006;
@@ -40,6 +39,7 @@ struct TrayState {
   NOTIFYICONDATAW nid{};
   HICON custom_icon = nullptr;
   bool icon_added = false;
+  bool warning = false;
   UINT taskbar_created_msg = 0;
   // 托盘单击和双击都打开设置；双击会先后收到 UP、DBLCLK、UP，只认第一下。
   ULONGLONG last_open_ms = 0;
@@ -140,7 +140,7 @@ const wchar_t* AiStatusLabel(const TrayMenuState& ms) noexcept {
       return L"AI 重排：已暂停";
     case SUZU_AI_TRIPPED:
       return ms.trip_reason == SUZU_TRIP_STALLED ? L"AI 重排：推理无响应"
-                                                 : L"AI 重排：已熔断";
+                                                 : L"AI 重排：出错，已暂停";
     case SUZU_AI_NO_MODEL:
     default:
       return L"AI 重排：未加载";
@@ -182,7 +182,6 @@ void ShowContextMenu(HWND hwnd, TrayState* st) {
 
   AppendMenuW(menu, MF_STRING, kCmdOpenSettings, L"打开 Suzu 设置…");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(menu, MF_STRING, kCmdDeploy, L"重新部署配置");
   AppendMenuW(menu, MF_STRING, kCmdSync, L"同步用户词库");
   AppendMenuW(menu, MF_STRING, kCmdOpenUserDir, L"打开用户数据目录");
   // 不提供“退出服务”：TIP 下次按键会自动拉起服务，退不掉，反而让人以为输入法关了。
@@ -235,7 +234,9 @@ LRESULT CALLBACK TrayWndProc(HWND hwnd,
       } else if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU) {
         ShowContextMenu(hwnd, st);
       } else if (ev == NIN_BALLOONUSERCLICK) {
-        if (st && st->callbacks && st->callbacks->on_notification_click) {
+        if (st && st->warning && st->callbacks && st->callbacks->on_open_settings) {
+          st->callbacks->on_open_settings();
+        } else if (st && st->callbacks && st->callbacks->on_notification_click) {
           st->callbacks->on_notification_click();
         }
       }
@@ -249,7 +250,8 @@ LRESULT CALLBACK TrayWndProc(HWND hwnd,
         nid.uFlags = NIF_INFO;
         wcsncpy_s(nid.szInfoTitle, note->first.c_str(), _TRUNCATE);
         wcsncpy_s(nid.szInfo, note->second.c_str(), _TRUNCATE);
-        nid.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+        st->warning = wparam != 0;
+        nid.dwInfoFlags = (st->warning ? NIIF_WARNING : NIIF_INFO) | NIIF_RESPECT_QUIET_TIME;
         Shell_NotifyIconW(NIM_MODIFY, &nid);
       }
       return 0;
@@ -280,9 +282,6 @@ LRESULT CALLBACK TrayWndProc(HWND hwnd,
           break;
         case kCmdOpenSettings:
           if (st->callbacks->on_open_settings) st->callbacks->on_open_settings();
-          break;
-        case kCmdDeploy:
-          if (st->callbacks->on_deploy) st->callbacks->on_deploy();
           break;
         case kCmdSync:
           if (st->callbacks->on_sync) st->callbacks->on_sync();
@@ -347,11 +346,18 @@ void TrayIcon::Stop() {
   started_ = false;
 }
 
-void TrayIcon::ShowNotification(const std::wstring& title, const std::wstring& text) {
+void TrayIcon::NotifyLoadFailure() {
+  // 首次加载可能早于托盘窗口创建，窗口就绪后补发一次。
+  pending_failure_.store(true);
+  if (hwnd_.load() && pending_failure_.exchange(false))
+    ShowNotification(L"Suzu 无法应用更改", L"请在“高级与诊断”中查看运行状态和日志。", true);
+}
+
+void TrayIcon::ShowNotification(const std::wstring& title, const std::wstring& text, bool warning) {
   HWND hwnd = static_cast<HWND>(hwnd_.load());
   if (!hwnd) return;
   auto* note = new std::pair<std::wstring, std::wstring>(title, text);
-  if (!PostMessageW(hwnd, kWmShowNotification, 0, reinterpret_cast<LPARAM>(note))) {
+  if (!PostMessageW(hwnd, kWmShowNotification, warning ? 1 : 0, reinterpret_cast<LPARAM>(note))) {
     delete note;
   }
 }
@@ -382,6 +388,7 @@ void TrayIcon::ThreadProc() {
     return;
   }
   AddTrayIcon(hwnd, &state);
+  if (pending_failure_.load()) NotifyLoadFailure();
 
   MSG msg{};
   while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

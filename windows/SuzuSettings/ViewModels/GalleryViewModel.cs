@@ -13,6 +13,9 @@ namespace SuzuSettings.ViewModels;
 public sealed partial class GalleryViewModel : PageViewModelBase
 {
     private readonly AppearanceViewModel _appearance;
+
+    /// <summary>用户目录，卡片预览从这里找用户自己放的场景主题。</summary>
+    public string? UserDir => _appearance.UserDir;
     private readonly OnlineGallery _online;
     private readonly Func<string, ThemeLibrary> _openLibrary;
 
@@ -21,6 +24,7 @@ public sealed partial class GalleryViewModel : PageViewModelBase
         : base(feedback, busy)
     {
         _appearance = appearance;
+        appearance.Gallery = this;
         _online = online;
         _openLibrary = openLibrary ?? (dir => new ThemeLibrary(dir));
     }
@@ -30,12 +34,12 @@ public sealed partial class GalleryViewModel : PageViewModelBase
 
     // 在线外观的预览图：整个程序运行期间只下一次（同 Mac GalleryOnlineStore.media），切走画廊页再回来不重下。
     // 按“下载源 + id + 版本”记，换源或外观出新版本自然重下；下载失败的不留，下次显示时再试。
-    private readonly Dictionary<string, Task<(byte[]? Background, byte[]? Widget, byte[]? FrameTop)>> _onlinePreviews = new();
+    private readonly Dictionary<string, Task<OnlinePreviews>> _onlinePreviews = new();
 
     public static string OnlinePreviewKey(OnlineGallery online, GalleryCatalogTheme theme) =>
         $"{online.CatalogUrl}|{theme.Id}@{theme.Version}";
 
-    public Task<(byte[]? Background, byte[]? Widget, byte[]? FrameTop)> OnlinePreviewsAsync(GalleryCatalogTheme theme)
+    public Task<OnlinePreviews> OnlinePreviewsAsync(GalleryCatalogTheme theme)
     {
         string key = OnlinePreviewKey(_online, theme);
         if (_onlinePreviews.TryGetValue(key, out var running)) return running;
@@ -44,12 +48,12 @@ public sealed partial class GalleryViewModel : PageViewModelBase
         return task;
     }
 
-    private async Task<(byte[]?, byte[]?, byte[]?)> FetchPreviews(string key, GalleryCatalogTheme theme)
+    private async Task<OnlinePreviews> FetchPreviews(string key, GalleryCatalogTheme theme)
     {
         var r = await _online.FetchPreviewsAsync(theme);
         bool expected(string? path, byte[]? got) => path == null || got != null;
         if (!expected(theme.PreviewBackground, r.Background) || !expected(theme.PreviewWidget, r.Widget)
-            || !expected(theme.PreviewFrameTop, r.FrameTop))
+            || !expected(theme.PreviewFrameTop, r.FrameTop) || !expected(theme.PreviewScene, r.Scene))
         {
             _onlinePreviews.Remove(key);   // 有图没下到：这次先显示已有的，下次再试
         }
@@ -87,7 +91,25 @@ public sealed partial class GalleryViewModel : PageViewModelBase
     {
         if (Library != null) return Task.FromResult<ThemeLibrary?>(Library);
         if (_libraryInit is { IsCompleted: false } running) return running;
-        return _libraryInit = CreateLibraryAsync(cancellationToken);
+        // 先占住再建：建库时会读外观，外观读完又会来要画廊库
+        var init = new TaskCompletionSource<ThemeLibrary?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _libraryInit = init.Task;
+        return RunAsync();
+
+        async Task<ThemeLibrary?> RunAsync()
+        {
+            try
+            {
+                ThemeLibrary? lib = await CreateLibraryAsync(cancellationToken);
+                init.SetResult(lib);
+                return lib;
+            }
+            catch
+            {
+                init.SetResult(null);
+                throw;
+            }
+        }
     }
 
     private async Task<ThemeLibrary?> CreateLibraryAsync(CancellationToken cancellationToken)
@@ -104,12 +126,35 @@ public sealed partial class GalleryViewModel : PageViewModelBase
     {
         if (await EnsureLibraryAsync(cancellationToken) is not ThemeLibrary lib) return;
         lib.Refresh();
-        lib.AppearanceChanged(_appearance.ToSettings());
+        await PendingLoad;
+        CanvasSaved();
         _verifyStarted = false;
         Rebuild();
         // 卡片（缩略图与官方标识）由画廊页按滚动位置分批准备，首批出来后再核对其余外观（StartVerification）
         // 在线索引只在第一次打开（或上次没读到）时读，之后切回画廊页直接用，要新的点“刷新”（同 Mac：phase == .idle 才 load）
         if (HardenedAccess.Gallery && !_onlineLoaded) await LoadOnlineAsync(cancellationToken);
+    }
+
+    /// <summary>只读本机已安装的外观，不联网。绘境的资源库用。</summary>
+    public Task LoadLocalAsync() => GuardedAsync(async () =>
+    {
+        if (await EnsureLibraryAsync(CancellationToken.None) is not ThemeLibrary lib) return;
+        lib.Refresh();
+        await PendingLoad;
+        CanvasSaved();
+        Rebuild();
+    });
+
+    private DateTime _folderStamp;
+
+    /// <summary>画廊开着时，AI 经 MCP 存进来的主题要自己出现。切回窗口时调用，卡片文件夹没变就什么也不做。</summary>
+    public async Task ReloadIfChangedAsync()
+    {
+        if (Library is not { } lib || IsBusy) return;
+        DateTime now = Directory.GetLastWriteTimeUtc(lib.ThemesRoot);
+        if (now == _folderStamp) return;
+        _folderStamp = now;
+        await LoadLocalAsync();
     }
 
     /// <summary>外观库在后台准备好一批卡片（任意线程）。</summary>
@@ -197,7 +242,7 @@ public sealed partial class GalleryViewModel : PageViewModelBase
     }
 
     /// <summary>“保存到方寸画廊”对话框里的默认名字（与 Mac 相同）。</summary>
-    public string DefaultSaveName => $"我的外观 {CountOf(GalleryFilter.Custom) + 1}";
+    public string DefaultSaveName => $"我的主题 {CountOf(GalleryFilter.Custom) + 1}";
 
     public int CountOf(GalleryFilter f) => Library?.Count(f) ?? 0;
 
@@ -218,13 +263,13 @@ public sealed partial class GalleryViewModel : PageViewModelBase
         if (Library is not ThemeLibrary lib) return;
         if (IsBusy || _appearance.SkinBusy)
         {
-            Feedback.Show(FeedbackSeverity.Warning, failTitle, "正在处理其他外观");
+            Feedback.Show(FeedbackSeverity.Warning, failTitle, "正在处理其他主题");
             return;
         }
         IsBusy = true;
         try
         {
-            await work(lib);
+            await GatedAsync(() => work(lib));
         }
         catch (Exception ex) when (ThemeLibrary.IsLibraryError(ex) || ex is HttpRequestException or TaskCanceledException)
         {
@@ -244,7 +289,7 @@ public sealed partial class GalleryViewModel : PageViewModelBase
         List<string> zips = paths.Where(p => p.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)).ToList();
         if (zips.Count == 0)
         {
-            Feedback.Show(FeedbackSeverity.Warning, "导入失败", "请选择 Suzu 外观 ZIP 文件");
+            Feedback.Show(FeedbackSeverity.Warning, "导入失败", "请选择 Suzu 主题包 ZIP 文件");
             return;
         }
         if (zips.Count == 1)
@@ -262,28 +307,36 @@ public sealed partial class GalleryViewModel : PageViewModelBase
             return;
         }
         var (ok, failed, last) = await Task.Run(() => lib.ImportMany(zips));
-        if (failed == 0) Feedback.Show(FeedbackSeverity.Success, $"已导入 {ok} 个外观", "");
-        else if (ok > 0) Feedback.Show(FeedbackSeverity.Warning, $"已导入 {ok} 个外观，{failed} 个失败", "");
-        else Feedback.Show(FeedbackSeverity.Error, "导入失败", last ?? "无法读取外观包");
+        if (failed == 0) Feedback.Show(FeedbackSeverity.Success, $"已导入 {ok} 个主题", "");
+        else if (ok > 0) Feedback.Show(FeedbackSeverity.Warning, $"已导入 {ok} 个主题，{failed} 个失败", "");
+        else Feedback.Show(FeedbackSeverity.Error, "导入失败", last ?? "无法读取主题包");
     });
+
+    /// <summary>从绘境导入一个主题包并套用；还没打开过画廊时先建好画廊库。</summary>
+    public async Task ImportFromEditorAsync(string path)
+    {
+        if (Library == null) await LoadLocalAsync();
+        await ImportAsync(new[] { path });
+    }
 
     public async Task ApplyAsync(GalleryThemeItem item)
     {
         if (Library is not ThemeLibrary lib || IsBusy) return;
-        await ApplyCoreAsync(lib, item);
+        await GuardedAsync(() => GatedAsync(() => ApplyCoreAsync(lib, item)));
         Rebuild();
     }
 
-    private async Task ApplyCoreAsync(ThemeLibrary lib, GalleryThemeItem item)
+    private async Task ApplyCoreAsync(ThemeLibrary lib, GalleryThemeItem item, string title = "已套用主题")
     {
-        AppearanceSettings? applied = await _appearance.ApplyGalleryThemeAsync(item);
-        if (applied != null) lib.MarkApplied(item.Id, applied);
+        await SaveCardCoreAsync(lib);   // 当前是自己的主题：先存完再换，改动不丢
+        item = lib.Find(item.Id) ?? item;
+        if (await _appearance.ApplyGalleryThemeAsync(item, title) != null) Opened(lib, item.Id);
     }
 
     /// <summary>从方寸绘境右上角菜单保存当前外观；即使还没打开过画廊页，也会先初始化画廊库。</summary>
     public async Task SaveCurrentToGalleryFromEditorAsync(string name, string author = "")
     {
-        if (Library == null) await ActivateAsync(CancellationToken.None);
+        if (Library == null) await LoadLocalAsync();
         await SaveCurrentAsync(name, author);
     }
 
@@ -291,19 +344,27 @@ public sealed partial class GalleryViewModel : PageViewModelBase
     public Task SaveCurrentAsync(string name, string author = "") => RunAsync("保存失败", async lib =>
     {
         if (name.Trim().Length == 0) return;
-        var snap = await _appearance.SnapshotForGalleryAsync(author);
-        if (snap is not { } s) return;
-        GalleryThemeItem item = await Task.Run(() => lib.SaveCurrent(s.Package, name, author, s.Current));
-        Feedback.Show(FeedbackSeverity.Success, "已保存到方寸画廊", item.Meta.Name);
+        await SaveCardCoreAsync(lib);   // 从自己的主题另存：原来那张先存完
+        if (_appearance.Snapshot() is not { } now || await _appearance.SnapshotForGalleryAsync(author) is not { } s) return;
+        bool fromScratch = lib.ActiveThemeId == ThemeLibrary.ScratchId;
+        GalleryThemeItem item = await Task.Run(() =>
+        {
+            GalleryThemeItem saved = lib.SaveCurrent(s.Package, name, author);
+            if (fromScratch) lib.ClearScratch();
+            return saved;
+        });
+        Opened(lib, item.Id, now.Look);
+        Feedback.Show(FeedbackSeverity.Success, "已保存到我的主题", item.Meta.Name);
     });
 
     /// <summary>用外观页当前的外观覆盖一项已有外观（签名随之清掉）。</summary>
     public Task OverwriteAsync(GalleryThemeItem item) => RunAsync("更新失败", async lib =>
     {
-        var snap = await _appearance.SnapshotForGalleryAsync(item.Meta.Author);
-        if (snap is not { } s) return;
-        await Task.Run(() => lib.Overwrite(item, s.Package, s.Current));
-        Feedback.Show(FeedbackSeverity.Success, "已用当前外观更新", item.Meta.Name);
+        await SaveCardCoreAsync(lib);
+        if (_appearance.Snapshot() is not { } now || await _appearance.SnapshotForGalleryAsync(item.Meta.Author) is not { } s) return;
+        await Task.Run(() => lib.Overwrite(item, s.Package));
+        Opened(lib, item.Id, now.Look);
+        Feedback.Show(FeedbackSeverity.Success, "主题已更新", item.Meta.Name);
     });
 
     /// <summary>正在下载的在线外观 id：那张卡片显示“正在下载…”，不只是把按钮置灰（同 Mac OnlineThemeCard）。</summary>
@@ -337,13 +398,16 @@ public sealed partial class GalleryViewModel : PageViewModelBase
 
     public Task DeleteAsync(GalleryThemeItem item) => RunAsync("删除失败", async lib =>
     {
+        bool active = IsActive(item);
         await Task.Run(() => lib.Delete(item));
+        if (active) Removed(lib);
         Feedback.Show(FeedbackSeverity.Success, "已从方寸画廊移除", item.Meta.Name);
     });
 
     public Task ExportAsync(GalleryThemeItem item, string outputPath) => RunAsync("导出失败", async lib =>
     {
-        await Task.Run(() => lib.Export(item, outputPath));
+        await SaveCardCoreAsync(lib);
+        await Task.Run(() => lib.Export(lib.Find(item.Id) ?? item, outputPath));
         Feedback.Show(FeedbackSeverity.Success, "已导出", item.Meta.Name);
     });
 
@@ -351,10 +415,17 @@ public sealed partial class GalleryViewModel : PageViewModelBase
     public void Move(string fromId, string toId)
     {
         Library?.Move(fromId, toId);
+        _moved = true;
         Rebuild();
     }
 
-    public void EndDrag() => Library?.PersistOrder();
+    private bool _moved;
+
+    public void EndDrag()
+    {
+        if (_moved) Library?.PersistOrder();
+        _moved = false;
+    }
 
     /// <summary>换在线画廊的下载源；null 恢复官方源。</summary>
     public async Task SetSourceAsync(Uri? url)

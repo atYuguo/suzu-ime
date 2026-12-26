@@ -12,81 +12,17 @@ namespace SuzuSettings.ViewModels;
 public sealed partial class SyncViewModel : ObservableObject
 {
     private readonly ISyncService _service;
+    // 轮询、授权和退出必须按发出顺序到达服务，离开后不能被旧轮询重新打开。
+    private readonly SemaphoreSlim _commands = new(1, 1);
+    private bool _visible;
     private bool _inFlight;
+    private int _visit;
     private int _lastSeq = -1;
     private string _lastStateKey = "";
 
-    private readonly Func<bool, Task> _firewall;
-    private int _generation;
-    public bool Changing { get; private set; }
-    public bool CleanupPending { get; private set; }
-
-    public SyncViewModel(ISyncService service) : this(service, SyncFirewall.ChangeAsync) { }
-
-    internal SyncViewModel(ISyncService service, Func<bool, Task> firewall)
+    public SyncViewModel(ISyncService service)
     {
         _service = service;
-        _firewall = firewall;
-    }
-
-    // 启用前申请入站许可。关闭时先停服务，即使用户取消提权也不恢复监听。
-    public async Task SetEnabledAsync(bool enabled)
-    {
-        if (Changing || (CleanupPending ? enabled : enabled == State.Enabled)) return;
-        ++_generation;
-        Changing = true;
-        Notice = "";
-        StateChanged?.Invoke(this, EventArgs.Empty);
-        bool removeRule = !enabled;
-        try
-        {
-            if (enabled)
-            {
-                await _firewall(true);
-                removeRule = true; // 直到服务确认启动成功，失败时撤销刚申请的许可
-            }
-            SyncReply reply = await _service.InvokeAsync("sync.enabled", accept: enabled);
-            Apply(reply);
-            if (reply.Ok && reply.State?.Enabled == enabled)
-                removeRule = !enabled;
-            else if (enabled)
-                Notice = reply.Error.Length == 0 ? "未能开启局域网同步。" : reply.Error;
-            else
-                Notice = "无法确认停止监听。" + reply.Error;
-        }
-        catch (Exception ex)
-        {
-            Notice = (enabled ? "未能开启局域网同步。" : "无法确认停止监听。") + ex.Message;
-        }
-        finally
-        {
-            if (enabled && removeRule)
-            {
-                // 启用时 IPC 可能在服务端已经启动后超时。先尝试停机，再撤销临时许可。
-                try
-                {
-                    var stop = await _service.InvokeAsync("sync.enabled", accept: false);
-                    if (stop.Ok && stop.State?.Enabled == false) Apply(stop);
-                    else Notice += "无法确认停止监听。";
-                }
-                catch (Exception ex) { Notice += "无法确认停止监听。" + ex.Message; }
-            }
-            if (removeRule)
-            {
-                try
-                {
-                    await _firewall(false);
-                    CleanupPending = false;
-                }
-                catch (Exception ex)
-                {
-                    CleanupPending = true;
-                    Notice += "未能移除防火墙规则。" + ex.Message;
-                }
-            }
-            Changing = false;
-            StateChanged?.Invoke(this, EventArgs.Empty);
-        }
     }
 
     /// <summary>连得上服务且核心支持同步。</summary>
@@ -106,16 +42,26 @@ public sealed partial class SyncViewModel : ObservableObject
     /// <summary>状态（设备列表、查找进度、配对码等）有变化时触发，页面据此重画。</summary>
     public event EventHandler? StateChanged;
 
-    /// <summary>页面打开：查找一次附近设备（开关开着时）。</summary>
+    /// <summary>页面打开。之后每秒读一次状态，服务据此知道页面还开着，并查找附近的设备。</summary>
     public Task AppearAsync()
     {
+        _visible = true;
         _lastSeq = -1;   // 打开页面前的结果不再提示
         Notice = "";
-        return SendAsync("sync.discover");
+        return RefreshAsync();
     }
 
-    public Task RefreshAsync() => SendAsync("sync.state");
-    public Task DiscoverAsync() => SendAsync("sync.discover");
+    public Task LeaveAsync()
+    {
+        _visible = false;
+        _visit++;
+        _inFlight = false;
+        // 视图模型由新页面复用，不能在第一次轮询完成前显示上次的设备名和配对码。
+        State = SyncState.Empty;
+        _lastStateKey = "";
+        return SendAsync("sync.leave");
+    }
+    public Task RefreshAsync() => _visible ? SendAsync("sync.state") : Task.CompletedTask;
     public Task SetNearbyAsync(bool on) => SendAsync("sync.nearby", accept: on);
 
     /// <summary>asHost：本机做主机（本机的配置同步给对方），否则对方做主机。</summary>
@@ -139,21 +85,23 @@ public sealed partial class SyncViewModel : ObservableObject
     private Task SetPeerAsync(string peer, string key, bool on) =>
         SendAsync("sync.set_peer", peer, prefs: JsonSerializer.Serialize(new Dictionary<string, bool> { [key] = on }));
 
-    public bool IsNear(SyncPeer p) => State.Nearby.Any(n => n.Id == p.Id);
+    public bool IsLinked(SyncPeer p) => State.Nearby.Any(n => n.Id == p.Id);
 
     private async Task SendAsync(string action, string? peer = null, bool? accept = null, string? prefs = null)
     {
+        if (!_visible && action != "sync.leave") return;
+        int visit = _visit;
         // 状态轮询不排队：上一次还没回来就跳过；操作总是发出
-        if (Changing) return;
-        int generation = _generation;
         bool poll = action == "sync.state";
         if (poll)
         {
             if (_inFlight) return;
             _inFlight = true;
         }
+        await _commands.WaitAsync();
         try
         {
+            if (poll && (visit != _visit || !_visible)) return;
             SyncReply r;
             try
             {
@@ -165,11 +113,12 @@ public sealed partial class SyncViewModel : ObservableObject
                 ErrorLog.Write(nameof(SyncViewModel), ex);
                 r = new SyncReply(false, null, "未连接到 Suzu 服务，请先切换到 Suzu 输入法后再试。", true);
             }
-            if (generation == _generation) Apply(r);
+            if (_visible && visit == _visit && action != "sync.leave") Apply(r);
         }
         finally
         {
-            if (poll) _inFlight = false;
+            if (poll && visit == _visit) _inFlight = false;
+            _commands.Release();
         }
     }
 
@@ -228,14 +177,14 @@ public sealed partial class SyncViewModel : ObservableObject
     private static string StateKey(SyncState s) =>
         string.Join("|",
             s.Name,
-            string.Join(";", s.Peers.Select(p => $"{p.Id},{p.Name},{p.Platform},{p.Userdb},{p.Cold},{p.Recent},{p.Mapping},{p.Host},{p.Config},{p.LastMs},{p.LastOk},{p.LastError},{p.Addr}")),
+            string.Join(";", s.Peers.Select(p => $"{p.Id},{p.Name},{p.Platform},{p.Userdb},{p.Cold},{p.Recent},{p.Mapping},{p.Host},{p.Config},{p.LastMs},{p.LastOk},{p.LastError}")),
             string.Join(";", s.Nearby.Select(n => $"{n.Id},{n.Name},{n.Platform}")),
             string.Join(";", s.Busy.OrderBy(b => b, StringComparer.Ordinal).Select(b => $"{b},{s.Progress.GetValueOrDefault(b)}")),
-            s.Enabled, s.Pairing, s.Searching, s.NearbyOn,
+            s.Pairing, s.Searching, s.Bluetooth, s.Visible, s.NearbyOn,
             s.Prompt == null ? "" : $"{s.Prompt.Peer},{s.Prompt.Code},{s.Prompt.Host}");
 
     /// <summary>设备卡片下方的状态说明。</summary>
-    public static string StatusText(SyncPeer p, bool nearbyOn, bool isNear, DateTimeOffset now)
+    public static string StatusText(SyncPeer p, bool isLinked, DateTimeOffset now)
     {
         string s;
         if (p.LastMs <= 0)
@@ -253,7 +202,8 @@ public sealed partial class SyncViewModel : ObservableObject
             if (p.LastOk) s = $"上次同步：{rel}";
             else s = ago.TotalSeconds < 60 ? $"上次同步失败：{p.LastError}" : $"上次同步失败（{rel}）：{p.LastError}";
         }
-        if (nearbyOn && !isNear && p.Addr.Length == 0) s += " · 不在附近";
+        if (isLinked) s += " · 已连接";
+        else s += " · 不在附近";
         return s;
     }
 

@@ -1,0 +1,56 @@
+#pragma once
+
+#include <string>
+
+#include "json_edit.h"
+
+namespace suzu::appearance {
+
+// “只留左侧短竖条”的粗细和长度占比，普通样式和场景用同一套
+struct LeftBar {
+  double width = 3, span = 0.6;
+};
+inline constexpr LeftBar kLeftBar{};
+
+// 从这一版起认识分段描边和选中框描边，更早的版本会忽略
+inline constexpr const char* kStrokesSince = "3.1.0";
+// 从这一版起认识反光、泛光、软影、宝石、光环远近、部件自带的灯、最小间距与像素装置
+inline constexpr const char* kRecentSceneSince = "3.3.0";
+
+Value LayoutView(const Value& root);
+bool SetLayoutNumber(Value& root, std::string_view key, double value);
+bool NeedsRecentScene(const Value& root);
+// 早先只有上下底座的写法换成四边，箭头用候选卡片的换成自己的底板。画出来不变
+void UpgradeSlots(Value& root);
+bool HasPartLight(const Value& root);
+bool SetPartLight(int kind, Value& part, bool on);
+bool SetPartLightColor(int kind, Value& part, std::string_view hex);
+bool SetPartLightNumber(int kind, Value& part, std::string_view key, double value);
+bool SetPartLightPulse(int kind, Value& part, bool on);
+bool SetPartLightPulseNumber(int kind, Value& part, std::string_view key, double value);
+Value TransitionsView(const Value& root);
+bool SetSelectStyle(Value& root, std::string_view style);
+bool SetSelectFeel(Value& root, std::string_view feel);
+bool SetSelectNumber(Value& root, std::string_view key, double value);
+bool SetSelectPulse(Value& root, std::string_view key, double value);
+bool SetSelectTremor(Value& root, std::string_view key, double value);
+// 底板和选中项上可以加的效果。有没有看存没存，与强度是不是 0 无关
+bool HasEffect(const Value* slot, const Value* material, std::string_view name);
+Value EffectsOf(const Value* slot, const Value* material);
+// 只需增删一个键的几种，移除对每一种都管用
+bool SetPlainEffect(Value& slot, Value& material, std::string_view name, bool on);
+// 操作带 keep 且已经有这一项时，调到 0 也留着
+bool Keeps(const Value& op, const Value& target, std::string_view key);
+bool SetLit(Value& target, bool on);
+bool SetTexture(Value& material, std::string_view shape);
+bool SetTextureLayer(Value& material, std::string_view layer);
+Value PourView(const Value& root);
+bool SetPourNumber(Value& root, std::string_view key, double value);
+
+// 见 README.md 的“场景”。都返回结果对象，出错时带 error
+Value SceneView(const Value& args);
+Value SceneEdit(const Value& args);
+Value SceneBlank(const Value& args);
+Value SceneIdentity(const Value& args);
+
+}  // namespace suzu::appearance

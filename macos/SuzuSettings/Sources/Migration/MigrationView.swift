@@ -47,7 +47,7 @@ struct MigrationSections: View {
                         Divider()
                         Toggle(isOn: $store.migrationOptions.linkModel) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("AI 模型和语法模型")
+                                Text("AI 模型")
                                 Text(modelSubtitle)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -60,7 +60,7 @@ struct MigrationSections: View {
                         HStack {
                             Button("重新检测") { store.refreshInspection() }
                             Spacer()
-                            Button("开始迁移并重新部署") { store.runMigration() }
+                            Button("开始迁移") { store.runMigration() }
                                 .buttonStyle(.borderedProminent)
                                 .disabled(!canRunMigration)
                         }
@@ -84,7 +84,7 @@ struct MigrationSections: View {
             Text("数据迁移")
         } footer: {
             if expanded && store.inspection.rimeDirExists {
-                Text("仅只读导入，不会改动鼠须管目录。")
+                Text("不会改动鼠须管的文件。")
             }
         }
 

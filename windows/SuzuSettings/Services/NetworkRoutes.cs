@@ -157,11 +157,14 @@ public sealed class NetworkRoutes
         _ => "",
     };
 
+    // models.json 中 PG200 和 PG100 共用的词表。只用于手动 HEAD 探测。
+    internal const string ProbeSha256 = "16a9b481d23159418c6455d76f36569a9d97d6ce1d5303f5431ce0c621e4fc7c";
+
     public static string ProbeUrl(RouteEndpoint endpoint) => endpoint switch
     {
         // 只查固定文件的响应头，不访问原版的更新清单或画廊。
         RouteEndpoint.Cloudflare or RouteEndpoint.EdgeOne =>
-            $"https://{Host(endpoint)}/blob/{ModelDownloadService.GrammarSha256}",
+            $"https://{Host(endpoint)}/blob/{ProbeSha256}",
         _ => $"https://{Host(endpoint)}/",
     };
 

@@ -82,10 +82,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.consumeEach
 import kotlinx.coroutines.launch
-import com.osfans.trime.core.RimeMessage
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.async
 import timber.log.Timber
 
 /** [輸入法][InputMethodService]主程序  */
@@ -188,8 +184,6 @@ open class TrimeInputMethodService : LifecycleInputMethodService(), PanelHost {
     override fun onCreate() {
         rime = RimeDaemon.createSession(javaClass.name)
         AiBackends.onImeCreate(this)   // 选了应用内推理服务时绑定它；默认的 Shizuku 方案不受影响
-        // 已配对过设备时启动同步服务，电脑随时可以发起同步（ime-201）
-        lifecycleScope.launch(Dispatchers.IO) { com.osfans.trime.suzu.sync.SuzuSync.startIfPaired(this@TrimeInputMethodService) }
         lifecycleScope.launch {
             runtimeOptionJobs.consumeEach { it.join() }
         }
@@ -371,7 +365,6 @@ open class TrimeInputMethodService : LifecycleInputMethodService(), PanelHost {
     override fun setInputView(view: View) {
         (view.parent as? ViewGroup)?.removeView(view)
         super.setInputView(view)
-        if (deploying) keyboardRenderer.inputView?.setDeploying(true)
         val inputArea = contentView.findViewById<FrameLayout>(android.R.id.inputArea)
         inputArea.updateLayoutParams<ViewGroup.LayoutParams> {
             height = ViewGroup.LayoutParams.MATCH_PARENT
@@ -476,37 +469,6 @@ open class TrimeInputMethodService : LifecycleInputMethodService(), PanelHost {
 
     private var showingDialog: Dialog? = null
 
-    /** 重新部署进行中：键盘盖上遮罩，重复点击忽略 */
-    private var deploying = false
-
-    private fun setDeploying(value: Boolean) {
-        deploying = value
-        if (::keyboardRenderer.isInitialized) keyboardRenderer.inputView?.setDeploying(value)
-    }
-
-    override fun updateConfig() {
-        if (deploying) return
-        setDeploying(true)
-        rime.launchOnReady { api ->
-            // 维护在后台线程进行，先订阅部署结果，再触发重新部署
-            val finished = lifecycleScope.async(start = CoroutineStart.UNDISPATCHED) {
-                withTimeoutOrNull(DEPLOY_TIMEOUT_MS) {
-                    api.messageFlow.first {
-                        it is RimeMessage.DeployMessage && it.data != RimeMessage.DeployMessage.State.Start
-                    }
-                }
-            }
-            try {
-                api.updateConfig()
-                finished.await()
-            } finally {
-                finished.cancel()
-                // 部署结果由通知显示（成功、失败和失败日志入口），这里不再弹 Toast
-                lifecycleScope.launch { setDeploying(false) }
-            }
-        }
-    }
-
     override fun showDialog(dialog: Dialog) {
         showingDialog?.dismiss()
         dialog.window?.also {
@@ -532,6 +494,3 @@ open class TrimeInputMethodService : LifecycleInputMethodService(), PanelHost {
  * forwarded with the modifier keys. Caps Lock or Num Lock alone is not.
  */
 internal fun KeyModifiers.isReturnChord(): Boolean = shift || ctrl || alt || meta
-
-/** 重新部署最多等这么久，超时也撤掉遮罩，避免键盘一直不能用 */
-private const val DEPLOY_TIMEOUT_MS = 60_000L

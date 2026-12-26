@@ -8,7 +8,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case shortcuts = "快捷键与工具"
     case aiAndRanking = "AI 与排序"
     case models = "模型"
-    case emojiMapping = "候选映射"
+    case personalWords = "个人词汇系统"
     case formulaWorkshop = "造词工坊"
     case dicts = "词库"
     case sync = "同步与迁移"
@@ -25,11 +25,11 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .shortcuts: return String(localized: "快捷键与工具")
         case .aiAndRanking: return String(localized: "AI 与排序")
         case .models: return String(localized: "模型与推理")
-        case .emojiMapping: return String(localized: "候选映射")
+        case .personalWords: return String(localized: "个人词汇系统")
         case .formulaWorkshop: return String(localized: "造词工坊")
         case .dicts: return String(localized: "词库")
         case .sync: return String(localized: "同步与迁移")
-        case .status: return String(localized: "状态与诊断")
+        case .status: return String(localized: "高级与诊断")
         case .about: return String(localized: "关于")
         }
     }
@@ -42,7 +42,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .shortcuts: return "command"
         case .aiAndRanking: return "sparkles"
         case .models: return "cpu"
-        case .emojiMapping: return "text.badge.plus"
+        case .personalWords: return "text.badge.plus"
         case .formulaWorkshop: return "sparkle"
         case .dicts: return "books.vertical"
         case .sync: return "arrow.triangle.2.circlepath"
@@ -51,20 +51,13 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         }
     }
 
+    /// 只有标题说不清的页面才有，空的不显示
     var subtitle: String {
         switch self {
         case .appearance: return String(localized: "从字体到光影，定义你的每一寸输入空间。")
-        case .gallery: return String(localized: "收藏、切换与管理你的外观作品。")
-        case .inputFeatures: return String(localized: "设置会自动保存。")
-        case .shortcuts: return String(localized: "查看或修改候选操作的快捷键，以及各种输入工具的打法。")
-        case .aiAndRanking: return String(localized: "调整候选排序和生成参数。保存后立即生效，无需重新部署。")
-        case .models: return String(localized: "管理本地 AI 推理模式与语法模型。")
-        case .emojiMapping: return String(localized: "为常用拼音或词语添加自定义候选。")
+        case .aiAndRanking: return String(localized: "保存后立即生效。")
         case .formulaWorkshop: return String(localized: "自定义构词方式，让 AI 理解你创造的语言。")
-        case .dicts: return String(localized: "管理内置词库与自定义词库。")
-        case .sync: return String(localized: "在同一网络里的设备之间同步词频和配置，或从鼠须管导入数据。")
-        case .status: return String(localized: "查看运行环境、网络线路和部署状态。")
-        case .about: return String(localized: "版本、更新与项目信息。")
+        default: return ""
         }
     }
 }
@@ -95,10 +88,10 @@ struct SettingsRootView: View {
 
     init(store: SettingsStore) {
         self.store = store
-        _models = StateObject(wrappedValue: ModelStore(userDataDir: store.userDataDir, rimeDir: store.rimeDir))
+        _models = StateObject(wrappedValue: ModelStore(userDataDir: store.userDataDir))
         _dicts = StateObject(wrappedValue: DictStore(userDataDir: store.userDataDir))
         _pleroma = StateObject(wrappedValue: PleromaStore(userDataDir: store.userDataDir))
-        _gallery = StateObject(wrappedValue: ThemeLibraryStore(userDataDir: store.userDataDir))
+        _gallery = StateObject(wrappedValue: ThemeLibraryStore(userDataDir: store.userDataDir).attached(to: store))
     }
 
     private var pleromaActive: Bool { pleroma.isSyzygy }
@@ -116,7 +109,7 @@ struct SettingsRootView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     sidebarGroup("输入体验", sections: [
-                        .appearance, .gallery, .inputFeatures, .shortcuts, .emojiMapping, .formulaWorkshop, .dicts
+                        .appearance, .gallery, .inputFeatures, .shortcuts, .personalWords, .formulaWorkshop, .dicts
                     ])
                     sidebarGroup("本地 AI", sections: [
                         .aiAndRanking, .models
@@ -197,7 +190,7 @@ struct SettingsRootView: View {
                 Group {
                     switch section {
                     case .appearance:
-                        AppearanceView(store: store)
+                        AppearanceView(store: store, gallery: gallery)
                     case .gallery:
                         GalleryView(store: store, library: gallery, online: onlineGallery)
                     case .inputFeatures:
@@ -208,8 +201,8 @@ struct SettingsRootView: View {
                         ParametersView(store: store)
                     case .models:
                         ModelSettingsView(store: models, pleroma: pleroma)
-                    case .emojiMapping:
-                        EmojiMappingView(store: store)
+                    case .personalWords:
+                        PersonalWordsView(store: store)
                     case .formulaWorkshop:
                         FormulaWorkshopView(store: store)
                     case .dicts:
@@ -223,7 +216,7 @@ struct SettingsRootView: View {
                     }
                 }
                 .scrollContentBackground(pleromaActive ? .hidden : .automatic)
-                .frame(maxWidth: 840, maxHeight: .infinity)
+                .frame(maxWidth: section == .appearance ? .infinity : 840, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background {
@@ -242,19 +235,7 @@ struct SettingsRootView: View {
                     UpdateSheet(store: store, release: release)
                 }
             }
-            .sheet(isPresented: $showSaveToGallery) {
-                SaveThemeSheet(
-                    defaultName: String(localized: "我的外观 \(gallery.count(for: .custom) + 1)"),
-                    onSave: { name, author in
-                        gallery.saveCurrent(name: name, author: author, from: store) { ok in
-                            // 失败时画廊自己会提示原因
-                            if ok {
-                                store.notice(String(localized: "已保存到方寸画廊：\(name.trimmingCharacters(in: .whitespacesAndNewlines))"), .success)
-                            }
-                        }
-                    }
-                )
-            }
+            .saveThemeSheet($showSaveToGallery, gallery, store)
         }
         .frame(minWidth: 720, minHeight: 520)
         .overlayPreferenceValue(BackdropOrigin.self) { anchor in
@@ -292,6 +273,8 @@ struct SettingsRootView: View {
                 }
                 return
             }
+            // 更新程序装完后用 --updated 打开设置，停在“关于”，能看到新版本号
+            if CommandLine.arguments.contains("--updated") { selection = .about }
             // 安装包在没能自动添加输入法时用 --setup 打开设置，这时引导一定要出现。
             let fullGuide = !didDismissSetupGuide || CommandLine.arguments.contains("--setup")
             // 联合推理上线后，新老用户都看一次推理模式这一步；看过留下标记，之后的版本不再弹出
@@ -332,7 +315,7 @@ struct SettingsRootView: View {
             didDismissSetupGuide = true
             InferenceIntro.markSeen(userDataDir: store.userDataDir)
         }) {
-            SetupGuideView(models: models, pleroma: pleroma, startAtInference: guideAtInference,
+            SetupGuideView(store: store, models: models, pleroma: pleroma, startAtInference: guideAtInference,
                            finish: { showGuide = false }) {
                 selection = .models
                 showGuide = false
@@ -450,12 +433,19 @@ struct SettingsRootView: View {
         HStack(spacing: 12) {
             SettingsSymbol(name: section.symbol)
             VStack(alignment: .leading, spacing: 4) {
-                Text(section.title)
-                    .font(.title2.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-                Text(section.subtitle)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(section.title)
+                        .font(.title2.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    if section == .personalWords {
+                        Text(verbatim: "Mneme").font(.title3).foregroundStyle(.secondary)
+                    }
+                }
+                if !section.subtitle.isEmpty {
+                    Text(section.subtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
             }
             Spacer(minLength: 8)
             if section == .aiAndRanking {
@@ -463,26 +453,36 @@ struct SettingsRootView: View {
             } else if section == .gallery {
                 GalleryOnlineHeaderControls(online: onlineGallery)
             } else if section == .appearance {
+                AIConnectButton()
                 Menu {
-                    Button("去方寸画廊找外观") { selection = .gallery }
+                    Button("去方寸画廊找主题") { selection = .gallery }
                     Divider()
-                    Button("保存到方寸画廊…") { showSaveToGallery = true }
-                    Button("导入外观…") { store.chooseTheme() }
-                    Button("导出外观…") { store.exportTheme() }
+                    Button("另存为我的主题…") { showSaveToGallery = true }
+                    Button("导入主题包…") { gallery.chooseAndImport(applyAfter: true, to: store) }
+                    Button("导出主题包…") { store.exportTheme() }
                     if store.previousAppearance != nil {
-                        Button("恢复上一次的外观") { store.restorePreviousAppearance() }
+                        Button("恢复换主题前的样子") { store.restorePreviousAppearance() }
                     }
                 } label: {
-                    Label("外观操作", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 26)
+                        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.primary.opacity(0.09), lineWidth: 1))
+                        .contentShape(Rectangle())
                 }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
                 .fixedSize()
-                .disabled(store.skinBusy || store.themeBusy)
-                .help("外观操作")
+                .disabled(gallery.busy || store.skinBusy || store.themeBusy)
+                .help("主题操作")
+                .accessibilityLabel("主题操作")
             }
         }
-        .frame(maxWidth: 840)
+        .frame(maxWidth: section == .appearance ? .infinity : 840)
         .padding(.horizontal, 24)
-        .padding(.vertical, 16)
+        .padding(.vertical, section == .appearance ? 12 : 16)
     }
 }
 

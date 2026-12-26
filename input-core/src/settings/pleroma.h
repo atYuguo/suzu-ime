@@ -1,7 +1,7 @@
 // 组合推理（Pleroma）的设置：模型库清单与用户的组合选择。对应 suzu_core.h 的 suzu_pleroma_*。
 //
 // 文件：
-//   - 模型库：随安装包发的名录 pleroma.json（catalog）；没有时读 <用户目录>/pleroma/library.json（开发时手放的清单）。
+//   - 模型库：随安装包发的名录 pleroma.json（catalog）。仅未指定路径时读 <用户目录>/pleroma/library.json（开发用）。
 //     名录列出可选的模型（文件、词表、下载来源、校验值、所需特性）与推荐组合。核心不内置任何模型名或组合。
 //   - 模型文件：下载到 <用户目录>/pleroma/。“模型”页的下载目录（models_dir）里已有 SHA-256 一致的同一文件时，
 //     直接引用那个路径，不再下载、不复制。
@@ -45,6 +45,7 @@ SuzuStatus remove_json(const std::string & user_data_dir, const std::string & ca
 bool references(const std::string & user_data_dir, const std::string & path);
 // 已启用的选择现在能不能加载。read_json 的 load 与输入法进程加载模型前的检查都用它
 bool load_ready(const std::string & user_data_dir);
-bool load_ready(const std::string & user_data_dir, const std::unordered_map<std::string, std::string> & selection);
+bool load_ready(const std::string & user_data_dir, const std::unordered_map<std::string, std::string> & selection,
+                const std::string & catalog = {});
 
 }  // namespace suzu::input::pleroma

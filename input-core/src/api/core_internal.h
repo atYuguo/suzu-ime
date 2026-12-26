@@ -1,4 +1,4 @@
-// SuzuCore 与 SuzuSession 的内部结构体定义，供 c_api.cpp、rime_backend.cpp 与 T3 模块共享。
+// SuzuCore 与 SuzuSession 的内部结构体定义，供 src/ 各模块共享。
 #pragma once
 
 #include <atomic>
@@ -9,8 +9,8 @@
 
 #include "ai/ai_breaker.h"
 #include "api/event_queue.h"
-#include "rime/rime_backend.h"
-#include "rime/snapshot_builder.h"
+#include "backend/core_backend.h"
+#include "backend/snapshot_builder.h"
 #include "suzu_core.h"
 
 struct SuzuCore {
@@ -47,3 +47,7 @@ struct SuzuSession {
 
     suzu::input::RimeSessionStatePtr rime;
 };
+
+namespace suzu::input {
+int32_t current_ai_state(const SuzuCore * core);   // SuzuAiState，含熔断与机器忙
+}

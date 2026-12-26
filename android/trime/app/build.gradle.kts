@@ -9,7 +9,6 @@ plugins {
     id("com.osfans.trime.native-app-convention")
     id("com.osfans.trime.data-checksums")
     id("com.osfans.trime.native-cache-hash")
-    id("com.osfans.trime.opencc-data")
     alias(libs.plugins.aboutlibraries)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.kotlin.parcelize)
@@ -41,8 +40,8 @@ android {
         applicationId = "izumiii.suzu.ime"
         minSdk = 21
         targetSdk = 37
-        versionCode = 20261222
-        versionName = "2.3.0"
+        versionCode = 20261226
+        versionName = "3.3.0"
 
         multiDexEnabled = true
         buildConfigField("String", "BUILDER", "\"${project.builder}\"")

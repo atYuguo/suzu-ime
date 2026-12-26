@@ -1,7 +1,11 @@
-// 候选框外观解析、个性装饰几何与图片异步解码的单测。不绘制。
+// 候选框外观解析、个性装饰几何与图片异步解码的单测。只有描边会画到内存位图上。
 
 #include <windows.h>
+#include <d2d1.h>
+#include <wincodec.h>
+#include <wrl/client.h>
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <iostream>
@@ -99,6 +103,35 @@ void TestFontWeights() {
   EXPECT(cfg.font_weight == 900);
   EXPECT(cfg.highlight_font_weight == 100);
   EXPECT(cfg.LabelWeight() == 900);   // -3 收到 0：跟随整体
+
+  // 翻页箭头：没写时跟随序号，写了就用自己的
+  cfg = Parse("{}");
+  // 每种文字、容器的基础属性：没写时跟随，越界的收进范围
+  EXPECT(cfg.own.padding_left == -1 && cfg.own.comment_font_size == 0 && cfg.own.label_gap == 4 && !cfg.own.palette.hl_label && cfg.badge_stroke == 1);
+  {
+    const AppearanceConfig own = Parse("{\"panel_padding_left\":0,\"comment_font_size\":3,\"label_spacing\":0,\"color_highlight_label\":\"#11223344\","
+                                       "\"badge_stroke\":9,\"pager_offset_y\":-50,\"label_font_family\":\"Segoe UI\",\"panel_max_width\":10}");
+    EXPECT(own.own.padding_left == 0 && own.own.comment_font_size == 8 && own.own.label_gap == 0 && own.own.palette.hl_label->a == 0x44);
+    EXPECT(own.badge_stroke == 3 && own.own.pager_offset_y == -20 && own.own.max_width == 200);
+    EXPECT(own.role_fonts[static_cast<size_t>(suzu::render::TextRole::kLabel)] == L"Segoe UI" && own.role_fonts[0].empty());
+  }
+  EXPECT(cfg.pager_font_size == 0 && cfg.pager_font_weight == 0 && cfg.pager_spacing == -1 && !cfg.has_pager_color);
+  cfg = Parse("{\"pager_font_size\":3,\"pager_font_weight\":40,\"pager_spacing\":99,\"color_pager\":\"#112233\"}");
+  EXPECT(cfg.pager_font_size == 8 && cfg.pager_font_weight == 100 && cfg.pager_spacing == 24);
+  EXPECT(cfg.has_pager_color && cfg.pager_color == 0x112233FF);
+
+  // 发光：没设不发光；选中跟随平时，其余文字跟随同状态的候选文字，箭头不跟随，none 是明确关掉
+  for (const auto& states : cfg.glows) EXPECT(!states[0].on && !states[1].on);
+  cfg = Parse("{\"text_glow_color\":\"#FF8800\",\"text_glow_size\":6,\"highlight_text_glow_strength\":0,\"label_glow_color\":\"none\","
+              "\"highlight_comment_glow_color\":\"#00FF00\",\"color_disabled_pager\":\"#445566\",\"color_text\":\"#010203\",\"label_color_from\":\"text\"}");
+  const TextGlow plain = cfg.Glow(GlowText::kText, false), lit = cfg.Glow(GlowText::kText, true);
+  EXPECT(plain.on && plain.color == 0xFF8800FF && plain.size == 6 && plain.strength == 1);
+  EXPECT(lit.on && lit.color == plain.color && lit.size == 6 && lit.strength == 0);
+  EXPECT(!cfg.Glow(GlowText::kLabel, false).on && cfg.Glow(GlowText::kLabel, true) == lit);
+  EXPECT(cfg.Glow(GlowText::kMarker, false) == plain && cfg.Glow(GlowText::kComment, true).color == 0x00FF00FF);
+  EXPECT(!cfg.Glow(GlowText::kPager, false).on && !cfg.Glow(GlowText::kPager, true).on);
+  EXPECT(cfg.has_disabled_pager_color && cfg.disabled_pager_color == 0x445566FF);
+  EXPECT(cfg.label == 0x010203FF && cfg.comment == 0x6B7280FF);
 }
 
 void TestKeyIsolation() {
@@ -557,6 +590,79 @@ void TestCommentSplit() {
   EXPECT(p.marks.empty());
 }
 
+// 把描边画到 200×60 的位图上，返回每个像素的不透明度
+std::vector<uint8_t> DrawBorder(const std::string& json, float radius, float scale = 1.0f) {
+  using Microsoft::WRL::ComPtr;
+  constexpr UINT kW = 200, kH = 60;
+  std::vector<uint8_t> alpha(kW * kH);
+  ComPtr<IWICImagingFactory> wic;
+  ComPtr<ID2D1Factory> d2d;
+  ComPtr<IWICBitmap> bitmap;
+  ComPtr<ID2D1RenderTarget> rt;
+  ComPtr<ID2D1SolidColorBrush> brush;
+  EXPECT(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))));
+  EXPECT(SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d.GetAddressOf())));
+  if (!wic || !d2d) return alpha;
+  EXPECT(SUCCEEDED(wic->CreateBitmap(kW, kH, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bitmap)));
+  const auto props = D2D1::RenderTargetProperties(
+      D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
+  EXPECT(SUCCEEDED(d2d->CreateWicBitmapRenderTarget(bitmap.Get(), props, &rt)));
+  if (!rt) return alpha;
+  EXPECT(SUCCEEDED(rt->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::Black), &brush)));
+  rt->BeginDraw();
+  rt->Clear(D2D1::ColorF(0, 0, 0, 0));
+  DrawPanelBorder(d2d.Get(), rt.Get(), brush.Get(), Parse(json), kW, kH, radius, scale);
+  EXPECT(SUCCEEDED(rt->EndDraw()));
+  std::vector<uint8_t> px(kW * kH * 4);
+  EXPECT(SUCCEEDED(bitmap->CopyPixels(nullptr, kW * 4, static_cast<UINT>(px.size()), px.data())));
+  for (size_t i = 0; i < alpha.size(); ++i) alpha[i] = px[i * 4 + 3];
+  return alpha;
+}
+
+// GitHub #12：只设一条边时，另一头的圆角不应露出描边
+void TestPanelBorderPerSide() {
+  const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  const auto max_in = [](const std::vector<uint8_t>& a, int x0, int y0, int x1, int y1) {
+    int m = 0;
+    for (int y = y0; y < y1; ++y) {
+      for (int x = x0; x < x1; ++x) m = std::max<int>(m, a[y * 200 + x]);
+    }
+    return m;
+  };
+  const auto side = [](int t, int r, int b, int l) {
+    return "{\"border_per_side\":true,\"border_top\":" + std::to_string(t) + ",\"border_right\":" + std::to_string(r) +
+           ",\"border_bottom\":" + std::to_string(b) + ",\"border_left\":" + std::to_string(l) + "}";
+  };
+  for (const float radius : {0.0f, 6.0f, 16.0f}) {
+    for (const float scale : {1.0f, 1.25f, 2.0f}) {
+      const float r = radius * scale;
+      const int reach = static_cast<int>(std::ceil((std::max)(r, 4 * scale)));  // 描边最多延伸到这么远
+      auto a = DrawBorder(side(0, 0, 0, 4), r, scale);
+      EXPECT(a[30 * 200 + 1] == 255);
+      EXPECT(max_in(a, reach + 1, 0, 200, 60) <= 2);
+      a = DrawBorder(side(0, 4, 0, 0), r, scale);
+      EXPECT(a[30 * 200 + 198] == 255);
+      EXPECT(max_in(a, 0, 0, 199 - reach, 60) <= 2);
+      a = DrawBorder(side(4, 0, 0, 0), r, scale);
+      EXPECT(a[1 * 200 + 100] == 255);
+      EXPECT(max_in(a, 0, reach + 1, 200, 60) <= 2);
+      a = DrawBorder(side(0, 0, 4, 0), r, scale);
+      EXPECT(a[58 * 200 + 100] == 255);
+      EXPECT(max_in(a, 0, 0, 200, 59 - reach) <= 2);
+    }
+  }
+  // 相邻两条边在拐角处相连，对角不受影响
+  auto a = DrawBorder(side(3, 0, 0, 3), 10);
+  EXPECT(a[4 * 200 + 4] > 200);
+  EXPECT(max_in(a, 180, 40, 200, 60) <= 2);
+  // 四边一样粗：分开设置与统一设置相同，中间是空的
+  a = DrawBorder(side(2, 2, 2, 2), 8);
+  EXPECT(a == DrawBorder("{\"border_width\":2}", 8));
+  EXPECT(a[1 * 200 + 100] == 255 && a[30 * 200 + 198] == 255);
+  EXPECT(max_in(a, 9, 9, 191, 51) == 0);
+  if (SUCCEEDED(com)) CoUninitialize();
+}
+
 int main() {
   TestOldFileCompat();
   TestKeyIsolation();
@@ -564,6 +670,7 @@ int main() {
   TestColors();
   TestRanges();
   TestBorderAndShadowMode();
+  TestPanelBorderPerSide();
   TestDecorationsSwitch();
   TestFrameParts();
   TestBackgroundGeometry();

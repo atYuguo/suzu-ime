@@ -24,6 +24,8 @@ struct GalleryCatalog: Decodable, Sendable {
         let background: String?
         let widget: String?
         let frameTop: String?
+        /// 场景外观的效果图：场景随外观包下载，下载前画不出来
+        var scene: String?
     }
 
     struct Theme: Decodable, Identifiable, Sendable {
@@ -32,6 +34,8 @@ struct GalleryCatalog: Decodable, Sendable {
         let author: String
         let version: String
         let minAppVersion: String
+        /// 首次上架的日期（2026-12-25），旧索引没有时为空
+        let publishedAt: String
         let tags: [String]
         let description: String
         let package: Package
@@ -48,7 +52,7 @@ struct GalleryCatalog: Decodable, Sendable {
 
         enum CodingKeys: String, CodingKey {
             case id, name, author, version, minAppVersion, tags, description, package, packageDigest, contentDigest, signature
-            case previews, appearance, animated
+            case previews, appearance, animated, publishedAt
         }
 
         init(from decoder: Decoder) throws {
@@ -58,6 +62,7 @@ struct GalleryCatalog: Decodable, Sendable {
             author = String(try c.decode(String.self, forKey: .author).prefix(40))
             version = try c.decode(String.self, forKey: .version)
             minAppVersion = try c.decodeIfPresent(String.self, forKey: .minAppVersion) ?? "0.0.0"
+            publishedAt = try c.decodeIfPresent(String.self, forKey: .publishedAt) ?? ""
             tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
             description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
             package = try c.decode(Package.self, forKey: .package)
@@ -68,6 +73,9 @@ struct GalleryCatalog: Decodable, Sendable {
             appearance = (try? c.decodeIfPresent(AppearanceSettings.self, forKey: .appearance))?.clamped()
             animated = try c.decodeIfPresent(Bool.self, forKey: .animated) ?? false
         }
+
+        /// 场景主题，见 AppearanceSettings.usesScene
+        var usesScene: Bool { previews.scene != nil || appearance?.usesScene == true }
 
         /// 索引声称的官方签名能用内置公钥验过（安装后还要再核对实际内容指纹）
         var claimsOfficial: Bool {
@@ -89,9 +97,9 @@ enum OnlineGalleryError: LocalizedError {
         switch self {
         case .badStatus(let code): return String(localized: "画廊服务器返回 \(code)")
         case .unsupportedCatalog: return String(localized: "画廊索引版本不受支持，请更新 Suzu")
-        case .tooLarge: return String(localized: "外观包过大")
-        case .sizeMismatch, .hashMismatch: return String(localized: "下载的外观包不完整或已被改动")
-        case .signatureMismatch: return String(localized: "外观包内容与官方签名不符，已拒绝安装")
+        case .tooLarge: return String(localized: "主题包过大")
+        case .sizeMismatch, .hashMismatch: return String(localized: "下载的主题包不完整或已被改动")
+        case .signatureMismatch: return String(localized: "主题包内容与官方签名不符，已拒绝安装")
         }
     }
 }
@@ -118,6 +126,9 @@ final class OnlineGallery: ObservableObject {
 
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var themes: [GalleryCatalog.Theme] = []
+    @Published private(set) var refreshing = false
+    /// 刷新失败时短暂显示，列表保持原样
+    @Published private(set) var refreshError: String?
     @Published private(set) var downloading: Set<String> = []
     @Published private var media: [String: GalleryPreviewMedia] = [:]
     @Published private(set) var catalogURL: URL
@@ -156,25 +167,53 @@ final class OnlineGallery: ObservableObject {
         let source = catalogURL
         phase = .loading
         do {
-            let loaded = try await fetchVerified(source, path: "catalog.json", limit: 4 * 1024 * 1024) { data, mirrored in
-                let catalog = try JSONDecoder().decode(GalleryCatalog.self, from: data)
-                guard catalog.schemaVersion == 1 else { throw OnlineGalleryError.unsupportedCatalog }
-                guard mirrored else { return catalog.themes }
-                // 镜像的索引不能自行授权外观。只保留能用内置公钥验过内容指纹的条目。
-                let signed = catalog.themes.filter {
-                    $0.claimsOfficial && CatalogModel.isHex($0.package.sha256.lowercased(), count: 64)
-                        && !ReleaseMirror.gallery($0.package.path).isEmpty
-                }
-                guard !signed.isEmpty else { throw OnlineGalleryError.signatureMismatch }
-                return signed
-            }
-            guard source == catalogURL else { return }
-            themes = loaded
-            phase = .loaded
+            try await readCatalog()
         } catch {
             guard source == catalogURL else { return }
             phase = .failed(error.localizedDescription)
         }
+    }
+
+    /// 重新读索引。读的时候和读失败时，已有的列表都留着
+    func refresh() async {
+        guard !refreshing, phase != .loading else { return }
+        guard phase == .loaded else { return await load() }
+        refreshing = true
+        refreshError = nil
+        do {
+            try await readCatalog()
+            refreshing = false
+        } catch {
+            refreshing = false
+            refreshError = String(localized: "刷新失败，请稍后再试")
+            try? await Task.sleep(for: .seconds(3))
+            refreshError = nil
+        }
+    }
+
+    private func readCatalog() async throws {
+        let source = catalogURL
+        let loaded = try await fetchVerified(source, path: "catalog.json", limit: 4 * 1024 * 1024) { data, mirrored in
+            let catalog = try JSONDecoder().decode(GalleryCatalog.self, from: data)
+            guard catalog.schemaVersion == 1 else { throw OnlineGalleryError.unsupportedCatalog }
+            guard mirrored else { return catalog.themes }
+            // 镜像的索引不能自行授权外观。只保留能用内置公钥验过内容指纹的条目。
+            let signed = catalog.themes.filter {
+                $0.claimsOfficial && CatalogModel.isHex($0.package.sha256.lowercased(), count: 64)
+                    && !ReleaseMirror.gallery($0.package.path).isEmpty
+            }
+            guard !signed.isEmpty else { throw OnlineGalleryError.signatureMismatch }
+            return signed
+        }
+        guard source == catalogURL else { return }
+        // 换了版本的，预览图重新取
+        let known = Dictionary(themes.map { ($0.id, $0.version) }, uniquingKeysWith: { a, _ in a })
+        for t in loaded where known[t.id] != nil && known[t.id] != t.version {
+            media[t.id] = nil
+            mediaTasks.remove(t.id)
+        }
+        themes = loaded
+        phase = .loaded
     }
 
     func isDownloading(_ theme: GalleryCatalog.Theme) -> Bool { downloading.contains(theme.id) }
@@ -190,17 +229,20 @@ final class OnlineGallery: ObservableObject {
     }
 
     private func loadMedia(_ theme: GalleryCatalog.Theme) async {
+        let source = catalogURL
         var m = GalleryPreviewMedia()
         m.animated = theme.animated
         func image(_ path: String?) async -> CGImage? {
-            guard let path, let url = URL(string: path, relativeTo: catalogURL),
+            guard source == catalogURL, let path, let url = URL(string: path, relativeTo: source),
                   let data = try? await fetch(url, limit: 8 * 1024 * 1024),
                   let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
             return CGImageSourceCreateImageAtIndex(src, 0, nil)
         }
         m.background = await image(theme.previews.background)
         m.widget = await image(theme.previews.widget)
-        m.frameTop = await image(theme.previews.frameTop)
+        if let top = await image(theme.previews.frameTop) { m.frame = [.top: top] }
+        m.scene = await image(theme.previews.scene)
+        guard source == catalogURL, themes.contains(where: { $0.id == theme.id && $0.version == theme.version }) else { return }
         media[theme.id] = m
     }
 
@@ -234,6 +276,8 @@ final class OnlineGallery: ObservableObject {
             guard source == catalogURL else { throw CancellationError() }
             try HardenedAccess.requireInternet(gallery: true)
             let data = try await Self.read(next, session: session, limit: limit)
+            guard source == catalogURL else { throw CancellationError() }
+            try HardenedAccess.requireInternet(gallery: true)
             return try verify(data, next != target)
         }
     }

@@ -42,7 +42,7 @@ jobs:
           base="$(git rev-parse "refs/tags/Suzu-ime-v$upstream^{commit}")"
           git merge-base --is-ancestor "$base" "$commit"
           test "$version" = "$(tr -d '[:space:]' < windows/Installer/version.txt)"
-          grep -Fxq "project(SuzuInput VERSION $version LANGUAGES C CXX Swift)" macos/CMakeLists.txt
+          grep -Fxq "project(SuzuInput VERSION $version LANGUAGES C CXX OBJC Swift)" macos/CMakeLists.txt
           printf 'version=%s\ncommit=%s\nbase=%s\n' "$version" "$commit" "$base" >> "$GITHUB_OUTPUT"
 
   windows:
@@ -61,15 +61,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Fetch pinned input engine, headers and Rime configuration
+      - name: Fetch pinned inference library and schema data
         shell: bash
         run: |
           set -euo pipefail
           xcrun --find actool
           ninja --version
           mkdir -p "$IME_DEPS"
-          bash input-core/scripts/fetch_librime.sh "$IME_DEPS"
-          bash input-core/scripts/fetch_native_headers.sh "$IME_DEPS"
           git clone --depth 1 --branch b11632 https://github.com/ggml-org/llama.cpp.git "$IME_DEPS/llama.cpp"
           test "$(git -C "$IME_DEPS/llama.cpp" rev-parse HEAD)" = 62df1815bc053066761f4eac58e288f23778e164
           ref="$(tr -d '[:space:]' < android/trime/rime-suzu.ref)"
@@ -81,8 +79,7 @@ jobs:
         run: |
           set -euo pipefail
           cmake -G Ninja -S macos -B tmp/build-macos -DCMAKE_BUILD_TYPE=Release \
-            "-DSUZU_RIME_CONFIG_DIR=$IME_DEPS/rime-suzu" \
-            "-DSUZU_BOOST_SOURCE_DIR=$IME_DEPS/boost-1.92.0"
+            "-DSUZU_RIME_CONFIG_DIR=$IME_DEPS/rime-suzu"
           cmake --build tmp/build-macos --parallel 3
           ctest --test-dir tmp/build-macos --output-on-failure
           app=tmp/build-macos/Suzu.app/Contents
@@ -94,6 +91,10 @@ jobs:
             test -s "$app/SharedSupport/$item"
           done
           test -d "$app/SharedSupport/cn_dicts"
+          for catalog in models.json pleroma.json; do
+            cmp "$catalog" "$app/SharedSupport/$catalog"
+            cmp "$catalog" "$app/Helpers/SuzuSettings.app/Contents/Resources/$catalog"
+          done
       - name: Package with ad hoc app signing
         shell: bash
         run: |

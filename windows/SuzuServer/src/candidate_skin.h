@@ -14,6 +14,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -22,6 +23,7 @@
 
 #include "appearance_config.h"
 #include "skin_geometry.h"
+#include "scene_library.h"
 
 namespace suzu::win::tip {
 
@@ -38,7 +40,7 @@ class CandidateSkin {
   // 需要解码的图片交给线程池异步解码，完成后向 notify_hwnd 投递 notify_msg（解码期间按无装饰画）。
   // 返回 true 表示当前已有同步变化（如关闭装饰、清空图片或整图切线变化）。
   bool BeginSync(const AppearanceConfig& cfg, const std::wstring& user_dir,
-                 HWND notify_hwnd, UINT notify_msg);
+                 HWND notify_hwnd, UINT notify_msg, bool synchronous = false);
   // 在窗口线程收到 notify_msg 后调用：把后台解码结果换入当前槽位。返回 true 表示画面有变化。
   bool ApplyAsyncResults(const AppearanceConfig& cfg);
   // 窗口销毁前调用：作废在途的后台解码（不再向已销毁的窗口投递消息），并撤掉在途槽位的解码中标记。
@@ -151,7 +153,9 @@ class CandidateSkin {
   struct Cache {
     std::mutex mu;
     std::array<std::shared_ptr<Entry>, 3 + kFramePieceCount> entries{};
-    const ULONGLONG epoch = GetTickCount64();
+    // 不用 GetTickCount64：它 15.6 ms 才走一格，紧跟着上一帧的换选会算成没过时间，动画被跳过
+    const std::chrono::steady_clock::time_point epoch = std::chrono::steady_clock::now();
+    SceneLibrary scenes;
   };
 
  private:
@@ -186,9 +190,14 @@ class CandidateSkin {
   std::shared_ptr<AsyncState> async_state_;
 };
 
-// 描边：外框圆角矩形减去按四边粗细内缩的圆角矩形（奇偶填充），与 Mac 的 PanelBorder 相同
+// 描边：外框圆角矩形减去按四边粗细内缩的圆角矩形（奇偶填充）。内侧圆角逐角计算，粗细为 0 的边不画
 void DrawPanelBorder(ID2D1Factory* factory, ID2D1RenderTarget* rt, ID2D1Brush* brush,
                      const AppearanceConfig& cfg, float w, float h, float radius, float scale);
+
+// 四边、四角分别设置的描边，贴着 rc 的内侧。stroke 按 96 DPI，rc 和 radius 是像素
+void FillSegmentedStroke(ID2D1Factory* factory, ID2D1RenderTarget* rt, ID2D1Brush* brush,
+                         suzu::render::SegmentedStroke stroke, const D2D1_RECT_F& rc, float radius,
+                         float scale);
 
 // 把之后的绘制裁到候选框的圆角矩形里，析构时恢复
 class PanelClip {

@@ -1,6 +1,5 @@
 import AppKit
 import Carbon
-import MachO
 import os
 
 @main
@@ -14,9 +13,9 @@ struct FrontendChecks {
         try check(arguments.count == 2, "Expected a scratch directory")
         let root = URL(fileURLWithPath: arguments[1]).appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        try keys(); try geometry()
+        try keys(); try keyLag(); try focusHint(); try MenuBarIconChecks.run(); try refusedKeys(); try geometry(); try glow(); try dipped(); try CaretCommitChecks.run(); try PanelClickChecks.run(); try calmMotion(in: root)
         try SkinChecks.run(in: root.appendingPathComponent("skin"))
-        try composition()
+        try SandboxCacheChecks.run(in: root.appendingPathComponent("sandbox-cache")); try UpdateHandoffChecks.run(in: root.appendingPathComponent("update-handoff")); try composition()
         try hostEstimate()
         try badges()
         try caretTracker()
@@ -25,78 +24,17 @@ struct FrontendChecks {
         try termination(shared: shared, user: root.appendingPathComponent("signal"))
         try migration(in: root)
         try updater(in: root)
-        try coreSwap(shared: shared, in: root)
+        try coreSwap(shared: shared, in: root); try indexPrebuild(shared: shared, in: root)
         print("Passed: key translation, panel geometry, skins, UTF-16 and host actions, host text estimates, caret tracking, Rime paging and commit, SIGTERM, migration, updater, core swap")
     }
 
-    private struct Failure: LocalizedError {
+    struct Failure: LocalizedError {
         let detail: String
         var errorDescription: String? { detail }
     }
 
-    private static func check(_ condition: Bool, _ detail: String) throws {
+    static func check(_ condition: Bool, _ detail: String) throws {
         if !condition { throw Failure(detail: detail) }
-    }
-
-    private static func keys() throws {
-        func key(_ code: Int, _ text: String? = nil, flags: NSEvent.ModifierFlags = [],
-                 base: String? = nil) -> RimeKey? {
-            RimeKeyTranslator.translateKeyDown(UInt16(code), flags: flags, characters: text, unmodified: base)
-        }
-        try check(key(kVK_ANSI_A, "a") == RimeKey(code: 0x61, modifiers: 0), "ASCII letter")
-        try check(key(kVK_ANSI_Slash, "?", flags: .shift, base: "?") == RimeKey(code: 0x3f, modifiers: 1), "Shift punctuation")
-        try check(key(kVK_ANSI_J, "\n", flags: .control, base: "j") == RimeKey(code: 0x6a, modifiers: 4), "Control shortcut")
-        try check(key(kVK_ANSI_V, "v", flags: .command) == nil, "Pass Command shortcuts through")
-        try check(key(kVK_LeftArrow)?.code == 0xff51 && key(kVK_Return)?.code == 0xff0d, "Navigation and return")
-        try check(key(kVK_ANSI_KeypadEnter)?.code == 0xff8d && key(kVK_PageDown)?.code == 0xff56, "Keypad and paging")
-        try check(key(kVK_ANSI_A, "😀")?.code == 0x0101f600, "Unicode keysym")
-        try check(key(kVK_ANSI_A, "A", flags: .shift) == RimeKey(code: 0x41, modifiers: 1), "Shift letter")
-        try check(key(kVK_ANSI_A, "A", flags: .capsLock) == RimeKey(code: 0x41, modifiers: 2), "Keep Caps Lock on letters")
-        try check(key(kVK_ANSI_3, "#", flags: [.control, .shift], base: "3") == RimeKey(code: 0x33, modifiers: 5),
-                  "Control+Shift shortcuts keep both modifiers")
-        try check(key(kVK_ANSI_4, "$", flags: [.command, .shift]) == nil, "Pass Command+Shift shortcuts through")
-
-        var keys = RimeKeyTranslator()
-        for code in [kVK_Shift, kVK_RightShift] {
-            try check(keys.translateModifier(UInt16(code), flags: .shift).isEmpty, "Shift press is modifier-only")
-            try check(keys.translateModifier(UInt16(code), flags: []).isEmpty, "Shift release never toggles Rime")
-        }
-        // Electron 可能重复发送同一次 Shift 按下的 flagsChanged。
-        for flags: NSEvent.ModifierFlags in [.shift, .shift, []] {
-            try check(keys.translateModifier(UInt16(kVK_Shift), flags: flags).isEmpty, "Ignore repeated Shift events")
-        }
-        try check(keys.translateModifier(UInt16(kVK_CapsLock), flags: .capsLock).isEmpty, "Caps Lock belongs to macOS")
-        try check(keys.translateModifier(UInt16(kVK_Shift), flags: [.capsLock, .shift]).isEmpty, "Shift with Caps Lock on")
-        try check(keys.translateModifier(UInt16(kVK_Shift), flags: .capsLock).isEmpty, "Shift release with Caps Lock on")
-        try check(keys.translateModifier(UInt16(kVK_CapsLock), flags: []).isEmpty, "Unlocking never toggles Rime")
-
-        // Shift 组合键无论先按哪一个，松开 Control 都不能被当成单按。
-        for shiftFirst in [true, false] {
-            let first = shiftFirst ? kVK_Shift : kVK_Control
-            let second = shiftFirst ? kVK_Control : kVK_Shift
-            _ = keys.translateModifier(UInt16(first), flags: shiftFirst ? .shift : .control)
-            _ = keys.translateModifier(UInt16(second), flags: [.shift, .control])
-            try check(keys.translateModifier(UInt16(kVK_Shift), flags: .control).isEmpty, "Chord Shift release")
-            try check(keys.translateModifier(UInt16(kVK_Control), flags: []).isEmpty, "Chord Control release")
-        }
-        try check(keys.translateModifier(UInt16(kVK_Control), flags: .control) == [RimeKey(code: 0xffe3, modifiers: 4)],
-                  "Standalone Control press")
-        try check(keys.translateModifier(UInt16(kVK_Control), flags: []) == [RimeKey(code: 0xffe3, modifiers: 1 << 30)],
-                  "Standalone Control release")
-    }
-
-    private static func geometry() throws {
-        let left = NSRect(x: -1280, y: -140, width: 1280, height: 900)
-        let right = NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let anchor = NSRect(x: -16, y: -120, width: 2, height: 18)
-        let size = NSSize(width: 260, height: 188)
-        let above = PanelPlacement.frame(size: size, anchor: anchor, visible: left, scale: 2)
-        try check(PanelPlacement.screenIndex(for: anchor, frames: [left, right]) == 0, "Secondary display")
-        try check(left.contains(above) && above.minY > anchor.maxY, "Flip above and clamp at the right edge")
-        let top = NSRect(x: 43.2, y: 800, width: 2, height: 18)
-        let below = PanelPlacement.frame(size: size, anchor: top, visible: right, scale: 2)
-        try check(right.contains(below) && below.maxY < top.minY && below.minX * 2 == 86, "Place below and pixel-align")
-        try check(PanelPlacement.screenIndex(for: .zero, frames: [left, right]) == nil, "Invalid host anchor")
     }
 
     @MainActor
@@ -170,8 +108,11 @@ struct FrontendChecks {
                   "Grammar and Suzu badges merge into one glyph")
         let dim = BadgeGlyph.attributed("❖ ◇\u{FE0E}", font: font, color: .black)
         try check(attachments(dim) == 1 && dim.length == 1, "Dim marker is consumed with the merged glyph")
-        let single = BadgeGlyph.attributed(" ◇", font: font, color: .black)
-        try check(attachments(single) == 0 && single.string == " ◇", "A single badge stays text")
+        let singles = ["◇", "◈", "◇\u{FE0E}"].map { BadgeGlyph.attributed(" " + $0, font: font, color: .black) }
+        try check(singles.allSatisfy { attachments($0) == 1 && $0.string == " \u{FFFC}" }, "A single badge is drawn too")
+        try check(BadgeGlyph.markStart(string: " 注 \u{FFFC}") == 3 && BadgeGlyph.markStart(string: " 注") == nil
+                  && BadgeGlyph.markStart(string: "\u{FFFC} 注") == nil && BadgeGlyph.markStart(string: " a ✦", custom: ["✦"]) == 3,
+                  "Marks are split off only at the end")
         let box = BadgeGlyph.diamondBox(font: font)
         try check(box.width > 6 && box.height > 6, "Badge box follows the fallback font")
     }
@@ -308,7 +249,7 @@ struct FrontendChecks {
         try check(placed.withLock { $0 } == ["moved"] && source.replaced.isEmpty, "Stale results are dropped after a focus change")
         let epoch = tracker.currentEpoch
         tracker.place(epoch: epoch, caret: 6) { p in
-            placed.withLock { if case .placed(let r) = p, r != nil { $0.append("placed") } else { $0.append("moved") } }
+            placed.withLock { if case .placed(let r, _) = p, r != nil { $0.append("placed") } else { $0.append("moved") } }
         }
         tracker.replace(epoch: epoch, caret: 6, range: NSRange(location: 4, length: 2), original: "不对", with: "公园")
         drain()
@@ -325,7 +266,7 @@ struct FrontendChecks {
                 switch result {
                 case .replaced: $0.append("replaced")
                 case .skipped: $0.append("skipped")
-                case .failed: $0.append("failed")
+                case .failed, .handedOver: $0.append("failed")
                 }
             }
         }
@@ -695,147 +636,17 @@ struct FrontendChecks {
 
     private static func waitForTermination(shared: String, user: String) throws {
         guard let core = CoreHandle(sharedDataDir: shared, userDataDir: user) else { throw Failure(detail: "Initialize signal test") }
-        let handler = core.handleSIGTERM()
+        core.becomeSignalTarget()
+        signal(SIGTERM, SIG_IGN)
+        let handler = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global(qos: .userInitiated))
+        handler.setEventHandler {
+            CoreHandle.markPlannedExit()
+            _exit(EXIT_SUCCESS)
+        }
+        handler.activate()
         try Data().write(to: URL(fileURLWithPath: user).appendingPathComponent("ready"), options: .atomic)
         withExtendedLifetime(handler) { _ = DispatchSemaphore(value: 0).wait(timeout: .now() + 10) }
         throw Failure(detail: "SIGTERM was not handled")
-    }
-
-    /// 进程内换核心：版本信息与判断、版本目录克隆、两个令牌的核心先后在同一进程里运行且各用各的 librime。
-    private static func coreSwap(shared: URL, in root: URL) throws {
-        let fm = FileManager.default
-        let app = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
-            .appendingPathComponent("Suzu.app")
-        guard let bundle = Bundle(url: app), let id = bundle.bundleIdentifier else {
-            throw Failure(detail: "Read the Suzu.app input source identifier")
-        }
-        try check(bundle.object(forInfoDictionaryKey: "TICapsLockLanguageSwitchCapable") as? Bool == true,
-                  "Suzu.app opts into macOS Caps Lock input source switching")
-        let modes = bundle.object(forInfoDictionaryKey: "ComponentInputModeDict") as? [String: Any]
-        let list = modes?["tsInputModeListKey"] as? [String: [String: Any]]
-        let hans = list?[id + ".Hans"]
-        try check(bundle.object(forInfoDictionaryKey: "tsInputMethodCharacterRepertoireKey") as? [String] == ["Hans"],
-                  "Caps Lock needs a non-Latin input method")
-        try check(hans?["tsInputModeCharacterRepertoireKey"] as? [String] == ["Hans"],
-                  "The visible Suzu mode declares its own non-Latin repertoire")
-        guard let info = CoreRuntime.bundleInfo(at: app) else { throw Failure(detail: "Read SuzuCoreToken from Suzu.app") }
-        try check(info.version.split(separator: ".").count == 4 &&
-                  info.version == bundle.object(forInfoDictionaryKey: "SuzuReleaseVersion") as? String,
-                  "Core swaps preserve the full Hardened version")
-        try check(info.frontendABI >= 1 && CoreRuntime.isValidToken(info.token), "Bundle carries a token and frontend ABI")
-        try check(info.token.hasPrefix("c") && info.token != info.version.replacingOccurrences(of: ".", with: "_"),
-                  "Core token is a content digest, not the release version")
-        try check(info.frontendHash?.isEmpty == false, "Bundle carries a frontend hash")
-        try check(fm.fileExists(atPath: app.appendingPathComponent("Contents/Frameworks/librime.\(info.token).dylib").path),
-                  "librime is staged under its versioned name")
-
-        // 判断：只看版本信息
-        let newer = CoreRuntime.BundleInfo(version: "9.9.9", token: info.token + "_n", frontendABI: info.frontendABI,
-                                           frontendHash: info.frontendHash)
-        func decide(_ installed: CoreRuntime.BundleInfo, count: Int = 0, pending: Bool = false,
-                    failed: Set<String> = []) -> CoreRuntime.SwapDecision {
-            CoreRuntime.swapDecision(running: info, installed: installed, swapCount: count, swapLimit: 8,
-                                     pending: pending, failedTokens: failed)
-        }
-        try check(decide(info) == .current, "Same token needs nothing")
-        try check(decide(newer) == .swap(newer), "Newer token with the same frontend ABI swaps")
-        if case .restart = decide(CoreRuntime.BundleInfo(version: "9.9.9", token: newer.token,
-                                                         frontendABI: info.frontendABI + 1,
-                                                         frontendHash: info.frontendHash)) {} else {
-            throw Failure(detail: "Frontend ABI change restarts")
-        }
-        // 同一发布版本号也按内容区分：前端变了就重启，核心令牌相同也一样；读不到前端摘要时不自动替换
-        if case .restart = decide(CoreRuntime.BundleInfo(version: info.version, token: info.token,
-                                                         frontendABI: info.frontendABI, frontendHash: "other")) {} else {
-            throw Failure(detail: "Frontend change restarts even with the same core token")
-        }
-        if case .unknown = decide(CoreRuntime.BundleInfo(version: info.version, token: newer.token,
-                                                         frontendABI: info.frontendABI, frontendHash: nil)) {} else {
-            throw Failure(detail: "Missing frontend hash is unknown")
-        }
-        if case .restart = decide(newer, count: 8) {} else { throw Failure(detail: "Swap limit restarts") }
-        if case .restart = decide(newer, pending: true) {} else { throw Failure(detail: "Pending swap restarts") }
-        if case .restart = decide(newer, failed: [newer.token]) {} else { throw Failure(detail: "Failed token restarts") }
-        if case .restart = CoreRuntime.swapDecision(running: nil, installed: newer, swapCount: 0, swapLimit: 8,
-                                                    pending: false, failedTokens: []) {} else {
-            throw Failure(detail: "Running from the bundle restarts")
-        }
-
-        // 版本目录：克隆、重复准备、清理
-        let runtimeRoot = root.appendingPathComponent("runtime", isDirectory: true)
-        let a = try CoreRuntime.prepare(bundleURL: app, token: info.token, root: runtimeRoot)
-        try check(fm.fileExists(atPath: a.coreURL.path)
-                  && fm.fileExists(atPath: a.directory.appendingPathComponent(CoreRuntime.completeMarker).path),
-                  "Clone the bundle into a complete runtime directory")
-        try check(try CoreRuntime.prepare(bundleURL: app, token: info.token, root: runtimeRoot) == a,
-                  "Reuse a complete runtime directory")
-
-        // 版本 B：A 的库改成另一个令牌的 install name（与 stage_frameworks.sh 相同）
-        let bToken = info.token + "_swaptest"
-        let b = CoreRuntime(token: bToken, directory: runtimeRoot.appendingPathComponent(bToken, isDirectory: true))
-        let bFW = b.directory.appendingPathComponent("Frameworks", isDirectory: true)
-        try fm.createDirectory(at: bFW, withIntermediateDirectories: true)
-        let fwA = a.directory.appendingPathComponent("Frameworks")
-        let rimeA = "librime.\(info.token).dylib", octA = "librime-octagram.\(info.token).dylib"
-        let rimeB = "librime.\(bToken).dylib", octB = "librime-octagram.\(bToken).dylib"
-        try fm.copyItem(at: fwA.appendingPathComponent(rimeA), to: bFW.appendingPathComponent(rimeB))
-        try fm.copyItem(at: fwA.appendingPathComponent(octA), to: bFW.appendingPathComponent(octB))
-        try fm.copyItem(at: fwA.appendingPathComponent("libsuzu_input_core.dylib"),
-                        to: bFW.appendingPathComponent("libsuzu_input_core.dylib"))
-        func tool(_ args: [String]) throws {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
-            p.arguments = args
-            p.standardError = FileHandle.nullDevice
-            try p.run()
-            p.waitUntilExit()
-            try check(p.terminationStatus == 0, "Run \(args.prefix(2).joined(separator: " "))")
-        }
-        try tool(["install_name_tool", "-id", "@rpath/\(rimeB)", bFW.appendingPathComponent(rimeB).path])
-        try tool(["install_name_tool", "-id", "@rpath/\(octB)", "-change", "@rpath/\(rimeA)", "@rpath/\(rimeB)",
-                  bFW.appendingPathComponent(octB).path])
-        try tool(["install_name_tool", "-change", "@rpath/\(rimeA)", "@rpath/\(rimeB)", "-change", "@rpath/\(octA)",
-                  "@rpath/\(octB)", bFW.appendingPathComponent("libsuzu_input_core.dylib").path])
-        for name in [rimeB, octB, "libsuzu_input_core.dylib"] {
-            try tool(["codesign", "--force", "--sign", "-", bFW.appendingPathComponent(name).path])
-        }
-
-        // 在 A 上打字，再放下全部引用：旧核心随最后一个引用销毁，用户词库的锁随之释放
-        let user = root.appendingPathComponent("swap-user", isDirectory: true)
-        func type(_ lib: CoreLibrary) throws -> String? {
-            guard let core = CoreHandle(library: lib, sharedDataDir: shared.path, userDataDir: user.path),
-                  let session = core.makeSession() else { throw Failure(detail: "Create core from \(lib.url.path)") }
-            let deadline = ProcessInfo.processInfo.systemUptime + 5
-            while core.isDeploying && ProcessInfo.processInfo.systemUptime < deadline { Thread.sleep(forTimeInterval: 0.01) }
-            _ = session.activate(appID: "com.apple.TextEdit", secureInput: false)
-            for code in "nihao".utf8 { _ = session.processKey(keycode: Int32(code), modifiers: 0) }
-            return session.command(SUZU_CMD_SELECT, 0)?.commitText
-        }
-        weak var released: CoreHandle?
-        try autoreleasepool {
-            let libA = try CoreLibrary.load(at: a.coreURL)
-            guard let core = CoreHandle(library: libA, sharedDataDir: shared.path, userDataDir: user.path) else {
-                throw Failure(detail: "Create core A")
-            }
-            released = core
-            _ = core.makeSession()?.activate(appID: "com.apple.TextEdit", secureInput: false)
-        }
-        try check(released == nil, "Old core is destroyed once its sessions and snapshots are gone")
-        try check(try type(try CoreLibrary.load(at: a.coreURL)) == "你好", "Core A types and commits")
-
-        let libB = try CoreLibrary.load(at: b.coreURL)
-        try check(libB.handshake().status == SUZU_OK, "Core B passes the handshake")
-        var loadedFromB = false
-        for i in 0..<_dyld_image_count() {
-            let name = String(cString: _dyld_get_image_name(i))
-            if name.hasSuffix("/\(bToken)/Frameworks/\(rimeB)") { loadedFromB = true }
-        }
-        try check(loadedFromB, "Core B loads its own librime instead of reusing A's")
-        try check(try type(libB) == "你好", "Core B opens the same user data after A released it")
-
-        CoreRuntime.cleanup(root: runtimeRoot, keep: [bToken])
-        try check(!fm.fileExists(atPath: a.directory.path) && fm.fileExists(atPath: b.directory.path),
-                  "Cleanup keeps only the running version")
     }
 
     private static func migration(in root: URL) throws {
@@ -976,8 +787,9 @@ struct FrontendChecks {
             try check(AppUpdater.tagOfReleaseURL(other) == nil, "Reject unrelated release redirect")
         }
         let hex = String(repeating: "ab", count: 32)
-        try check(AppUpdater.sha256FromChecksumFile("\(hex.uppercased())  suzu-macos-v1.9.0.pkg\n") == hex, "Parse .sha256 file")
-        try check(AppUpdater.sha256FromChecksumFile("not-a-hash  x.pkg") == nil, "Reject malformed .sha256 file")
+        try check(AppUpdater.sha256FromChecksumFile("\(hex.uppercased())  suzu-macos-v1.9.0.pkg\n", assetName: "suzu-macos-v1.9.0.pkg") == hex, "Parse .sha256 file")
+        try check(AppUpdater.sha256FromChecksumFile("not-a-hash  x.pkg", assetName: "x.pkg") == nil, "Reject malformed .sha256 file")
+        try check(AppUpdater.sha256FromChecksumFile("\(hex)  y.pkg", assetName: "x.pkg") == nil, "Reject another asset's checksum")
         let fb = AppUpdater.fallbackRelease(tag: "Hardened-v1.9.0", pageURL: page, sha256: hex, size: 42)
         try check(fb?.version == SemanticVersion(major: 1, minor: 9, patch: 0) && fb?.assetName == "suzu-macos-v1.9.0.pkg",
                   "Fallback release version and asset name")
@@ -1008,6 +820,10 @@ struct FrontendChecks {
         try check(AppUpdater.hasAvailableUpdate(state: st, current: cur) == nil, "Hide skipped version in-app")
 
         // 持久化读写
+        try check(HardenedAccess.secureTarget(URL(string: "https://example.test/asset")), "HTTPS download target")
+        for target in ["http://example.test/asset", "file:///tmp/asset", "https://user@example.test/asset"] {
+            try check(!HardenedAccess.secureTarget(URL(string: target)), "Unsafe download redirect")
+        }
         try check(UpdateState.fileName == "update_state.hardened.json", "Hardened update state")
         let dir = root.appendingPathComponent("updater-state", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -1020,195 +836,6 @@ struct FrontendChecks {
         let reloaded = UpdateState.load(from: dir)
         try check(reloaded.skippedVersion == "0.3.0" && reloaded.cachedLatest?.assetName == "suzu-macos-v0.3.0.pkg", "Persist update state")
     }
-}
-
-/// 可控制返回时机的假读取器：文档、选区、失败与阻塞都由测试设置
-final class FakeCaretSource: CaretSource, @unchecked Sendable {
-    enum Answer: Sendable { case value, none, failed }
-
-    private struct Doc: Sendable {
-        var text: [UInt16] = []
-        var selection: NSRange? = NSRange(location: 0, length: 0)
-        var failing = false
-        var failInsert = false
-        var failBounds = false
-        /// 下一次设置选区：applied 时宿主照样选中，但回答超时；thenFailReads 时之后的读取全部失败
-        var selectFault: (applied: Bool, thenFailReads: Bool)?
-        /// 下一次写入：宿主照样写入，但回答超时
-        var insertFaultApplied = false
-        var holdNext = false
-        var replaced: [String] = []
-        var selects = 0
-        /// 第一步（设置选区）成功之后、第二步之前执行一次，模拟这段时间里用户的操作
-        var betweenSteps: (@Sendable () -> Void)?
-        /// 依次作为 start、refocus 的回答；用完后 start 回答 value，refocus 按 failing
-        var startAnswers: [Answer] = []
-        var refocusAnswers: [Answer] = []
-    }
-
-    private let doc = OSAllocatedUnfairLock(initialState: Doc())
-    private let gate = DispatchSemaphore(value: 0)
-    let entered = DispatchSemaphore(value: 0)
-    var onEvent: ((CaretEvent) -> Void)?
-
-    func set(_ text: String, caret: Int?) {
-        let units = Array(text.utf16)
-        doc.withLock {
-            $0.text = units
-            $0.selection = caret.map { NSRange(location: $0, length: 0) }
-        }
-    }
-
-    func setSelection(_ range: NSRange) { doc.withLock { $0.selection = range } }
-
-    func setFailing(_ failing: Bool) { doc.withLock { $0.failing = failing } }
-
-    func setFailInsert(_ fail: Bool) { doc.withLock { $0.failInsert = fail } }
-
-    /// 只有取锚点（bounds）一直超时，其他读取正常
-    func setFailBounds(_ fail: Bool) { doc.withLock { $0.failBounds = fail } }
-
-    /// 模拟用户在宿主里打字：在当前选区处写入 text（有选区时替换选区，正如真实宿主）
-    func type(_ text: String) {
-        let units = Array(text.utf16)
-        doc.withLock {
-            guard let sel = $0.selection else { return }
-            $0.text.replaceSubrange(sel.location..<sel.location + sel.length, with: units)
-            $0.selection = NSRange(location: sel.location + units.count, length: 0)
-        }
-    }
-
-    func betweenSteps(_ work: @escaping @Sendable () -> Void) { doc.withLock { $0.betweenSteps = work } }
-
-    func faultSelect(applied: Bool, thenFailReads: Bool) {
-        doc.withLock { $0.selectFault = (applied, thenFailReads) }
-    }
-
-    func faultInsert(applied: Bool) { doc.withLock { $0.insertFaultApplied = applied } }
-
-    func answer(start: [Answer] = [], refocus: [Answer] = []) {
-        doc.withLock {
-            $0.startAnswers = start
-            $0.refocusAnswers = refocus
-        }
-    }
-
-    /// 下一次读取停在宿主里，直到 release
-    func hold() { doc.withLock { $0.holdNext = true } }
-
-    func release() { gate.signal() }
-
-    var replaced: [String] { doc.withLock { $0.replaced } }
-    var string: String { doc.withLock { String(decoding: $0.text, as: UTF16.self) } }
-    var currentSelection: NSRange? { doc.withLock { $0.selection } }
-    var selects: Int { doc.withLock { $0.selects } }
-
-    private func current() -> Doc {
-        let hold = doc.withLock { d -> Bool in
-            let h = d.holdNext
-            d.holdNext = false
-            return h
-        }
-        if hold {
-            entered.signal()
-            gate.wait()
-        }
-        return doc.withLock { $0 }
-    }
-
-    private static func probe(_ answer: Answer) -> CaretProbe<Void> {
-        switch answer {
-        case .value: return .value(())
-        case .none: return .none
-        case .failed: return .failed
-        }
-    }
-
-    func start() -> CaretProbe<Void> {
-        let answer = doc.withLock { d -> Answer in d.startAnswers.isEmpty ? .value : d.startAnswers.removeFirst() }
-        return Self.probe(answer)
-    }
-
-    func refocus() -> CaretProbe<Void> {
-        let scripted = doc.withLock { d -> Answer? in d.refocusAnswers.isEmpty ? nil : d.refocusAnswers.removeFirst() }
-        if let scripted { return Self.probe(scripted) }
-        return current().failing ? .failed : .value(())
-    }
-
-    func caret() -> CaretProbe<Int> {
-        let d = current()
-        if d.failing { return .failed }
-        guard let sel = d.selection, sel.length == 0 else { return .none }
-        return .value(sel.location)
-    }
-
-    func selection() -> CaretProbe<NSRange> {
-        let d = current()
-        if d.failing { return .failed }
-        guard let sel = d.selection else { return .none }
-        return .value(sel)
-    }
-
-    func length() -> CaretProbe<Int> {
-        let d = current()
-        return d.failing ? .failed : .value(d.text.count)
-    }
-
-    func text(_ range: NSRange) -> CaretProbe<String> {
-        let d = current()
-        if d.failing { return .failed }
-        guard range.location >= 0, range.length >= 0, range.location + range.length <= d.text.count else { return .none }
-        return .value(String(decoding: d.text[range.location..<range.location + range.length], as: UTF16.self))
-    }
-
-    func bounds(_ range: NSRange) -> CaretProbe<CGRect> {
-        let d = current()
-        return d.failing || d.failBounds ? .failed : .value(CGRect(x: Double(range.location) * 10, y: 0, width: 10, height: 20))
-    }
-
-    func select(_ range: NSRange) -> CaretProbe<Void> {
-        let d = current()
-        if d.failing { return .failed }
-        guard range.location >= 0, range.length >= 0, range.location + range.length <= d.text.count else { return .none }
-        let faulted = doc.withLock { doc -> Bool in
-            guard let fault = doc.selectFault else { return false }
-            doc.selectFault = nil
-            if fault.applied {
-                doc.selection = range
-                doc.selects += 1
-            }
-            if fault.thenFailReads { doc.failing = true }
-            return true
-        }
-        if faulted { return .failed }
-        let hook = doc.withLock { doc -> (@Sendable () -> Void)? in
-            doc.selection = range
-            doc.selects += 1
-            let hook = range.length > 0 ? doc.betweenSteps : nil
-            if hook != nil { doc.betweenSteps = nil }
-            return hook
-        }
-        hook?()
-        return .value(())
-    }
-
-    func insert(_ text: String) -> CaretProbe<Void> {
-        let d = current()
-        if d.failing || d.failInsert { return .failed }
-        guard let sel = d.selection else { return .none }
-        let units = Array(text.utf16)
-        let faulted = doc.withLock { doc -> Bool in
-            doc.text.replaceSubrange(sel.location..<sel.location + sel.length, with: units)
-            doc.selection = NSRange(location: sel.location + units.count, length: 0)
-            doc.replaced.append(text)
-            let f = doc.insertFaultApplied
-            doc.insertFaultApplied = false
-            return f
-        }
-        return faulted ? .failed : .value(())
-    }
-
-    func stop() {}
 }
 
 /// 仍在串行队列上模拟慢宿主，只让定时任务跟随 CaretTracker 注入的测试时钟。

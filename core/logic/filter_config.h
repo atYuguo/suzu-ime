@@ -18,9 +18,6 @@ struct FilterConfig {
     double corr_gamma = 3.0;
     int scan_limit = 80;
     double fuzzy_penalty = 3.0;
-    bool stage2 = true;
-    int stage2_context_chars = 8;
-    int stage2_min_rest = 4;
     bool generate = true;
     int gen_k = 10;
     std::optional<int> lattice_beam;   // 空 = 按平台默认：桌面 2、Android 1；0 = 关闭
@@ -40,9 +37,10 @@ struct FilterConfig {
     double mixed_lower_first = 8;
     bool mixed_lower_base = true;   // 小写混输的基线取 max(词图纯中文分, 中文首选的模型分)
     bool mixed_debug = false;
-    // 键盘误触纠错：纠错整句的模型分差 / 纠错代价 >= typo_threshold 时排到首位，否则不显示
+    // 键盘误触纠错：纠错整句的模型分差 / 纠错代价 >= typo_threshold 时显示，>= typo_first 时排到首位
     bool typo = true;
     double typo_threshold = 1.85;
+    double typo_first = 3.0;       // 不到这个比值的纠错放第二位，不顶掉原来的首位
     int typo_budget_ms = 60;
     int typo_min_chars = 3;
     int typo_keep = 7;
@@ -54,7 +52,6 @@ struct FilterConfig {
     int sentence_keep = 2;   // 覆盖全串的整句候选最多显示几条，不分字数；0 为不限
     std::string badge = "◇";
     bool badge_dim = true;
-    std::string badge2 = "◈";
     bool debug_latency = false;
     std::optional<std::string> dict;   // translator/dictionary
     UnifiedParams uni;

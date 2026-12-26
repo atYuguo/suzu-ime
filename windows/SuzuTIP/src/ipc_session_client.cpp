@@ -1,5 +1,7 @@
 #include "ipc_session_client.h"
 
+#include "core_identity.h"
+
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -46,6 +48,8 @@ constexpr uint32_t kHandshakeTimeoutMs = 500;
 constexpr uint32_t kKeyTimeoutMs = 200;
 constexpr uint32_t kMinBackoffMs = 100;
 constexpr uint32_t kMaxBackoffMs = 5000;
+// 服务还没起来（管道不存在）时试一次很便宜，不拉长间隔：装机、重启服务后按键要马上能用。
+constexpr uint32_t kNoServerRetryMs = 250;
 constexpr uint64_t kAutoLaunchCooldownMs = 5000;
 
 bool IsCurrentProcessElevated() noexcept {
@@ -197,6 +201,7 @@ uint32_t IpcSessionClient::NextRequestId() {
 
 void IpcSessionClient::Disconnect() {
   DropPending();
+  FlushCommitFailure();
   if (pipe_.IsConnected() && session_id_ != 0) {
     std::vector<uint8_t> payload;
     if (EncodeDestroySessionRequest(DestroySessionRequest{session_id_},
@@ -304,6 +309,10 @@ bool IpcSessionClient::EnsureSession(uint64_t now_ms, bool reactivate) {
       return false;
     }
     HandleTransportFailure(now_ms);
+    if (conn_st == TransportStatus::kConnectFailed) {
+      next_retry_ms_ = now_ms + kNoServerRetryMs;
+      backoff_ms_ = kMinBackoffMs;
+    }
     return false;
   }
 
@@ -314,8 +323,8 @@ bool IpcSessionClient::EnsureSession(uint64_t now_ms, bool reactivate) {
   hello.protocol_major = kProtocolMajorV1;
   hello.min_minor = kProtocolMinorV1;
   hello.max_minor = kProtocolMinorV1;
-  hello.capabilities = kCapPing | kCapInputSession | kCapKeyHostEdit;
-  hello.client_name = "SuzuTIP";
+  hello.capabilities = kCapPing | kCapInputSession | kCapKeyHostEdit | kCapPageCommit | kCapCatchUp;
+  hello.client_name = ClientName();
 
   std::vector<uint8_t> payload;
   if (EncodeHelloRequest(hello, payload) != ErrorCode::kOk) {
@@ -362,6 +371,7 @@ bool IpcSessionClient::EnsureSession(uint64_t now_ms, bool reactivate) {
   server_instance_id_ = hello_resp.server_instance_id;
   server_caps_ = hello_resp.capabilities;
   session_id_ = create_resp.session_id;
+  failed_commit_id_ = 0;        // 提交号属于旧会话
   host_edit_rejected_ = false;  // 新会话：服务可能已换成新核心
   backoff_ms_ = kMinBackoffMs;
   next_retry_ms_ = 0;
@@ -421,6 +431,10 @@ bool IpcSessionClient::Activate(const std::string& app_id,
 }
 
 bool IpcSessionClient::SendActivate(SnapshotResponse& out_snap) {
+  FlushCommitFailure();
+  if (!IsConnected()) {
+    return false;
+  }
   ActivateSessionRequest req;
   req.session_id = session_id_;
   req.focus_gen = focus_gen_;
@@ -442,12 +456,14 @@ bool IpcSessionClient::SendActivate(SnapshotResponse& out_snap) {
       snap.focus_gen != focus_gen_) {
     return false;
   }
+  NoteEnglishPrefs(snap);
   out_snap = std::move(snap);
   return true;
 }
 
 bool IpcSessionClient::Deactivate(SnapshotResponse& out_snap) {
   have_activation_ = false;
+  FlushCommitFailure();
   if (!IsConnected()) {
     return false;
   }
@@ -467,7 +483,8 @@ bool IpcSessionClient::Deactivate(SnapshotResponse& out_snap) {
 
 bool IpcSessionClient::ProcessKey(int32_t keycode,
                                   int32_t modifiers,
-                                  SnapshotResponse& out_snap) {
+                                  SnapshotResponse& out_snap,
+                                  int32_t late_ms) {
   if (!EnsureSession(NowMs())) {
     return false;
   }
@@ -480,7 +497,8 @@ bool IpcSessionClient::ProcessKey(int32_t keycode,
   }
   const uint32_t gen = focus_gen_;
   const uint32_t seq = ++key_seq_;
-  ProcessKeyRequest req{session_id_, gen, seq, keycode, modifiers, edit};
+  ProcessKeyRequest req{session_id_, gen, seq, keycode, modifiers, edit,
+                        CanCatchUp() ? late_ms : 0};
   std::vector<uint8_t> payload;
   if (EncodeProcessKeyRequest(req, payload) != ErrorCode::kOk) {
     return false;
@@ -503,6 +521,7 @@ bool IpcSessionClient::ProcessKey(int32_t keycode,
   if (snap.focus_gen != focus_gen_ || snap.key_seq != seq) {
     return false;
   }
+  NoteEnglishPrefs(snap);
   out_snap = std::move(snap);
   return true;
 }
@@ -514,7 +533,43 @@ bool IpcSessionClient::SendCommand(int32_t command,
   return SendCommandNow(command, arg, out_snap, edit);
 }
 
+bool IpcSessionClient::RefreshCandidates(SnapshotResponse& out_snap) {
+  // 超时会断开连接、放弃正在打的拼音。补排要等模型，慢电脑上可能比一个键的时限久，放宽一些。
+  constexpr int32_t kCmdRefresh = 9;  // SUZU_CMD_REFRESH
+  constexpr uint32_t kRefreshTimeoutMs = 1000;
+  const int32_t edit = FlushBeforeRequest();
+  return SendCommandNow(kCmdRefresh, 0, out_snap, edit, kRefreshTimeoutMs);
+}
+
+void IpcSessionClient::NoteEnglishPrefs(const SnapshotResponse& snap) noexcept {
+  english_focus_hint_ = snap.english_focus_hint;
+  english_idle_revert_ = snap.english_idle_revert;
+}
+
+bool IpcSessionClient::NoteEnglishKey(uint32_t ms_ago, SnapshotResponse& out_snap) {
+  return SendCommandNow(kCmdEnglishKey, static_cast<int32_t>(ms_ago), out_snap);
+}
+
+bool IpcSessionClient::ClaimFocusHint(SnapshotResponse& out_snap) {
+  return SendCommandNow(kCmdFocusHint, 0, out_snap);
+}
+
+void IpcSessionClient::FlushCommitFailure() {
+  const uint64_t commit_id = std::exchange(failed_commit_id_, 0);
+  if (commit_id == 0 || !IsConnected() || (server_caps_ & kCapPageCommit) == 0) {
+    return;
+  }
+  std::vector<uint8_t> payload;
+  Frame reply;
+  if (EncodeCommitResultRequest(CommitResultRequest{session_id_, commit_id, false}, payload) ==
+      ErrorCode::kOk) {
+    Exchange(MessageType::kCommitResultRequest, payload, MessageType::kAckResponse,
+             kKeyTimeoutMs, reply);
+  }
+}
+
 int32_t IpcSessionClient::FlushBeforeRequest() {
+  FlushCommitFailure();
   // 有编辑时只发编辑：编辑之后读到的上文可能早于编辑落地，不随请求发出，
   // 交给去抖定时器或上屏后的重读。没有编辑时把记下的上文先推上去。
   if (!HasPendingEdit()) {
@@ -533,7 +588,8 @@ int32_t IpcSessionClient::FlushBeforeRequest() {
 bool IpcSessionClient::SendCommandNow(int32_t command,
                                       int32_t arg,
                                       SnapshotResponse& out_snap,
-                                      int32_t host_edit) {
+                                      int32_t host_edit,
+                                      uint32_t timeout_ms) {
   if (!IsConnected()) {
     return false;
   }
@@ -546,7 +602,8 @@ bool IpcSessionClient::SendCommandNow(int32_t command,
   }
   Frame reply;
   const bool delivered = Exchange(MessageType::kCommandRequest, payload,
-                                  MessageType::kSnapshotResponse, kKeyTimeoutMs,
+                                  MessageType::kSnapshotResponse,
+                                  timeout_ms != 0 ? timeout_ms : kKeyTimeoutMs,
                                   reply) == ExchangeResult::kOk;
   if (host_edit != 0) SettleCarriedEdit(delivered);
   if (!delivered) {
@@ -557,6 +614,7 @@ bool IpcSessionClient::SendCommandNow(int32_t command,
       snap.focus_gen != focus_gen_) {
     return false;
   }
+  NoteEnglishPrefs(snap);
   out_snap = std::move(snap);
   return true;
 }
@@ -587,7 +645,7 @@ bool IpcSessionClient::CursorSwapOnce(const std::string& text,
   hello.min_minor = kProtocolMinorV1;
   hello.max_minor = kProtocolMinorV1;
   hello.capabilities = kCapPing | kCapInputSession;
-  hello.client_name = "SuzuTIP";
+  hello.client_name = ClientName();
 
   bool ok = false;
   std::vector<uint8_t> payload;
@@ -679,6 +737,7 @@ void IpcSessionClient::SettleCarriedEdit(bool delivered) {
 }
 
 bool IpcSessionClient::FlushPendingEdits() {
+  FlushCommitFailure();
   if (!HasPendingEdit()) {
     return true;
   }

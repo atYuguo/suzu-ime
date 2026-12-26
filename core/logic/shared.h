@@ -45,15 +45,11 @@ private:
     bool loaded_ = false;
 };
 
-// 第一阶段打分缓存：按“上文 + 候选列表”缓存，同时存第二阶段的结果
+// 打分缓存：按“上文 + 候选列表”缓存
 struct FilterCache {
     std::string key;
     std::vector<std::string> result;
     std::optional<std::unordered_map<std::string, double>> scores;
-    struct S2 { std::string w1, rest; std::optional<std::string> w2; };
-    std::optional<S2> s2;
-    struct S2c { std::string key; std::optional<double> n, x; };
-    std::optional<S2c> s2c;
 };
 
 struct Shared {
@@ -83,11 +79,13 @@ Shared & shared();
 struct RerankState {
     std::string last;
     std::optional<std::string> skip;
-    struct Top { std::string input, text; bool full = false; };
+    struct Top { std::string input, text; bool full = false, by_model = false; };
     std::optional<Top> top, prev;
+    bool by_model = false;     // 本键的首选由模型参与选出（见 stick_anchor.h）
     // 本次输入各候选的模型分（重排时算的，与混输词图同一模型、同一上文），小写混输拿中文首选的分当基线
     std::string score_input;
     std::unordered_map<std::string, double> scores;
+    double score_lam = 0;       // 这次打分的模型权重 λ
     std::string no_ctx_input;   // 这次输入因上文不足没有打分（小写混输据此判断基线是否可信）
 };
 

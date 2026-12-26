@@ -209,14 +209,14 @@ public sealed partial class StatusViewModel : PageViewModelBase
     }
 
     [RelayCommand]
-    private Task DeployAsync() =>
+    private Task RebuildIndexAsync() =>
         BusyAsync(async () =>
         {
-            var (ok, error) = await _service.TriggerDeployAsync();
+            var (ok, error) = await _service.RebuildIndexAsync();
             Feedback.Show(
                 ok ? FeedbackSeverity.Success : FeedbackSeverity.Error,
-                ok ? "已开始重新部署" : "没能重新部署",
-                ok ? "" : (error ?? "未知错误"));
+                ok ? "已开始重建词库索引" : "无法重建词库索引",
+                ok ? "" : (error ?? "请检查输入法服务是否正在运行。"));
         });
 
     [RelayCommand]

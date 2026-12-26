@@ -5,6 +5,8 @@
 // 输入模式的 kTISPropertyInputSourceIsEnabled 不可信：Info.plist 带 tsInputModeDefaultStateKey 时它恒为 true。
 // macOS 26.5 起 TISEnableInputSource 对输入模式返回 noErr 却不写启用列表（rime/squirrel#1212），这里如实记录结果。
 // 安装包不下载模型。首次安装结束时打开设置引导，由引导完成添加输入法、辅助功能和下载模型。
+// prebuild-index 在换上新版之前建好它的词库索引（见 IndexPrebuilder）。
+// replace 把工具所在的 Suzu.app 换到目标位置，和旧的一步互换，中间没有空档（见 BundleReplacer）。
 // install-launcher 把设置启动器复制到 /Applications（不可写时用 ~/Applications），没有输入框聚焦时也能从 Spotlight 打开设置。
 import Carbon
 import CoreServices
@@ -22,13 +24,22 @@ enum InstallerTasks {
         case "enabled": return InputSourceInstaller.isListedAsEnabled(modeID: InputSourceInstaller().modeID) ? 0 : 1
         case "select-if-requested": return InputSourceInstaller().selectIfRequestedByInstaller() ? 0 : 1
         case "install-launcher": return LauncherInstaller().install()
+        case "prebuild-index": return prebuildIndex()
+        case "replace" where arguments.count == 2: return BundleReplacer.replace(arguments[1])
         default:
-            fputs("用法：suzu-input-source install | finish | enabled | select-if-requested | install-launcher\n", stderr)
+            fputs("用法：suzu-input-source install | finish | enabled | select-if-requested | install-launcher | prebuild-index | replace <Suzu.app>\n", stderr)
             return 2
         }
     }
 
     private static let logger = Logger(subsystem: "izumiii.suzu.settings", category: "installer")
+
+    private static func prebuildIndex() -> Int32 {
+        let installer = InputSourceInstaller(), begin = Date()
+        let failure = IndexPrebuilder.run(bundleURL: installer.bundleURL, userDataDir: InputSourceInstaller.userDataDir)
+        log("prebuild index: \(failure ?? "ready") after \(Int(Date().timeIntervalSince(begin) * 1000)) ms")
+        return failure == nil ? 0 : 1
+    }
 
     /// 安装脚本里的输出进 /var/log/install.log，设置引导里的进统一日志。
     static func log(_ message: String) {
@@ -45,6 +56,10 @@ struct InputSourceInstaller {
     static let firstEnableMarker = ".installer-first-enable"
     /// 首次安装时留给设置引导：用户添加输入法后切换到 Suzu，只用一次。
     static let selectMarker = ".installer-select"
+
+    static var userDataDir: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Suzu", isDirectory: true)
+    }
 
     let bundleURL: URL
     let modeID: String
@@ -64,8 +79,7 @@ struct InputSourceInstaller {
         let info = Bundle(url: bundleURL)?.infoDictionary
         let modes = (info?["ComponentInputModeDict"] as? [String: Any])?["tsVisibleInputModeOrderedArrayKey"] as? [String]
         modeID = modes?.first ?? "izumiii.suzu.inputmethod.Suzu.Hans"
-        let userDataDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Suzu", isDirectory: true)
+        let userDataDir = Self.userDataDir
         firstEnableURL = userDataDir.appendingPathComponent(Self.firstEnableMarker)
         selectURL = userDataDir.appendingPathComponent(Self.selectMarker)
         introURL = userDataDir.appendingPathComponent(".intro-inference-seen")
@@ -80,13 +94,21 @@ struct InputSourceInstaller {
             InstallerTasks.log("Suzu.app not found at \(bundleURL.path)")
             return 1
         }
+        let clearedCaches = clearSandboxCaches()
         if isEnabledInFreshProcess() {
             InstallerTasks.log("\(modeID) is already in the enabled list; keeping the user's input sources")
+            // 重新注册让系统发出变化通知，正在运行的沙盒应用才会重建刚清掉的缓存
+            if clearedCaches { register() }
+            return 0
+        }
+        register()
+        // 刚替换完 Suzu.app 时系统在重建输入源缓存，已启用的 Suzu 会有一小会儿查不到。
+        // 注册后再等一等，仍然没有才按首次安装处理，否则升级会切走用户正在用的输入法。
+        if waitFor({ isEnabledInFreshProcess() }, seconds: 3) {
+            InstallerTasks.log("\(modeID) is in the enabled list after registration; keeping the user's input sources")
             return 0
         }
         touch(firstEnableURL)
-        let status = TISRegisterInputSource(bundleURL as CFURL)
-        InstallerTasks.log("register \(bundleURL.path): \(status)")
         guard waitFor({ Self.source(id: modeID) != nil }) else {
             InstallerTasks.log("\(modeID) did not appear after registration")
             return 1
@@ -103,6 +125,19 @@ struct InputSourceInstaller {
         }
         InstallerTasks.log("macOS did not add \(modeID) to the enabled list; the setup guide will ask the user to add it")
         return 1
+    }
+
+    private func register() {
+        let status = TISRegisterInputSource(bundleURL as CFURL)
+        InstallerTasks.log("register \(bundleURL.path): \(status)")
+    }
+
+    /// 清掉沙盒应用里没有 Suzu 的输入源缓存，要在注册之前做。返回是否清掉了。
+    private func clearSandboxCaches() -> Bool {
+        guard let root = SandboxInputSourceCache.root else { return false }
+        let result = SandboxInputSourceCache.removeStale(in: root, appPath: bundleURL.path)
+        InstallerTasks.log("cleared stale input source caches of \(result.removed.count) sandboxed apps, \(result.failed) failed")
+        return !result.removed.isEmpty
     }
 
     /// 安装的最后一步。首次安装时切换到 Suzu（已启用时）并打开设置引导；升级时什么都不做。
@@ -208,6 +243,26 @@ struct InputSourceInstaller {
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
         }
         return condition()
+    }
+}
+
+// MARK: - 换入新版
+
+/// 系统安装器升级时先删旧包再放新包，中间有一秒多 Suzu 不在原处。这时只要有程序读输入法列表，
+/// 系统就把 Suzu 从菜单栏的显示名单里去掉，放回来也不补：菜单里没有 Suzu 和 ABC，要移除再添加才恢复。
+/// 所以安装包把新版放在旁边，由这里和旧版互换。
+enum BundleReplacer {
+    static func replace(_ target: String) -> Int32 {
+        let source = InputSourceInstaller().bundleURL.path, fm = FileManager.default
+        try? fm.createDirectory(atPath: (target as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        let upgrade = fm.fileExists(atPath: target)
+        guard renamex_np(source, target, UInt32(upgrade ? RENAME_SWAP : RENAME_EXCL)) == 0 else {
+            InstallerTasks.log("could not replace \(target): \(String(cString: strerror(errno)))")
+            return 1
+        }
+        if upgrade { try? fm.removeItem(atPath: source) }   // 互换后这里是旧版
+        InstallerTasks.log("\(upgrade ? "replaced" : "placed") \(target)")
+        return 0
     }
 }
 

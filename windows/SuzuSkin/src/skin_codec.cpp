@@ -1,6 +1,7 @@
 // 候选框图片的编解码。WIC 负责单帧解码和 PNG 编码；APNG 的帧控制块、GIF 的帧合成自己处理，
 // 写出的 APNG 与 Mac（ImageIO）互读。
 #include "suzu/win/skin/skin_codec.h"
+#include "suzu/render/image_ops.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -694,39 +695,9 @@ bool Resize(const Animation& in, int width, int height, Animation& out) {
   return true;
 }
 
+// 直接复用跨端共享渲染核心的线性光预乘 Lanczos-3 + 透明边缘安全锐化管线
 bool ResizePbgra(const uint8_t* pbgra, int src_w, int src_h, int dst_w, int dst_h, std::vector<uint8_t>& out) {
-  out.clear();
-  if (pbgra == nullptr || src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0 ||
-      uint32_t(src_w) > kMaxSide || uint32_t(src_h) > kMaxSide || uint32_t(dst_w) > kMaxSide ||
-      uint32_t(dst_h) > kMaxSide) {
-    return false;
-  }
-  try {
-    ComScope com;
-    ComPtr<IWICImagingFactory> f = CreateFactory();
-    if (!f) return false;
-    const size_t src_bytes = size_t(src_w) * src_h * 4;
-    ComPtr<IWICBitmap> bmp;
-    ComPtr<IWICBitmapScaler> scaler;
-    if (FAILED(f->CreateBitmapFromMemory(static_cast<UINT>(src_w), static_cast<UINT>(src_h),
-                                         GUID_WICPixelFormat32bppPBGRA, static_cast<UINT>(src_w) * 4,
-                                         static_cast<UINT>(src_bytes), const_cast<BYTE*>(pbgra), &bmp)) ||
-        FAILED(f->CreateBitmapScaler(&scaler)) ||
-        FAILED(scaler->Initialize(bmp.Get(), static_cast<UINT>(dst_w), static_cast<UINT>(dst_h),
-                                  WICBitmapInterpolationModeFant))) {
-      return false;
-    }
-    out.assign(size_t(dst_w) * dst_h * 4, 0);
-    if (FAILED(scaler->CopyPixels(nullptr, static_cast<UINT>(dst_w) * 4, static_cast<UINT>(out.size()),
-                                  out.data()))) {
-      out.clear();
-      return false;
-    }
-    return true;
-  } catch (const std::bad_alloc&) {
-    out.clear();
-    return false;
-  }
+  return ::suzu::render::ResizePbgraLinearLanczos3(pbgra, src_w, src_h, dst_w, dst_h, out);
 }
 
 bool IsValidSkinName(std::string_view name) {

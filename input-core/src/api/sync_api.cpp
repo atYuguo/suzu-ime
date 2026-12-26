@@ -1,4 +1,4 @@
-// 设备同步的 C 接口（ime-201）：桌面端用 SuzuCore 的 Rime 与设置文件实现同步内容的读写。
+// 设备同步的 C 接口（ime-201）：桌面端通过 SuzuCore 读写用户词库与设置文件。
 #include <chrono>
 #include <memory>
 #include <thread>
@@ -49,6 +49,11 @@ public:
         if (sy::stage_peer_snapshot(core_->user_data_dir, peer_id, suzu::input::dicts::main_dict(), snapshot, err) != SUZU_OK)
             return false;
         return rime_sync(err);
+    }
+
+    bool peer_snapshot(const std::string & peer_id, std::string * out) override {
+        *out = sy::read_peer_snapshot(core_->user_data_dir, peer_id, suzu::input::dicts::main_dict());
+        return true;
     }
 
     std::string export_config() override { return st::export_shared(core_->user_data_dir, st::kDesktop); }
@@ -107,7 +112,7 @@ public:
     }
 
 private:
-    // Rime 的同步在维护线程上异步进行：发起后等它结束（快照写完、合并完）才返回
+    // 词库同步在后台异步进行：发起后等它结束（快照写完、合并完）才返回
     bool rime_sync(std::string * err) {
         using namespace std::chrono;
         const auto deadline = steady_clock::now() + minutes(5);
@@ -117,18 +122,18 @@ private:
                steady_clock::now() < deadline)
             std::this_thread::sleep_for(milliseconds(200));   // 正在部署：等部署结束再同步
         if (s != SUZU_OK) {
-            *err = s == SUZU_E_NOT_READY ? "输入法一直在部署" : "Rime 同步失败";
+            *err = s == SUZU_E_NOT_READY ? "输入法一直在部署" : "用户词库同步失败";
             return false;
         }
         while (suzu_core_is_maintaining(core_)) {
             if (steady_clock::now() >= deadline) {
-                *err = "Rime 同步超时";
+                *err = "用户词库同步超时";
                 return false;
             }
             std::this_thread::sleep_for(milliseconds(100));
         }
         if (result->status.load() != SUZU_OK) {
-            *err = "Rime 未能完成用户词库同步，请检查日志";
+            *err = "未能完成用户词库同步，请检查日志";
             return false;
         }
         return true;
@@ -138,6 +143,10 @@ private:
 };
 
 }  // namespace
+
+struct SuzuSyncLink {
+    std::shared_ptr<sy::PacketStream> stream;
+};
 
 struct SuzuSync {
     std::unique_ptr<DesktopHost> host;
@@ -169,15 +178,6 @@ extern "C" void suzu_sync_destroy(SuzuSync * sync) {
     delete sync;
 }
 
-extern "C" SuzuStatus suzu_sync_start(SuzuSync * sync, int32_t port, int32_t * out_port) {
-    if (!sync || port < 0 || port > 65535) return SUZU_E_INVALID_ARGUMENT;
-    int p = 0;
-    std::string err;
-    if (!sync->service->start(port, &p, &err)) return SUZU_E_IO;
-    if (out_port) *out_port = p;
-    return SUZU_OK;
-}
-
 extern "C" SuzuStatus suzu_sync_identity_json(SuzuSync * sync, char ** out_json) {
     if (!sync || !out_json) return SUZU_E_INVALID_ARGUMENT;
     *out_json = suzu::input::json::dup(sync->service->identity_json());
@@ -190,22 +190,57 @@ extern "C" SuzuStatus suzu_sync_peers_json(SuzuSync * sync, char ** out_json) {
     return SUZU_OK;
 }
 
-extern "C" SuzuStatus suzu_sync_pair(SuzuSync * sync, const char * host, int32_t port, bool as_host) {
-    if (!sync || !host || port <= 0 || port > 65535) return SUZU_E_INVALID_ARGUMENT;
+extern "C" SuzuStatus suzu_sync_pair_linked(SuzuSync * sync, const char * peer_id, bool as_host) {
+    if (!sync || !peer_id) return SUZU_E_INVALID_ARGUMENT;
     std::string err;
-    return sync->service->pair(host, port, as_host, &err) ? SUZU_OK : SUZU_E_NOT_READY;
+    return sync->service->pair_linked(peer_id, as_host, &err) ? SUZU_OK : SUZU_E_NOT_FOUND;
 }
+
+extern "C" SuzuStatus suzu_sync_link_open(SuzuSync * sync, bool central, int32_t max_packet, SuzuSyncLinkSend send,
+                                          SuzuSyncLinkClosed closed, void * user_data, SuzuSyncLink ** out) {
+    if (out) *out = nullptr;
+    if (!sync || !send || !closed || !out || max_packet < static_cast<int32_t>(sy::PacketStream::kMinPacket)) return SUZU_E_INVALID_ARGUMENT;
+    try {
+        auto link = std::make_unique<SuzuSyncLink>();
+        link->stream = sync->service->open_link(
+            central, static_cast<size_t>(max_packet),
+            [send, user_data](const uint8_t * p, size_t n) { return send(user_data, p, static_cast<int32_t>(n)); },
+            [closed, user_data](sy::LinkClose why) { closed(user_data, static_cast<int32_t>(why)); });
+        if (!link->stream) return SUZU_E_NOT_READY;
+        *out = link.release();
+        return SUZU_OK;
+    } catch (...) {
+        return SUZU_E_INTERNAL;
+    }
+}
+
+extern "C" void suzu_sync_link_start(SuzuSyncLink * link) {
+    if (link) link->stream->start();
+}
+
+extern "C" void suzu_sync_link_packet(SuzuSyncLink * link, const uint8_t * data, int32_t size) {
+    if (link && data && size > 0) link->stream->on_packet(data, static_cast<size_t>(size));
+}
+
+extern "C" void suzu_sync_link_ready(SuzuSyncLink * link) {
+    if (link) link->stream->on_ready();
+}
+
+extern "C" void suzu_sync_link_close(SuzuSyncLink * link, bool link_down) {
+    if (link) link->stream->close(link_down ? sy::LinkClose::Down : sy::LinkClose::Cancelled);
+}
+
+extern "C" void suzu_sync_link_free(SuzuSyncLink * link) { delete link; }
 
 extern "C" SuzuStatus suzu_sync_confirm(SuzuSync * sync, const char * peer_id, bool accept) {
     if (!sync || !peer_id) return SUZU_E_INVALID_ARGUMENT;
     return sync->service->confirm(peer_id, accept) ? SUZU_OK : SUZU_E_NOT_FOUND;
 }
 
-extern "C" SuzuStatus suzu_sync_now(SuzuSync * sync, const char * peer_id, const char * host, int32_t port) {
-    const bool stored = !host || !*host;   // 不给地址：用上次连通的地址
-    if (!sync || !peer_id || (!stored && (port <= 0 || port > 65535))) return SUZU_E_INVALID_ARGUMENT;
+extern "C" SuzuStatus suzu_sync_now(SuzuSync * sync, const char * peer_id) {
+    if (!sync || !peer_id) return SUZU_E_INVALID_ARGUMENT;
     std::string err;
-    return sync->service->sync_now(peer_id, stored ? "" : host, stored ? 0 : port, &err) ? SUZU_OK : SUZU_E_NOT_FOUND;
+    return sync->service->sync_now(peer_id, &err) ? SUZU_OK : SUZU_E_NOT_FOUND;
 }
 
 extern "C" SuzuStatus suzu_sync_set_peer(SuzuSync * sync, const char * peer_id, const char * prefs_json) {

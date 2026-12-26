@@ -55,7 +55,18 @@ std::string trim(const std::string & s) {
     return s.substr(a, b - a);
 }
 
-// installation.yaml 顶层的一项（Rime 写的是一层 key: value，值可能带双引号）
+bool valid_id(const std::string & id) {
+    if (id.empty() || id.size() > 128) return false;
+    for (unsigned char c : id)
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'))
+            return false;
+    return true;
+}
+
+bool valid_db_name(const std::string & name) { return valid_id(name); }
+
+}  // namespace
+
 std::string installation_value(const std::string & user_dir, const std::string & key) {
     std::string text;
     if (!read_file(upath(user_dir) / "installation.yaml", &text, 1 << 20)) return {};
@@ -77,18 +88,6 @@ std::string installation_value(const std::string & user_dir, const std::string &
     }
     return {};
 }
-
-bool valid_id(const std::string & id) {
-    if (id.empty() || id.size() > 128) return false;
-    for (unsigned char c : id)
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'))
-            return false;
-    return true;
-}
-
-bool valid_db_name(const std::string & name) { return valid_id(name); }
-
-}  // namespace
 
 std::string installation_id(const std::string & user_dir) { return installation_value(user_dir, "installation_id"); }
 
@@ -161,6 +160,16 @@ void remove_peer_snapshot(const std::string & user_dir, const std::string & peer
     if (!valid_id(peer_id) || peer_id == installation_id(user_dir)) return;
     std::error_code ec;
     fs::remove_all(upath(sync_dir(user_dir)) / peer_id, ec);
+    for (const char * name : {".txt", ".prev.txt"}) fs::remove(upath(sent_snapshot_dir(user_dir)) / (peer_id + name), ec);
+}
+
+std::string sent_snapshot_dir(const std::string & user_dir) { return (upath(user_dir) / "suzu_sync" / "sent").u8string(); }
+
+std::string read_peer_snapshot(const std::string & user_dir, const std::string & peer_id, const std::string & db_name) {
+    std::string out;
+    if (!valid_id(peer_id) || !valid_db_name(db_name) || peer_id == installation_id(user_dir) ||
+        !read_file(upath(sync_dir(user_dir)) / peer_id / (db_name + ".userdb.txt"), &out)) return {};
+    return out;
 }
 
 SuzuStatus read_own_snapshot(const std::string & user_dir, const std::string & db_name, std::string * out) {

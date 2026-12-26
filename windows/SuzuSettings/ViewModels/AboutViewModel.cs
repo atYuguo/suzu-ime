@@ -186,16 +186,17 @@ public sealed partial class AboutViewModel : PageViewModelBase
     private void CancelDownload() => _downloadCts?.Cancel();
 
     [RelayCommand]
-    private void ReopenInstaller()
+    private async Task ReopenInstallerAsync()
     {
-        if (_updater == null || LaunchedInstaller is not { } path) return;
+        if (_updater == null || LaunchedInstaller is not { } path || DialogRelease is not { } release) return;
         try
         {
-            _updater.LaunchInstaller(path);
+            await _updater.LaunchInstallerAsync(path, release);
         }
         catch (Exception ex)
         {
             ErrorLog.Write(nameof(AboutViewModel), ex);
+            LaunchedInstaller = null;
             DialogStatus = "没能打开安装程序：" + ErrorLog.FirstLine(ex.Message);
             DialogStatusIsError = true;
         }
@@ -314,7 +315,7 @@ public sealed partial class AboutViewModel : PageViewModelBase
             string installer = await _updater.DownloadAsync(rel, progress, _downloadCts.Token);
             finished = true;
             UpdateText = $"{rel.Version} 已下载，正在打开安装程序";
-            _updater.LaunchInstaller(installer);
+            await _updater.LaunchInstallerAsync(installer, rel);
             LaunchedInstaller = installer;
             DialogStatus = "已打开安装程序，请按提示完成更新。";
         }

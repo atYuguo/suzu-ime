@@ -10,6 +10,7 @@ namespace SuzuSettings.ViewModels;
 /// 动态设置页。“输入功能”页（safeOnly = true）只显示安全字段；
 /// “AI 与排序”页（safeOnly = false）显示其余字段，并带本地 AI 开关与熔断解除。
 /// 可再按分组筛选：“快捷键”页只显示快捷键分组，“输入功能”页把它排除。
+/// 也可按字段筛选：动态个人词汇的开关只在“个人词汇系统”页显示。
 /// </summary>
 public sealed partial class DynamicSettingsViewModel : PageViewModelBase
 {
@@ -27,7 +28,9 @@ public sealed partial class DynamicSettingsViewModel : PageViewModelBase
         string? onlyGroup = null,
         string? excludeGroup = null,
         SettingsSnapshotStore? snapshots = null,
-        ShuangpinMemory? shuangpinMemory = null)
+        ShuangpinMemory? shuangpinMemory = null,
+        string? onlyPath = null,
+        string? excludePath = null)
         : base(feedback, busy)
     {
         _shuangpinMemory = shuangpinMemory ?? new ShuangpinMemory();
@@ -37,16 +40,24 @@ public sealed partial class DynamicSettingsViewModel : PageViewModelBase
         SafeOnly = safeOnly;
         _onlyGroup = onlyGroup;
         _excludeGroup = excludeGroup;
+        _onlyPath = onlyPath;
+        _excludePath = excludePath;
     }
 
     private readonly string? _onlyGroup;
     private readonly string? _excludeGroup;
+    private readonly string? _onlyPath;
+    private readonly string? _excludePath;
 
     public bool SafeOnly { get; }
 
     /// <summary>字段下方的只读说明（“快捷键”页用）。</summary>
     public IReadOnlyList<ShortcutRefGroup> ReferenceGroups { get; init; } = Array.Empty<ShortcutRefGroup>();
     public bool HasReference => ReferenceGroups.Count > 0;
+
+    /// <summary>“英文状态”一组，只在“输入功能”页有。</summary>
+    public InputPrefs? English { get; init; }
+    public bool HasEnglish => English != null;
     public bool ShowAiHeader => !SafeOnly;
 
     /// <summary>改动后等多久再保存。连续点数值框时只在停下后保存一次。</summary>
@@ -68,7 +79,7 @@ public sealed partial class DynamicSettingsViewModel : PageViewModelBase
     private ObservableCollection<SettingFieldViewModel> _fields = new();
 
     [ObservableProperty]
-    private string _aiStatusSummary = "使用本地量化模型结合上文优化首选准确率，全程离线不上传。";
+    private string _aiStatusSummary = "全程离线，不上传输入内容";
 
     [ObservableProperty]
     private bool _aiEnabled = true;
@@ -87,6 +98,10 @@ public sealed partial class DynamicSettingsViewModel : PageViewModelBase
     private string _loadError = "";
 
     public bool HasLoadError => LoadError.Length > 0;
+
+    /// <summary>最近一次保存失败的原因，保存成功后清空。使用引导的对话框挡住主窗口的提示，在引导里显示它。</summary>
+    [ObservableProperty]
+    private string _saveError = "";
 
     /// <summary>还没有任何数据、正在读取时显示骨架屏。有快照时直接显示快照，不显示骨架屏。</summary>
     public bool ShowSkeleton => IsLoading && Fields.Count == 0;
@@ -132,7 +147,9 @@ public sealed partial class DynamicSettingsViewModel : PageViewModelBase
     private IEnumerable<SettingFieldMeta> Visible(SettingsSnapshot snapshot) =>
         snapshot.Fields.Where(f => f.Safe == SafeOnly &&
             (_onlyGroup == null || f.Group == _onlyGroup) &&
-            (_excludeGroup == null || f.Group != _excludeGroup));
+            (_excludeGroup == null || f.Group != _excludeGroup) &&
+            (_onlyPath == null || f.Path == _onlyPath) &&
+            (_excludePath == null || f.Path != _excludePath));
 
     /// <summary>
     /// 套用快照。字段没变（同样的字段、同样的顺序）时原地更新值，控件不重建；
@@ -197,7 +214,7 @@ public sealed partial class DynamicSettingsViewModel : PageViewModelBase
     public void BindAiStatus(ServerStatusInfo? status)
     {
         if (SafeOnly || status == null) return;
-        AiStatusSummary = $"当前本地 AI 状态：{status.AiLabel}。全程本地离线推理，不上传输入内容。";
+        AiStatusSummary = $"{status.AiLabel} · 全程离线，不上传输入内容";
         _suppressAiToggle = true;
         try
         {
@@ -246,7 +263,7 @@ public sealed partial class DynamicSettingsViewModel : PageViewModelBase
     }
 
     /// <summary>
-    /// 改动即时保存：只发变了的字段，写入覆盖文件后由核心热重载，无需重新部署。
+    /// 改动即时保存：只发变了的字段，写入覆盖文件后由核心自动换上。
     /// </summary>
     private async Task SaveChangesAsync()
     {
@@ -263,6 +280,7 @@ public sealed partial class DynamicSettingsViewModel : PageViewModelBase
         if (changes.Count == 0) return;
 
         SaveResult res = await _service.SaveSettingsAsync(changes);
+        SaveError = res.Ok ? "" : ErrorLog.FirstLine(res.FieldErrors.Values.FirstOrDefault() ?? res.ErrorMessage ?? "输入法服务没有响应。");
         if (res.Ok)
         {
             foreach (var kv in changes) _saved[kv.Key] = kv.Value;
@@ -273,11 +291,6 @@ public sealed partial class DynamicSettingsViewModel : PageViewModelBase
                 number.TryCollect(out var current) && Equals(current, changes[number.Path]))
             {
                 Feedback.Show(FeedbackSeverity.Success, "已保存", $"{number.Label} {current}");
-            }
-            if (ChangesFuzzyRules(changes.Keys) || ChangesShuangpinPreedit(changes.Keys))
-            {
-                var (ok, error) = await _service.TriggerDeployAsync();
-                if (!ok) Feedback.Show(FeedbackSeverity.Error, "设置已保存，请重新部署", error ?? "输入法服务没有响应。");
             }
             return;
         }
@@ -307,28 +320,8 @@ public sealed partial class DynamicSettingsViewModel : PageViewModelBase
             : ErrorLog.FirstLine(general ?? res.ErrorMessage ?? "输入法服务没有响应。"));
     }
 
-    private const string FuzzyPreferencePath = "llm_rerank/unified/fp";
-
-    /// <summary>
-    /// 音对只在 AI 模糊音增强打开时写入拼写规则（input-core settings），规则变了才需要重新部署。在 <see cref="_saved"/> 更新后调用。
-    /// </summary>
-    private bool ChangesFuzzyRules(IEnumerable<string> changed)
-    {
-        bool On(string path) => _saved.TryGetValue(path, out object? v) && v is true;
-        bool IsPair(string path) => path.StartsWith(InlineOptionPrefix, StringComparison.Ordinal);
-        var keys = changed.ToList();
-        return (keys.Any(IsPair) && On(FuzzyPreferencePath))
-            || (keys.Contains(FuzzyPreferencePath) && _saved.Keys.Any(k => IsPair(k) && On(k)));
-    }
-
     private const string ShuangpinSchemePath = "suzu_shuangpin/scheme";
     private const string ShuangpinRawPreeditPath = "suzu_shuangpin/raw_preedit";
-
-    /// <summary>双拼时改“显示按键字母”要换编码显示规则，重新部署才生效；全拼时只保存。</summary>
-    private bool ChangesShuangpinPreedit(IEnumerable<string> changed) =>
-        changed.Contains(ShuangpinRawPreeditPath)
-        && _saved.TryGetValue(ShuangpinSchemePath, out object? v)
-        && v is IConvertible c && c.ToDouble(System.Globalization.CultureInfo.InvariantCulture) != 0;
 
     /// <summary>本页有没有和默认值不同的字段。“恢复默认”按钮据此启用。</summary>
     public bool CanResetDefaults => Fields.Any(f => !f.IsDefault);
@@ -434,13 +427,13 @@ public sealed partial class DynamicSettingsViewModel : PageViewModelBase
             var (ok, error) = await _service.ResetAiBreakerAsync();
             if (ok)
             {
-                Feedback.Show(FeedbackSeverity.Success, "已解除 AI 熔断", "");
+                Feedback.Show(FeedbackSeverity.Success, "已恢复 AI 排序", "");
                 await _status.RefreshStatusAsync();
                 BindAiStatus(_status.CurrentStatus);
             }
             else
             {
-                Feedback.Show(FeedbackSeverity.Error, "解除熔断失败", error ?? "未知错误");
+                Feedback.Show(FeedbackSeverity.Error, "没能恢复 AI 排序", error ?? "未知错误");
             }
         });
 }

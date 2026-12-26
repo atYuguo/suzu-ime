@@ -1,10 +1,14 @@
 // SuzuSetup.exe：Suzu 安装程序（NSIS）调用的助手，负责安装生命周期里 NSIS 做不了的部分。
 // 参照小狼毫的 NSIS + WeaselSetup.exe。NSIS 负责界面、解压、提权；这里负责：
 //
+//   prepare   <安装目录>  旧服务照常运行，用 next\ 里的新程序在后台预建词库索引
 //   stop      <安装目录>  暂停服务自启，请服务正常退出，再结束安装目录里残留的 Suzu 进程
 //   migrate   <安装目录>  卸载 0.1.28 及以前的 MSI 版（不弹窗、不关其他程序、保留输入法注册）
+//   swap      <安装目录>  把 next\ 里的新文件换上，失败时退回旧版
+//   clean     <安装目录>  删掉换下的旧文件
 //   install   <安装目录>  把 payload 里的 TIP 放到 tip\ 并注册
 //   finish               把 Suzu 加入当前用户的输入法列表，恢复服务自启
+//   start     <安装目录>  启动服务，等词库索引建好、能打字了再返回
 //   uninstall <安装目录>  停服务，移出输入法列表，注销并删除 TIP
 //   run-as-user <程序> [参数…]  以当前登录用户（不提权）启动程序，用于安装后下载模型
 //
@@ -29,11 +33,13 @@
 #include <vector>
 
 #include "server_lifecycle.h"
+#include "swap_dir.h"
 #include "tip_install.h"
 
 namespace {
 
 using suzu::win::server::ClearInstallHold;
+using suzu::win::server::CreateInstallReadyEvent;
 using suzu::win::server::RequestServerShutdown;
 using suzu::win::server::SetInstallHold;
 
@@ -72,8 +78,8 @@ std::wstring NormalizeDir(std::wstring dir) {
 }
 
 // 结束安装目录里的 SuzuServer.exe、SuzuSettings.exe。按完整路径判断，不会误伤同名的其他程序。
-// 返回结束的进程数。
-int KillSuzuProcesses(const std::wstring& install_dir) {
+// 返回结束的进程数。覆盖安装时留着 SuzuMcp.exe，AI 应用的连接靠它保持；relay 为真（卸载）时一并结束。
+int KillSuzuProcesses(const std::wstring& install_dir, bool relay = false) {
   const std::wstring prefix = Lower(NormalizeDir(install_dir)) + L"\\";
   int killed = 0;
   HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -81,7 +87,7 @@ int KillSuzuProcesses(const std::wstring& install_dir) {
   PROCESSENTRY32W pe{sizeof(pe)};
   for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
     const std::wstring exe = Lower(pe.szExeFile);
-    if (exe != L"suzuserver.exe" && exe != L"suzusettings.exe") continue;
+    if (exe != L"suzuserver.exe" && exe != L"suzusettings.exe" && !(relay && exe == L"suzumcp.exe")) continue;
     HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pe.th32ProcessID);
     if (p == nullptr) continue;
     wchar_t path[MAX_PATH * 2];
@@ -185,7 +191,30 @@ int CmdFinish() {
   return 0;   // 加入列表失败不算安装失败：输入法已注册，用户可以在系统设置里手动添加
 }
 
+// 经 explorer 启动，服务不带管理员权限。等不到也不算安装失败：服务仍在后台准备。
+int CmdStart(const std::wstring& dir) {
+  HANDLE ready = CreateInstallReadyEvent();
+  wchar_t win[MAX_PATH];
+  GetWindowsDirectoryW(win, MAX_PATH);
+  const std::wstring exe = std::wstring(win) + L"\\explorer.exe";
+  std::wstring cmd = L"\"" + exe + L"\" \"" + dir + L"\\SuzuServer.exe\"";
+  STARTUPINFOW si{sizeof(si)};
+  PROCESS_INFORMATION pi{};
+  const ULONGLONG t0 = GetTickCount64();
+  if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+    Log(L"start: cannot launch server error=%lu", GetLastError());
+  } else {
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    const DWORD w = ready != nullptr ? WaitForSingleObject(ready, 15000) : WAIT_FAILED;
+    Log(L"start: server ready=%d after %llu ms", w == WAIT_OBJECT_0 ? 1 : 0, GetTickCount64() - t0);
+  }
+  if (ready != nullptr) CloseHandle(ready);
+  return 0;
+}
+
 int CmdUninstall(const std::wstring& dir) {
+  KillSuzuProcesses(dir, /*relay=*/true);
   CmdStop(dir);
   Log(L"uninstall: remove from input method list rc=%d", SetImeListed(false));
   const int rc = suzu::win::setup::UninstallTip(dir);
@@ -270,6 +299,21 @@ int RunAsUser(const std::wstring& file, const std::wstring& params) {
   return rc;
 }
 
+// 预建索引要用登录用户的词库目录，所以不提权启动。做不成也继续安装，新服务首次启动时再建。
+int CmdPrepare(const std::wstring& dir) {
+  HANDLE ready = CreateInstallReadyEvent();
+  const ULONGLONG t0 = GetTickCount64();
+  DWORD w = WAIT_FAILED;
+  if (ready != nullptr) {
+    if (RunAsUser(dir + L"\\next\\SuzuServer.exe", L"--prewarm \"" + dir + L"\"") == 0) {
+      w = WaitForSingleObject(ready, 20000);
+    }
+    CloseHandle(ready);
+  }
+  Log(L"prepare: index ready=%d after %llu ms", w == WAIT_OBJECT_0 ? 1 : 0, GetTickCount64() - t0);
+  return 0;
+}
+
 // 把 argv[from..] 重新拼成命令行参数（按 CommandLineToArgvW 的规则加引号）
 std::wstring JoinArgs(wchar_t** argv, int argc, int from) {
   std::wstring out;
@@ -322,12 +366,22 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     rc = CmdFinish();
   } else if (dir.empty()) {
     Log(L"missing install dir");
+  } else if (cmd == L"prepare") {
+    rc = CmdPrepare(dir);
+  } else if (cmd == L"swap") {
+    rc = suzu::win::setup::SwapInNext(dir) ? 0 : 1;
+    if (rc != 0) ClearInstallHold();   // 旧版已原样退回，让它能重新启动
+  } else if (cmd == L"clean") {
+    suzu::win::setup::CleanSwapLeftovers(dir);
+    rc = 0;
   } else if (cmd == L"stop") {
     rc = CmdStop(dir);
   } else if (cmd == L"migrate") {
     rc = CmdMigrate(dir);
   } else if (cmd == L"install") {
     rc = suzu::win::setup::InstallTip(dir);
+  } else if (cmd == L"start") {
+    rc = CmdStart(dir);
   } else if (cmd == L"uninstall") {
     rc = CmdUninstall(dir);
   }

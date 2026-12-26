@@ -119,7 +119,7 @@ void CandidateSkin::Reset(Image& img) noexcept {
 }
 
 bool CandidateSkin::BeginSync(const AppearanceConfig& cfg, const std::wstring& user_dir,
-                              HWND notify_hwnd, UINT notify_msg) {
+                              HWND notify_hwnd, UINT notify_msg, bool synchronous) {
   if (!cfg.decorations_enabled || user_dir.empty()) {
     if (cache_) {
       std::lock_guard<std::mutex> lock(cache_->mu);
@@ -257,6 +257,77 @@ bool CandidateSkin::BeginSync(const AppearanceConfig& cfg, const std::wstring& u
       sliced_ = true;
       changed = true;
     }
+  }
+
+  if (!jobs.empty() && synchronous) {
+    // 同步解码路径：供设置页实时预览首帧即出皮肤图，不依赖异步窗口消息
+    auto decode_one = [](const DecodeJob& job) -> CompletedSlot {
+      std::unique_lock<std::mutex> decode;
+      if (job.entry) {
+        decode = std::unique_lock<std::mutex>(job.entry->decode);
+        if (job.entry->ready.load(std::memory_order_acquire)) {
+          CompletedSlot hit = job.entry->result;
+          hit.gen = job.gen;
+          return hit;
+        }
+      }
+      CompletedSlot out;
+      out.kind = job.kind;
+      out.piece_index = job.piece_index;
+      out.gen = job.gen;
+      out.path = job.path;
+      out.mtime = job.mtime;
+      try {
+        ::suzu::win::skin::Animation anim;
+        if (::suzu::win::skin::DecodeFile(job.path, anim, job.max_frames, job.limits) &&
+            anim.width > 0 && anim.height > 0) {
+          const size_t bytes = static_cast<size_t>(anim.width) * anim.height * 4;
+          for (size_t i = 0; i < anim.frames.size(); ++i) {
+            std::vector<uint8_t>& buf = anim.frames[i];
+            if (buf.size() < bytes) break;
+            for (size_t p = 0; p < bytes; p += 4) {
+              const uint8_t r = buf[p];
+              const uint8_t g = buf[p + 1];
+              const uint8_t bl = buf[p + 2];
+              const uint8_t a = buf[p + 3];
+              buf[p] = Premul(bl, a);
+              buf[p + 1] = Premul(g, a);
+              buf[p + 2] = Premul(r, a);
+              buf[p + 3] = a;
+            }
+            out.frames.push_back(std::make_shared<const std::vector<uint8_t>>(std::move(buf)));
+            out.delays.push_back(i < anim.delays.size() ? anim.delays[i] : 0.1);
+          }
+          if (!out.frames.empty()) {
+            out.w = anim.width;
+            out.h = anim.height;
+          }
+        }
+      } catch (...) {
+        out.frames.clear();
+        out.delays.clear();
+        out.w = 0;
+        out.h = 0;
+      }
+      if (job.entry && !out.frames.empty()) {
+        job.entry->result = out;
+        job.entry->ready.store(true, std::memory_order_release);
+      }
+      return out;
+    };
+    if (async_state_) {
+      std::vector<CompletedSlot> results;
+      results.reserve(jobs.size());
+      for (const DecodeJob& job : jobs) results.push_back(decode_one(job));
+      {
+        std::lock_guard<std::mutex> lock(async_state_->mu);
+        for (auto& r : results) async_state_->completed.push_back(std::move(r));
+      }
+      changed = ApplyAsyncResults(cfg) || changed;
+    } else {
+      DropAllPending();
+    }
+    return changed;
   }
 
   if (!jobs.empty() && (notify_hwnd || cache_) && async_state_) {
@@ -483,8 +554,8 @@ ID2D1Bitmap* CandidateSkin::BitmapFor(ID2D1RenderTarget* rt, Image& img, size_t 
 ID2D1Bitmap* CandidateSkin::ScaledBackgroundBitmap(ID2D1RenderTarget* rt, int dst_w, int dst_h) {
   EnsureOwner(rt);
   if (background_.frames.empty() || dst_w <= 0 || dst_h <= 0) return nullptr;
-  // 只有非像素画且缩小幅度大于 1.5 倍时才用 WIC Fant 预缩缓存，避免双线性采样锯齿（W3）
-  if (background_.w <= dst_w * 3 / 2 && background_.h <= dst_h * 3 / 2) return nullptr;
+  // 非像素画且尺寸与原图不同时，用 WIC HighQualityCubic 预缩并缓存，避免 D2D 双线性发糊
+  if (background_.w == dst_w && background_.h == dst_h) return nullptr;
   if (bg_scaled_.dst_w != dst_w || bg_scaled_.dst_h != dst_h || bg_scaled_.pbgra.empty()) {
     SafeRelease(bg_scaled_.bitmap);
     bg_scaled_.dst_w = 0;
@@ -513,9 +584,8 @@ ID2D1Bitmap* CandidateSkin::ScaledWidgetBitmap(ID2D1RenderTarget* rt, size_t fra
                                                int dst_h) {
   EnsureOwner(rt);
   if (frame >= widget_.frames.size() || dst_w <= 0 || dst_h <= 0) return nullptr;
-  // 与背景图同一条规则（W3）：缩小超过 1.5 倍时先用 WIC Fant 预缩，再按原尺寸贴。
-  // D2D 双线性一次缩好几倍只采 4 个点，发丝、描边会丢细节、起锯齿。
-  if (widget_.w <= dst_w * 3 / 2 && widget_.h <= dst_h * 3 / 2) return nullptr;
+  // 非像素画且尺寸与原图不同时，用 WIC HighQualityCubic 预缩并缓存，避免 D2D 双线性发糊与锯齿
+  if (widget_.w == dst_w && widget_.h == dst_h) return nullptr;
   ScaledWidgetCache& c = widget_scaled_;
   if (c.gen != widget_.gen || c.dst_w != dst_w || c.dst_h != dst_h ||
       c.frames.size() != widget_.frames.size()) {
@@ -702,24 +772,34 @@ void CandidateSkin::DrawWidget(ID2D1RenderTarget* rt, const AppearanceConfig& cf
                                const skin::RectF& rect, double elapsed_s) {
   double next = 0;
   const size_t frame = skin::AnimationFrameAt(widget_.delays, elapsed_s, next);
-  ID2D1Bitmap* bmp = nullptr;
+  const int dw = static_cast<int>(std::lround(rect.right - rect.left));
+  const int dh = static_cast<int>(std::lround(rect.bottom - rect.top));
+  if (dw <= 0 || dh <= 0) return;
+  ID2D1Bitmap* scaled_bmp = nullptr;
   if (!cfg.widget_pixelated) {
-    bmp = ScaledWidgetBitmap(rt, frame, static_cast<int>(std::lround(rect.right - rect.left)),
-                             static_cast<int>(std::lround(rect.bottom - rect.top)));
+    scaled_bmp = ScaledWidgetBitmap(rt, frame, dw, dh);
   }
-  if (bmp == nullptr) bmp = BitmapFor(rt, widget_, frame);
+  ID2D1Bitmap* bmp = scaled_bmp != nullptr ? scaled_bmp : BitmapFor(rt, widget_, frame);
   if (bmp == nullptr) return;
-  const D2D1_RECT_F dst = D2D1::RectF(rect.left, rect.top, rect.right, rect.bottom);
+  // 严格对齐整数物理像素，避免已高质量预缩的挂件再被 D2D 浮点坐标二次双线性糊掉
+  const float x0 = std::round(rect.left);
+  const float y0 = std::round(rect.top);
+  const D2D1_RECT_F dst =
+      D2D1::RectF(x0, y0, x0 + static_cast<float>(dw), y0 + static_cast<float>(dh));
+  const D2D1_BITMAP_INTERPOLATION_MODE mode =
+      (scaled_bmp != nullptr || cfg.widget_pixelated || (widget_.w == dw && widget_.h == dh))
+          ? D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+          : D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
   if (cfg.widget_flipped) {
     D2D1_MATRIX_3X2_F prev;
     rt->GetTransform(&prev);
-    const float cx = (rect.left + rect.right) * 0.5f;
+    const float cx = x0 + static_cast<float>(dw) * 0.5f;
     rt->SetTransform(D2D1::Matrix3x2F::Scale(-1.0f, 1.0f, D2D1::Point2F(cx, 0.0f)) * prev);
-    rt->DrawBitmap(bmp, &dst, 1.0f, Interp(cfg.widget_pixelated), nullptr);
+    rt->DrawBitmap(bmp, &dst, 1.0f, mode, nullptr);
     rt->SetTransform(prev);
     return;
   }
-  rt->DrawBitmap(bmp, &dst, 1.0f, Interp(cfg.widget_pixelated), nullptr);
+  rt->DrawBitmap(bmp, &dst, 1.0f, mode, nullptr);
 }
 
 void CandidateSkin::DrawShadow(ID2D1RenderTarget* rt, int slot, const skin::RectF& shape,
@@ -849,6 +929,28 @@ size_t CandidateSkin::WidgetFrameIndex(double elapsed_s) const {
   return skin::AnimationFrameAt(widget_.delays, elapsed_s, next);
 }
 
+namespace {
+
+// 四个角各有横、竖两个半径的圆角矩形，角的顺序为左上、右上、右下、左下
+void AddRoundedFigure(ID2D1GeometrySink* sink, const D2D1_RECT_F& rc, const D2D1_SIZE_F (&c)[4]) {
+  const auto arc = [sink](float x, float y, const D2D1_SIZE_F& size) {
+    sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(x, y), size, 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                                  D2D1_ARC_SIZE_SMALL));
+  };
+  sink->BeginFigure(D2D1::Point2F(rc.left + c[0].width, rc.top), D2D1_FIGURE_BEGIN_FILLED);
+  sink->AddLine(D2D1::Point2F(rc.right - c[1].width, rc.top));
+  arc(rc.right, rc.top + c[1].height, c[1]);
+  sink->AddLine(D2D1::Point2F(rc.right, rc.bottom - c[2].height));
+  arc(rc.right - c[2].width, rc.bottom, c[2]);
+  sink->AddLine(D2D1::Point2F(rc.left + c[3].width, rc.bottom));
+  arc(rc.left, rc.bottom - c[3].height, c[3]);
+  sink->AddLine(D2D1::Point2F(rc.left, rc.top + c[0].height));
+  arc(rc.left + c[0].width, rc.top, c[0]);
+  sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+}
+
+}  // namespace
+
 void DrawPanelBorder(ID2D1Factory* factory, ID2D1RenderTarget* rt, ID2D1Brush* brush,
                      const AppearanceConfig& cfg, float w, float h, float radius, float scale) {
   float t = 0, r = 0, b = 0, l = 0;
@@ -859,28 +961,60 @@ void DrawPanelBorder(ID2D1Factory* factory, ID2D1RenderTarget* rt, ID2D1Brush* b
   l *= scale;
   const float widest = std::max(std::max(t, r), std::max(b, l));
   if (factory == nullptr || !(widest > 0) || w <= 0 || h <= 0) return;
-  const float outer_r = std::min(radius, std::min(w, h) * 0.5f);
-  ID2D1RoundedRectangleGeometry* outer = nullptr;
-  ID2D1RoundedRectangleGeometry* inner = nullptr;
-  const D2D1_ROUNDED_RECT outer_rect =
-      D2D1::RoundedRect(D2D1::RectF(0, 0, w, h), outer_r, outer_r);
-  if (FAILED(factory->CreateRoundedRectangleGeometry(&outer_rect, &outer))) return;
+  const float outer_r = std::max(0.0f, std::min(radius, std::min(w, h) * 0.5f));
   const float iw = w - l - r;
   const float ih = h - t - b;
-  if (iw > 0 && ih > 0) {
-    const float ir = std::max(0.0f, std::min(outer_r - widest, std::min(iw, ih) * 0.5f));
-    const D2D1_ROUNDED_RECT inner_rect = D2D1::RoundedRect(D2D1::RectF(l, t, w - r, h - b), ir, ir);
-    if (FAILED(factory->CreateRoundedRectangleGeometry(&inner_rect, &inner))) inner = nullptr;
+
+  // 内侧每个角按相邻两条边各自的粗细收窄。两边都是 0 时与外框重合，不画出东西；
+  // 四边一样粗时就是普通的圆角描边
+  const auto corner = [outer_r](float side_x, float side_y) {
+    const D2D1_SIZE_F c = D2D1::SizeF(outer_r - side_x, outer_r - side_y);
+    return c.width > 0 && c.height > 0 ? c : D2D1::SizeF(0, 0);
+  };
+  D2D1_SIZE_F inner[4] = {corner(l, t), corner(r, t), corner(r, b), corner(l, b)};
+  const auto fit = [](float room, float used) { return used > room ? room / used : 1.0f; };
+  const float shrink = std::min(std::min(fit(iw, inner[0].width + inner[1].width),
+                                         fit(iw, inner[3].width + inner[2].width)),
+                                std::min(fit(ih, inner[0].height + inner[3].height),
+                                         fit(ih, inner[1].height + inner[2].height)));
+
+  ID2D1PathGeometry* path = nullptr;
+  ID2D1GeometrySink* sink = nullptr;
+  if (SUCCEEDED(factory->CreatePathGeometry(&path)) && SUCCEEDED(path->Open(&sink))) {
+    sink->SetFillMode(D2D1_FILL_MODE_ALTERNATE);
+    const D2D1_SIZE_F o = D2D1::SizeF(outer_r, outer_r);
+    AddRoundedFigure(sink, D2D1::RectF(0, 0, w, h), {o, o, o, o});
+    if (iw > 0 && ih > 0) {
+      for (D2D1_SIZE_F& c : inner) c = D2D1::SizeF(c.width * shrink, c.height * shrink);
+      AddRoundedFigure(sink, D2D1::RectF(l, t, w - r, h - b), inner);
+    }
+    if (SUCCEEDED(sink->Close())) rt->FillGeometry(path, brush, nullptr);
   }
-  ID2D1Geometry* parts[2] = {outer, inner};
-  ID2D1GeometryGroup* group = nullptr;
-  if (SUCCEEDED(factory->CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, parts,
-                                             inner != nullptr ? 2u : 1u, &group))) {
-    rt->FillGeometry(group, brush, nullptr);
-    group->Release();
+  SafeRelease(sink);
+  SafeRelease(path);
+}
+
+void FillSegmentedStroke(ID2D1Factory* factory, ID2D1RenderTarget* rt, ID2D1Brush* brush,
+                         suzu::render::SegmentedStroke stroke, const D2D1_RECT_F& rc, float radius,
+                         float scale) {
+  for (float& w : stroke.sides) w *= scale;
+  for (float& w : stroke.corners) w *= scale;
+  const auto loops = suzu::render::BuildSegmentedStroke(
+      suzu::render::RectF{rc.left, rc.top, rc.right, rc.bottom}, radius, false, stroke);
+  if (factory == nullptr || loops.empty()) return;
+  ID2D1PathGeometry* path = nullptr;
+  ID2D1GeometrySink* sink = nullptr;
+  if (SUCCEEDED(factory->CreatePathGeometry(&path)) && SUCCEEDED(path->Open(&sink))) {
+    sink->SetFillMode(D2D1_FILL_MODE_WINDING);
+    for (const auto& loop : loops) {
+      sink->BeginFigure(D2D1::Point2F(loop[0].x, loop[0].y), D2D1_FIGURE_BEGIN_FILLED);
+      for (size_t i = 1; i < loop.size(); ++i) sink->AddLine(D2D1::Point2F(loop[i].x, loop[i].y));
+      sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    }
+    if (SUCCEEDED(sink->Close())) rt->FillGeometry(path, brush, nullptr);
   }
-  SafeRelease(inner);
-  SafeRelease(outer);
+  SafeRelease(sink);
+  SafeRelease(path);
 }
 
 PanelClip::PanelClip(ID2D1Factory* factory, ID2D1RenderTarget* rt, float w, float h,

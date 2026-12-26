@@ -42,9 +42,9 @@ final class ModelStore: ObservableObject {
     private let requestInternet: @MainActor () -> Bool
     var userDataDir: URL { library.userDataDir }
 
-    init(userDataDir: URL, rimeDir: URL? = nil,
+    init(userDataDir: URL,
          requestInternet: @escaping @MainActor () -> Bool = { HardenedAccess.requestModelDownload(confirm: ModelStore.confirmInternet) }) {
-        library = ModelLibrary(userDataDir: userDataDir, rimeDir: rimeDir)
+        library = ModelLibrary(userDataDir: userDataDir)
         self.requestInternet = requestInternet
         do {
             models = try ModelLibrary.loadCatalog()
@@ -131,11 +131,6 @@ final class ModelStore: ObservableObject {
     }
 
     var grammarInstalled: Bool { grammarSize != nil }
-    /// 选择语法模型文件时先打开的目录：鼠须管目录存在就从那里开始。
-    var grammarPickerDirectory: URL? {
-        guard let rimeDir = library.rimeDir, FileManager.default.fileExists(atPath: rimeDir.path) else { return nil }
-        return rimeDir
-    }
 
     @discardableResult
     func use(_ model: CatalogModel) -> Bool {
@@ -162,15 +157,6 @@ final class ModelStore: ObservableObject {
         }
     }
 
-    func downloadGrammar() {
-        let library = library
-        start(title: String(localized: "万象语法模型"), target: Self.grammarTarget, downloading: true) { progress in
-            try await library.prepareGrammar(progress: progress)
-        } finish: { store in
-            store.didChangeGrammar(String(localized: "已下载并启用语法模型。"))
-        }
-    }
-
     func setGrammarEnabled(_ enabled: Bool) {
         guard !isBusy else { return }
         grammarChange(enabled ? String(localized: "已启用语法模型。") : String(localized: "已停用语法模型。")) {
@@ -182,16 +168,6 @@ final class ModelStore: ObservableObject {
         guard !isBusy else { return }
         grammarChange(String(localized: "已删除语法模型。")) {
             try library.removeGrammar()
-        }
-    }
-
-    func importGrammar(from url: URL) {
-        let library = library
-        start(title: String(localized: "万象语法模型"), target: Self.grammarTarget, downloading: false) { _ in
-            try library.importGrammar(from: url)
-            try library.setGrammarEnabled(true)
-        } finish: { store in
-            store.didChangeGrammar(String(localized: "已复制并启用语法模型。"))
         }
     }
 
@@ -215,7 +191,7 @@ final class ModelStore: ObservableObject {
     private static func confirmInternet() -> Bool {
         let alert = NSAlert()
         alert.messageText = String(localized: "允许 Suzu 访问互联网并下载模型？")
-        alert.informativeText = String(localized: "开启后将立即下载所选模型，也允许应用更新和词库等功能联网。此设置会保留，可随时在“状态与诊断”中关闭。")
+        alert.informativeText = String(localized: "开启后将立即下载所选模型，也允许应用更新和词库等功能联网。此设置会保留，可随时在“高级与诊断”中关闭。")
         alert.addButton(withTitle: String(localized: "开启并下载"))
         alert.addButton(withTitle: String(localized: "保持关闭")).keyEquivalent = "\u{1b}"
         return alert.runModal() == .alertFirstButtonReturn

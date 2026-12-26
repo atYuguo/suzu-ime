@@ -37,7 +37,7 @@ public static class GalleryCli
             return 2;
         }
         string tempState = Path.Combine(Path.GetTempPath(), "suzu-gallery-sync-" + Guid.NewGuid().ToString("N"));
-        SemVer? version = OperatingSystem.IsWindows() ? UpdateService.InstalledVersion() : null;
+        SemVer? version = UpdateService.InstalledVersion();
         var online = new OnlineGallery(http ?? OnlineGallery.CreateClient(version), version, tempState, url);
         try
         {

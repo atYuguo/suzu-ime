@@ -8,12 +8,14 @@
 #endif
 #include <windows.h>
 #include <dwrite.h>
+#include <suzu/render/display_list.h>
+#include <suzu/win/protocol/messages.h>
 #include <suzu/win/protocol/render.h>
 
+#include <chrono>
+#include <memory>
 #include <string>
 #include <vector>
-
-#include <suzu/win/protocol/messages.h>
 
 #include "appearance_config.h"
 #include "candidate_skin.h"
@@ -28,13 +30,21 @@ struct IDWriteTextLayout;
 namespace suzu::win::tip {
 
 // One message-only window per active rendering connection.
+// 布局、基线对齐、自动换行、高亮块、翻页器与 AI 标识全部由 suzu::render::RenderSession
+// 输出 DisplayList，本类仅作为 Direct2D / DirectWrite 薄绘制后端。
 class CandidateRenderer {
  public:
   CandidateRenderer(const std::wstring& dir, const std::shared_ptr<CandidateSkin::Cache>& cache)
-      : user_dir_(dir), skin_(cache), anim_epoch_ms_(cache->epoch) {}
-  void Preload() { ReloadAppearanceIfNeeded(); }
+      : user_dir_(dir), shared_(cache), skin_(cache), anim_epoch_(cache->epoch) {}
+  void Preload() {
+    ReloadAppearanceIfNeeded();
+    RefreshDarkMode();
+    SyncScene(user_dir_);
+  }
   bool Visible() const { return visible_; }
-  bool MayAnimate() const { return appearance_.decorations_enabled; }
+  bool MayAnimate() const {
+    return appearance_.decorations_enabled || LiveBackdrop() || settling_;
+  }
   ~CandidateRenderer();
 
   CandidateRenderer(const CandidateRenderer&) = delete;
@@ -43,61 +53,108 @@ class CandidateRenderer {
   bool Draw(render::Surface& surface, uint32_t request, render::Request options,
             const protocol::SnapshotResponse& snapshot);
 
+  struct PreviewOutput {
+    int full_w = 0;
+    int full_h = 0;
+    int panel_x = 0;
+    int panel_y = 0;
+    int panel_w = 0;
+    int panel_h = 0;
+    bool animated = false;      // 底板持续变化，或换选动画还没到位，需要按帧重画
+    bool scene_failed = false;  // 选了场景主题但读不出来
+    bool clipped = false;       // 四周的光影放不下，裁掉了外圈
+    render::Reach reach{};      // 模型等伸到候选框外多远
+    std::vector<suzu::render::HitRegion> regions;  // 可点选的元素，整张图的物理像素
+    std::vector<suzu::render::ScenePart> scene_parts;  // 场景里的部件，坐标同上
+    std::vector<uint8_t> pbgra;
+  };
+
+  // 之后的预览画动画的第 seconds 秒，不看实际时间，也不管系统有没有关动画。小于 0 恢复按实际时间画。
+  // restart 时忘掉上一帧的选中位置，不接着做换选动画。
+  void SetPreviewTime(double seconds, bool restart);
+
+  // 设置页实时预览同源离屏渲染：直接复用同一套 DisplayList + Direct2D/DirectWrite + CandidateSkin。
+  bool RenderPreview(const AppearanceConfig& ap,
+                     const std::wstring& skin_user_dir,
+                     UINT dpi,
+                     bool system_dark,
+                     const protocol::SnapshotResponse& snapshot,
+                     PreviewOutput& out);
+
   static LRESULT CALLBACK WndProc(HWND hwnd,
                                   UINT msg,
                                   WPARAM wparam,
                                   LPARAM lparam);
 
  private:
+  struct CachedLayout {
+    std::string utf8;
+    suzu::render::TextRole role = suzu::render::TextRole::kCandidate;
+    float font_size_px = 0.0f;
+    int font_weight = 400;
+    IDWriteTextLayout* layout = nullptr;
+    std::vector<DWRITE_TEXT_RANGE> dim_ranges;
+  };
+
   void Update(const protocol::SnapshotResponse& snapshot);
   void ShowModeToast(bool ascii_mode);
   void Destroy();
-  enum class Role { kPreedit, kBadge, kCandidate, kComment, kToast, kMarker, kPager };
-  // AI 标记，自己画成图形，与 Mac（BadgeGlyph）和 Android（ComboBadgeSpan）一致：
-  //   kHollow ◇ 模型参与排序；kPetals ❖ 语法模型整句；kCombo ❖◇ 两者都参与，
-  //   画成 ◇ 里套一个 ❖，只占一个位置；kNested ◈ 两阶段拼出的首选。
-  enum class Marker { kHollow, kPetals, kCombo, kNested };
-  struct Run {
-    IDWriteTextLayout* layout = nullptr;
-    float x = 0;
-    float y = 0;
-    Role role = Role::kCandidate;
-    bool selected = false;
-    // 注释里的“暗标记”（标记后跟 U+FE0E），画成半透明，与 Android 一致。
-    std::vector<DWRITE_TEXT_RANGE> dim_ranges;
-    // Role::kCandidate：开头序号（含“. ”）的长度，序号用自己的字号和颜色。
-    UINT32 label_len = 0;
-    // Role::kMarker：(x, y) 是标记正方形的左上角，side 是边长。
-    Marker marker = Marker::kHollow;
-    // kMarker：暗标记；kPager：这个方向没有可翻的页。
-    bool dim = false;
-    float side = 0;
-  };
-
   bool EnsureCreated();
   bool EnsureTextFormat(UINT dpi);
   void ReloadAppearanceIfNeeded();
-  void ReleaseRuns();
-  IDWriteTextLayout* MakeLayout(const std::wstring& text,
-                                float& width,
-                                float& height);
-  // 候选：序号（label_len 个码元）用序号字号，选中且开了加粗时候选字加粗。
-  IDWriteTextLayout* MakeCandidateLayout(const std::wstring& label,
-                                         const std::wstring& text,
-                                         bool selected,
-                                         float& width,
-                                         float& height);
-  // 注释用的排版：字号是候选字的 kCommentScale 倍（与 Mac 注释用小一号的标签字体一致），
-  // baseline_dy 返回与同一行候选字基线对齐要下移的距离。
-  IDWriteTextLayout* MakeCommentLayout(const std::wstring& text,
-                                       IDWriteTextLayout* main_layout,
-                                       float& width,
-                                       float& height,
-                                       float& baseline_dy);
-  // 注释全是 AI 标记时按图形排版，返回占用的宽度；不是标记时返回 -1，按文字排版。
-  float AddMarkerRuns(const std::wstring& comment, float x, float y,
-                      float line_h, bool selected);
-  void DrawMarker(const Run& r, ID2D1SolidColorBrush* brush);
+  void ReleaseTextCache();
+
+  // 场景主题：底板、选中框、描边和阴影由 core/render 的场景渲染画成位图垫在最下面，
+  // 文字、边缘装饰和挂件仍由本类画。
+  void SyncScene(const std::wstring& user_dir);
+  // 当前配色（含内置深浅色）的底板色和选中色
+  void CurrentBackgrounds(suzu::render::Rgba& panel, suzu::render::Rgba& selected) const;
+  void ApplyScene(suzu::render::Appearance& ap) const;
+  void ApplySceneColors(suzu::render::Palette& palette) const;
+  // 箭头按行高居中时字号越大越往下沉，抬回到与序号字号时一样高
+  void LiftPager(suzu::render::Appearance& ap);
+  bool SceneUsesOwnColors() const {
+    return !(appearance_.scene_custom_colors && appearance_.theme == ThemeMode::kCustom);
+  }
+  const suzu::render::DisplayList& ActiveList() const {
+    return toast_mode_ ? toast_list_ : render_session_.CurrentList();
+  }
+  bool DrawScene(double elapsed);
+  // 文字画成什么样：照现在的状态，或者候选全按没选中、全按选中
+  enum class Look { kShown, kDry, kWet };
+  // 场景接管文字时，把文字交给它画：没选中、选中两种颜色各一份。否则清掉上次交的
+  void HandInk(int full_w, int full_h);
+  suzu::render::Rgba TextColor(const suzu::render::DrawCommand& cmd, Look look) const;
+  bool OwnDisabledPager(const suzu::render::DrawCommand& cmd) const;
+  const TextGlow* GlowOf(const suzu::render::DrawCommand& cmd, Look look) const;
+  // 文字背后的光，与整个窗口一样大的预乘 BGRA；没有发光的文字时为空。借候选窗的位图画，要在 BeginDraw 之前调用
+  std::vector<uint8_t> MakeGlow(Look look, int full_w, int full_h);
+  void DrawGlow(const std::vector<uint8_t>& pixels, int full_w, int full_h);
+  // 文字指令的原点到候选框左上角；场景抬起选中框时，里面的文字一起上移
+  float TextTop(const suzu::render::DrawCommand& cmd) const;
+  void DrawTextCommand(const suzu::render::DrawCommand& cmd, float ox, float oy, suzu::render::Rgba color,
+                       ID2D1SolidColorBrush* brush);
+  // 底板自己在动
+  bool LiveBackdrop() const { return !toast_mode_ && scene_ != nullptr && scene_->Animated() && !reduced_motion_; }
+
+  // DirectWrite 测量回调：同步建立并缓存 IDWriteTextLayout，供 Render() 直接复用来画。
+  suzu::render::TextMetrics MeasureText(std::string_view utf8,
+                                        suzu::render::TextRole role,
+                                        float font_size_px,
+                                        int font_weight);
+  const CachedLayout* FindOrCreateLayout(std::string_view utf8,
+                                         suzu::render::TextRole role,
+                                         float font_size_px,
+                                         int font_weight);
+  IDWriteTextLayout* BuildDWriteLayout(const std::wstring& wide,
+                                       suzu::render::TextRole role,
+                                       float font_size_px,
+                                       int font_weight,
+                                       suzu::render::TextMetrics& out_metrics);
+  void EnsureRefLineMetrics();
+  void DrawMarker(const suzu::render::DrawCommand& cmd, float ox, float oy,
+                  ID2D1SolidColorBrush* brush);
+
   // 输出预乘 BGRA 到共享区，保留圆角与阴影的透明度。
   void Render();
   bool EnsureDib(HDC screen, int full_w, int full_h);
@@ -136,33 +193,47 @@ class CandidateRenderer {
   IDWriteFontCollection* system_fonts_ = nullptr;   // 用内置字体时，表情和标记符号回到系统集合找
   bool bundled_fonts_tried_ = false;
   bool format_bundled_ = false;                     // format_ 用的是内置字体集合
-  // 候选参考行高缓存（按字号/字重/缩放/字体变化失效），避免每个候选都多建一次 DirectWrite 排版
+  // 候选参考行高缓存（按字号/字重/缩放/字体变化失效），防止 Emoji 把单行撑高
   IDWriteTextFormat* ref_format_ = nullptr;
   float ref_scale_ = 0.0f;
-  float ref_label_size_ = 0.0f;
-  int ref_label_weight_ = 0;
   float ref_font_size_ = 0.0f;
   int ref_font_weight_ = 0;
   float ref_line_height_ = 0.0f;
   float ref_line_baseline_ = 0.0f;
   bool ref_line_valid_ = false;
-  // 面板四周留给阴影和装饰的边距（像素）。窗口比面板大，PlaceAt 按面板位置摆放，
-  // 多出的区域透明且点击穿透。sys_shadow_ 是系统样式阴影那一圈的宽度。
+  // 面板四周留给阴影和装饰的边距（像素）。
+  bool canvas_clipped_ = false;
   int margin_left_ = 0;
   int margin_top_ = 0;
   int margin_right_ = 0;
   int margin_bottom_ = 0;
   int sys_shadow_ = 0;
+  render::Reach reach_{};
   float scale_ = 1.0f;
   AppearanceConfig appearance_{};
   FILETIME appearance_mtime_{};
   bool appearance_loaded_ = false;
   ULONGLONG last_appearance_check_ms_ = 0;
   ULONGLONG last_skin_check_ms_ = 0;
-  // 个性装饰的图片；动画从 anim_epoch_ms_ 起算
+  const std::shared_ptr<CandidateSkin::Cache> shared_;
+  std::shared_ptr<const suzu::render::SceneTheme> scene_;         // 已按用户的调整改过
+  std::shared_ptr<const suzu::render::SceneTheme> scene_source_;  // 主题文件原样
+  suzu::render::SceneAdjust scene_adjust_;
+  std::unique_ptr<SceneCanvas> scene_canvas_;
+  suzu::render::Palette palette_{};  // 当前候选的配色，已并入场景的
+  bool text_dirty_ = true;  // 文字或排版变了，光和交给场景的文字要重做
+  std::vector<uint8_t> glow_;
+  bool ink_ = false;        // 文字由场景画
+  bool settling_ = false;   // 换选动画还没到位
+  bool reduced_motion_ = false;  // 只显示静止画面，预览不受影响
+  bool scene_failed_ = false;
+  suzu::render::DisplayList toast_list_;  // 场景主题下的中/英提示：只有一块面板
+  // 个性装饰的图片；动画从 anim_epoch_ 起算
   CandidateSkin skin_;
-  ULONGLONG anim_epoch_ms_ = 0;
+  std::chrono::steady_clock::time_point anim_epoch_;
+  double preview_time_ = -1.0;  // 不小于 0 时代替实际时间
   bool anim_timer_ = false;
+  UINT anim_ms_ = 0;        // 定时器正按场景动画的这个固定间隔走，0 为没有
   int last_scroll_px_ = -1;
   size_t last_widget_frame_ = 0;
   // 复用分层窗口的离屏 DIB 与内存 DC（W4），尺寸不变时不重复分配
@@ -173,10 +244,14 @@ class CandidateRenderer {
   int dib_h_ = 0;
   // 当前显示的是否有候选（挂件只跟着候选出现）
   bool has_rows_ = false;
-  std::vector<Run> runs_;
-  // Highlight rectangle of the selected candidate, in pixels.
-  float hl_left_ = 0, hl_top_ = 0, hl_right_ = 0, hl_bottom_ = 0;
-  bool has_highlight_ = false;
+  // 共享渲染核心会话（复用 DisplayList 内存池）
+  suzu::render::RenderSession render_session_;
+  std::vector<CachedLayout> text_cache_;
+  // 中/英切换轻量提示框
+  IDWriteTextLayout* toast_layout_ = nullptr;
+  float toast_x_ = 0.0f;
+  float toast_y_ = 0.0f;
+  bool toast_chinese_ = true;
   int width_ = 0;
   int height_ = 0;
   // 深色模式，在 Update/ShowModeToast 时读一次注册表，Render 直接用。

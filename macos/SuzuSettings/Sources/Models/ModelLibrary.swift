@@ -62,14 +62,13 @@ struct ModelLibrary: Sendable {
     }
 
     enum Failure: LocalizedError {
-        case catalog, grammarFile, response(Int), integrity, missing, inUse
+        case catalog, response(Int), integrity, missing, inUse
 
         var errorDescription: String? {
             switch self {
             case .catalog: return String(localized: "无法读取可下载模型的列表。")
-            case .grammarFile: return String(localized: "请选择万象语法模型文件（.gram）。")
-            case .response(let status): return String(localized: "下载服务器返回 HTTP \(status)。请稍后重试。")
-            case .integrity: return String(localized: "文件校验失败。请重新下载。")
+            case .response(let status): return String(localized: "模型服务器暂时无法访问（\(status)），请稍后重试。")
+            case .integrity: return String(localized: "下载的文件不完整，请重新下载。")
             case .missing: return String(localized: "模型文件或词表缺失。")
             case .inUse: return String(localized: "请先停用或切换当前模型，再删除文件。")
             }
@@ -77,41 +76,21 @@ struct ModelLibrary: Sendable {
     }
 
     let userDataDir: URL
-    let rimeDir: URL?
 
-    init(userDataDir: URL, rimeDir: URL? = nil) {
+    init(userDataDir: URL) {
         self.userDataDir = userDataDir
-        self.rimeDir = rimeDir
     }
 
+    /// 万象语法模型不再提供下载，只管理已经装了的
     private static let grammarFilename = "wanxiang-lts-zh-hans.gram"
-    private static let grammarDownload = URL(string: "https://github.com/amzxyz/rime-wanxiang-data/releases/download/LTS/\(grammarFilename)")!
     var root: URL { userDataDir.appendingPathComponent(".suzu-models", isDirectory: true) }
     private var selectionURL: URL { root.appendingPathComponent("selection") }
     var legacyFiles: Files { Files(directory: userDataDir) }
     private var grammarFile: URL { userDataDir.appendingPathComponent(Self.grammarFilename) }
     private var grammarPatch: URL { userDataDir.appendingPathComponent("suzu_grammar.yaml") }
     var grammarSize: Int64? { Files.fileSize(grammarFile) }
-    // 锁定万象 LTS 附件 875041727。上游替换同名附件时须重新审查。
-    static let grammarApproxSize: Int64 = 383_924_268
-    static let grammarSHA256 = "8faf066988a00fdd31e0d80f231e0b8db8ea78f3412b3214c700fd3ebb53af0e"
-
     var grammarEnabled: Bool {
         (grammarSize ?? 0) > 0 && !FileManager.default.fileExists(atPath: grammarPatch.path)
-    }
-
-    func prepareGrammar(progress: @escaping @Sendable (Double) -> Void) async throws {
-        try HardenedAccess.requireInternet()
-        let fm = FileManager.default
-        let staging = root.appendingPathComponent(".download-\(UUID().uuidString)", isDirectory: true)
-        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: staging) }
-        let file = staging.appendingPathComponent(Self.grammarFilename)
-        try await Self.downloadVerified([Self.grammarDownload], to: file, size: Self.grammarApproxSize, sha256: Self.grammarSHA256) {
-            progress(Double($0) / Double(Self.grammarApproxSize))
-        }
-        try Task.checkCancellation()
-        try fm.moveItem(at: file, to: grammarFile)
     }
 
     func setGrammarEnabled(_ enabled: Bool) throws {
@@ -138,24 +117,7 @@ struct ModelLibrary: Sendable {
             || (try? fm.destinationOfSymbolicLink(atPath: grammarFile.path)) != nil {
             try fm.removeItem(at: grammarFile)
         }
-    }
-
-    /// 把用户选的万象语法模型复制进 Suzu 目录。只复制，不链接，原文件删掉后照常可用。
-    func importGrammar(from source: URL) throws {
-        let resolved = source.resolvingSymlinksInPath()
-        guard resolved.pathExtension.lowercased() == "gram",
-              let size = Files.fileSize(resolved), (1_048_576...10_000_000_000).contains(size) else {
-            throw Failure.grammarFile
-        }
-        let fm = FileManager.default
-        try fm.createDirectory(at: root, withIntermediateDirectories: true)
-        let staging = root.appendingPathComponent(".import-\(UUID().uuidString).gram")
-        defer { try? fm.removeItem(at: staging) }
-        try fm.copyItem(at: resolved, to: staging)
-        if (try? fm.destinationOfSymbolicLink(atPath: grammarFile.path)) != nil || fm.fileExists(atPath: grammarFile.path) {
-            try fm.removeItem(at: grammarFile)
-        }
-        try fm.moveItem(at: staging, to: grammarFile)
+        if fm.fileExists(atPath: grammarPatch.path) { try fm.removeItem(at: grammarPatch) }
     }
 
     func identifyLegacy(in catalog: [CatalogModel]) async -> CatalogModel? {
@@ -321,7 +283,7 @@ struct ModelLibrary: Sendable {
         // async 的 download(from:) 不发 didWriteData，进度和大小上限都收不到，所以用 downloadTask 加会话代理。
         try HardenedAccess.requireInternet()
         let transfer = ModelDownload(destination: destination, maxSize: maxSize, report: progress)
-        let session = URLSession(configuration: .default, delegate: transfer, delegateQueue: nil)
+        let session = URLSession(configuration: HardenedAccess.networkConfiguration, delegate: transfer, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         let response = try await transfer.run(session.downloadTask(with: url))
         try checkHTTP(response)

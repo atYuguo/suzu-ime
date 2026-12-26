@@ -40,7 +40,7 @@ final class RangeDownloader: DownloadRedirectPolicy, URLSessionDataDelegate, @un
     private var session: URLSession!
 
     /// 测试时传入带假 URLProtocol 的配置。
-    init(url: URL, size: Int64, resumes: Bool = false, configuration: URLSessionConfiguration = .default,
+    init(url: URL, size: Int64, resumes: Bool = false, configuration: URLSessionConfiguration = HardenedAccess.networkConfiguration,
          authorize: @escaping @Sendable () throws -> Void = { try HardenedAccess.requireInternet() },
          report: @escaping @Sendable (Int64) -> Void) {
         self.url = url
@@ -248,14 +248,23 @@ final class RangeDownloader: DownloadRedirectPolicy, URLSessionDataDelegate, @un
         guard HardenedAccess.internet else { return 0 }
         var request = URLRequest(url: url, timeoutInterval: 5)
         request.setValue("bytes=0-1048575", forHTTPHeaderField: "Range")
-        let configuration = URLSessionConfiguration.ephemeral
+        let configuration = HardenedAccess.networkConfiguration
         configuration.timeoutIntervalForResource = 5
         let session = URLSession(configuration: configuration)
         defer { session.invalidateAndCancel() }
         let started = Date()
-        guard let (data, response) = try? await session.data(for: request),
-              let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else { return -1 }
-        return Double(data.count) / max(Date().timeIntervalSince(started), 0.001)
+        // 有的源忽略 Range，不能让测速把整个模型下载进内存。
+        do {
+            let (bytes, response) = try await session.bytes(for: request, delegate: DownloadRedirectPolicy())
+            guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else { return -1 }
+            var count = 0
+            for try await _ in bytes {
+                count += 1
+                if count == 1_048_576 { break }
+                if count % 65536 == 0 { try HardenedAccess.requireInternet() }
+            }
+            return Double(count) / max(Date().timeIntervalSince(started), 0.001)
+        } catch { return -1 }
     }
 
     /// 解析 "bytes 0-1023/4096"。

@@ -18,32 +18,40 @@ jobs:
     env:
       IME_DEPS: ${{ github.workspace }}/ime-deps
     steps:
-      - uses: actions/checkout@v4
-        # Android 的子模块与 CI 无关，不取
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: 安装构建工具
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
 
       # 第三方源码的版本与 core/README.md 一致：llama.cpp 固定在 b11632
       - name: 取 llama.cpp 源码
-        run: git clone --depth 1 --branch b11632 https://github.com/ggml-org/llama.cpp.git "$IME_DEPS/llama.cpp"
+        run: |
+          git clone --depth 1 --branch b11632 https://github.com/ggml-org/llama.cpp.git "$IME_DEPS/llama.cpp"
+          test "$(git -C "$IME_DEPS/llama.cpp" rev-parse HEAD)" = 62df1815bc053066761f4eac58e288f23778e164
 
       - name: 配置
         run: cmake -G Ninja -S core -B core/build -DSUZU_BUILD_TOOLS=ON
 
       # 推理核心的端到端测试要模型，在开发机上用 tests/run_all.sh 跑；这里只确认能编译
-      - name: 构建 rimellmd 与测试工具
-        run: cmake --build core/build --target rimellmd suzu_bench suzu_engine_test suzu_parity_cases suzu_rescore
+      - name: 构建 suzud 与测试工具
+        run: cmake --build core/build --target suzud suzu_bench suzu_engine_test suzu_parity_cases suzu_rescore
 
-      - name: 业务层、方案工具、管线运行器与客户端的单测（不需要模型）
+      - name: 测试输入会话、业务层、方案工具、管线、客户端与渲染核心
         run: |
           for t in logic addons pipeline client; do
             cmake -G Ninja -S "core/$t/tests" -B "tmp/$t-build" || exit 1
             cmake --build "tmp/$t-build" || exit 1
             ctest --test-dir "tmp/$t-build" --output-on-failure || exit 1
           done
+          for t in session render; do
+            cmake -G Ninja -S "core/$t" -B "tmp/$t-build" -DCMAKE_BUILD_TYPE=Release
+            cmake --build "tmp/$t-build"
+            ctest --test-dir "tmp/$t-build" --output-on-failure
+          done
 
       - name: 守护进程能启动并打印用法
         run: |
-          rc=0; core/build/rimellmd >/dev/null 2>&1 || rc=$?
+          rc=0; core/build/suzud >/dev/null 2>&1 || rc=$?
           test "$rc" -eq 64

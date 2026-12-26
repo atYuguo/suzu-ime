@@ -23,31 +23,35 @@ public class AppearanceViewModelTests
         AppearanceViewModel vm = Create();
         vm.PageSizeInput = input;
         Assert.Equal(expected, vm.EffectivePageSize);
-        Assert.Equal(expected, vm.PreviewCandidates.Count);
     }
 
     [Fact]
-    public void Preview_follows_layout_font_and_comment_switch()
+    public void Every_look_change_tells_the_canvas_to_redraw()
     {
         AppearanceViewModel vm = Create();
-        Assert.Equal("◇", vm.PreviewCandidates[0].Comment);
-        Assert.True(vm.PreviewCandidates[0].IsFirst);
-
-        vm.ShowComment = false;
-        Assert.All(vm.PreviewCandidates, c => Assert.False(c.HasComment));
-
-        vm.FontSize = 20;
-        Assert.Equal(20, vm.PreviewCandidates[0].WordFontSize);
-        Assert.Equal(16, vm.PreviewCandidates[0].IndexFontSize);   // 序号字号单独设
-        Assert.Equal(15, vm.PreviewCandidates[0].CommentFontSize);  // 注释是候选字的 0.75 倍
+        int redraws = 0;
+        vm.PropertyChanged += (_, e) => redraws += e.PropertyName == nameof(vm.Decor) ? 1 : 0;
+        void Changes(Action change)
+        {
+            int before = redraws;
+            change();
+            Assert.True(redraws > before);
+        }
+        Changes(() => vm.ShowComment = false);
+        Changes(() => vm.FontSize = 20);
+        Changes(() => vm.LabelFontSize = 12);
+        Changes(() => vm.LayoutIndex = 1);
+        Changes(() => vm.ItemSpacing += 2);
+        Changes(() => vm.ItemPaddingX += 2);
+        Changes(() => vm.CornerRadius += 2);
+        Changes(() => vm.ShowPagination = !vm.ShowPagination);
+        Changes(() => vm.PageSizeInput = 8);
+        Changes(() => vm.BorderWidth = 2);
+        Changes(() => vm.ShadowModeIndex = 2);
+        Changes(() => vm.SetColor("panel_bg", "#102030"));
+        Changes(() => vm.SystemIsDark = !vm.SystemIsDark);
         Assert.Equal("20 pt", vm.FontSizeText);
-
-        vm.LabelFontSize = 12;
-        Assert.Equal(12, vm.PreviewCandidates[1].IndexFontSize);
-
-        vm.LayoutIndex = 1;
         Assert.True(vm.IsVerticalLayout);
-        Assert.Equal(6, vm.PreviewSpacing);
     }
 
     [Fact]
@@ -61,7 +65,7 @@ public class AppearanceViewModelTests
         Assert.Equal(1, vm.LayoutIndex);
         Assert.Equal(2, vm.ThemeIndex);
         Assert.Equal(20, vm.FontSize);
-        Assert.Equal(7, vm.PreviewCandidates.Count);
+        Assert.Equal(7, vm.EffectivePageSize);
         Assert.False(vm.ShowComment);
     }
 
@@ -141,7 +145,7 @@ public class AppearanceViewModelTests
 
         Assert.Equal(3, vm.ThemeIndex);
         Assert.Equal(AppearanceColors.Dark with { HighlightBackground = "#00B175" }, vm.DisplayColors);
-        Assert.Equal("#00B175", vm.PreviewCandidates[0].Background);
+        Assert.Equal("#00B175", vm.Palette.HighlightBackground);
         Assert.Equal(1, _service.AppearanceSaveCount);
         Assert.Equal("custom", _service.SavedAppearance!.Theme);
         Assert.Equal("#00B175", _service.SavedAppearance.Colors.HighlightBackground);
@@ -160,6 +164,96 @@ public class AppearanceViewModelTests
 
         Assert.Equal(1, vm.ThemeIndex);
         Assert.Equal(0, _service.AppearanceSaveCount);
+    }
+
+    [Fact]
+    public async Task Scene_colors_show_until_edited_and_can_be_restored()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "suzu-scene-color-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(dir, "scenes"));
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "scenes", "mine.json"), """
+                {"name":"自制","materials":{"p":{"base":"#102030","opacity":0.5},"s":{"base":"#000000","emission":{"color":"#35CDF7"}}},
+                 "slots":{"panel":{"material":"p"},"selected":{"material":"s"}},"text":{"text":"#AAAAAA","selected":"#041019","badge":"#123456"}}
+                """);
+            _service.Status = (ControlStatus.Ok, _service.Status.Item2! with { UserDir = dir });
+            var look = new AppearanceSettings("horizontal", 16, 5, true, "light");
+            _service.Appearance = look with { Extras = look.Extras.With("scene_theme", "mine").With("color_ai_badge", "#FF0000") };
+            AppearanceViewModel vm = Create();
+            vm.SaveDelay = TimeSpan.FromMilliseconds(20);
+            await vm.ActivateAsync(CancellationToken.None);
+
+            // 色块显示场景自己的颜色；主题没写的沿用当前配色
+            Assert.True(vm.SceneActive);
+            Assert.False(vm.SceneMoves);
+            Assert.Equal("#10203080", vm.DisplayColors.PanelBackground);
+            Assert.Equal("#35CDF7", vm.DisplayColors.HighlightBackground);
+            Assert.Equal("#041019", vm.DisplayColors.HighlightText);
+            Assert.Equal(AppearanceColors.Light.Label, vm.DisplayColors.Label);
+            Assert.Equal("#123456", vm.AiBadgeDisplayColor);
+            Assert.Equal(AppearanceColors.Light.Label, vm.PagerDisplayColor);
+
+            // 改一种颜色：其余保持场景的样子
+            vm.SetColor("highlight_text", "#E8EBF7");
+            await vm.PendingSave;
+            AppearanceSettings saved = _service.SavedAppearance!;
+            Assert.True(saved.Extras.Flag("scene_custom_colors"));
+            Assert.Equal("custom", saved.Theme);
+            Assert.Equal("#E8EBF7", saved.Colors.HighlightText);
+            Assert.Equal("#10203080", saved.Colors.PanelBackground);
+            Assert.Equal("#AAAAAA", saved.Colors.Text);
+            Assert.Equal("#123456", vm.AiBadgeDisplayColor);
+            Assert.True(vm.SceneRecolored);
+
+            vm.ResetSceneColors();
+            await vm.PendingSave;
+            Assert.Equal("#041019", vm.DisplayColors.HighlightText);
+            Assert.False(_service.SavedAppearance!.Extras.Flag("scene_custom_colors"));
+
+            // 场景文件有误时按普通样式显示，相应设置恢复可见
+            vm.SceneFailed = true;
+            Assert.True(vm.SceneInactive);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public async Task Scene_choice_saves_file_name_and_keeps_missing_theme()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "suzu-scene-vm-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(dir, "scenes"));
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "scenes", "mine.json"), """{"name":"自制"}""");
+            _service.Status = (ControlStatus.Ok, _service.Status.Item2! with { UserDir = dir });
+            var look = new AppearanceSettings("vertical", 20, 7, false, "system");
+            _service.Appearance = look with { Extras = look.Extras.With("scene_theme", "gone") };
+            AppearanceViewModel vm = Create();
+            vm.SaveDelay = TimeSpan.FromMilliseconds(20);
+            await vm.ActivateAsync(CancellationToken.None);
+
+            // 文件不在了：仍显示原来的选择，不自动改成“无”
+            Assert.Equal("gone", vm.SceneSummary);
+            Assert.Equal(0, _service.AppearanceSaveCount);
+
+            vm.SceneIndex = -1;   // 下拉框换列表时的中间值
+            Assert.Equal("gone", vm.SceneSummary);
+            vm.SceneIndex = vm.SceneChoices.ToList().IndexOf("自制");
+            await vm.PendingSave;
+            Assert.Equal("mine", _service.SavedAppearance!.Extras.Text("scene_theme"));
+
+            vm.SceneIndex = 0;
+            await vm.PendingSave;
+            Assert.Equal("", _service.SavedAppearance!.Extras.Text("scene_theme"));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
     }
 
     [Fact]
@@ -212,6 +306,40 @@ public class AppearanceViewModelTests
         vm.HighlightWeight = 750;
         await vm.PendingSave;
         Assert.True(_service.SavedAppearance!.BoldHighlight);
+    }
+
+    [Fact]
+    public async Task Pager_shows_label_values_until_set_and_can_go_back()
+    {
+        _service.Appearance = new AppearanceSettings("horizontal", 16, 5, true, "light") { LabelFontSize = 12 };
+        AppearanceViewModel vm = Create();
+        vm.SaveDelay = TimeSpan.FromMilliseconds(20);
+        await vm.ActivateAsync(CancellationToken.None);
+        string label = vm.DisplayColors.Label;
+        vm.SelectedElement = CanvasElement.Pager;
+        ElementField Field(string title) => vm.ElementFields.First(f => f.Title == title);
+        (object, object, object, object) Look() => (Field("颜色").Get(), Field("字号").Get(), Field("字重").Get(), Field("间距").Get());
+        Assert.Equal((label, 12.0, 400.0, 0.0), Look());
+
+        vm.LabelWeight = 600;
+        Assert.Equal(600, vm.PagerWeight);
+        Field("颜色").Set(label);   // 打开取色器时回填当前值
+        Assert.False(vm.ElementChanged);
+
+        Field("颜色").Set("#FF8800");
+        Field("字号").Set(20.0);
+        Field("字重").Set(300.0);
+        Field("间距").Set(6.0);
+        await vm.PendingSave;
+        Assert.Equal(label, vm.DisplayColors.Label);
+        Assert.Equal("#FF8800", vm.PagerDisplayColor);
+        Assert.Equal(6, _service.SavedAppearance!.Extras.Number("pager_spacing"));
+
+        vm.ResetElement();
+        await vm.PendingSave;
+        Assert.False(vm.ElementChanged);
+        Assert.Equal((label, 12.0, 600.0, 0.0), Look());
+        Assert.Equal(-1, _service.SavedAppearance!.Extras.Number("pager_spacing"));
     }
 
     [Fact]
@@ -427,35 +555,10 @@ public class DynamicSettingsViewModelTests
         await input.ResetDefaultsCommand.ExecuteAsync(null);
         Assert.Single(_service.SavedChanges!);
         Assert.Equal(false, _service.SavedChanges![toggle]);
-        Assert.DoesNotContain("deploy", _service.Calls);
 
         var ai = Create(safeOnly: false);
         await ai.ActivateAsync(CancellationToken.None);
         Assert.Equal(0, Assert.IsType<NumberFieldViewModel>(Assert.Single(ai.Fields)).Number);
-    }
-
-    [Fact]
-    public async Task Fuzzy_preference_is_hot_and_pair_edits_share_one_deploy()
-    {
-        var paths = new[] { "llm_rerank/unified/fp", "suzu_fuzzy/nl", "suzu_fuzzy/rl" };
-        _service.Settings = (
-            paths.Select(p => new SettingFieldMeta("模糊音", p, "bool", 0, 1, 1, p, "", true)).ToList(),
-            paths.ToDictionary(p => p, p => Json("false")));
-        var vm = Create(safeOnly: true);
-        vm.SaveDelay = TimeSpan.FromMilliseconds(30);
-        await vm.ActivateAsync(CancellationToken.None);
-        var fields = vm.Fields.Cast<BoolFieldViewModel>().ToList();
-        // 增强开关关着：勾选音对只保存
-        fields[1].IsOn = true;
-        await vm.PendingSave;
-        Assert.DoesNotContain("deploy", _service.Calls);
-        // 打开开关会写入已勾的音对
-        fields[0].IsOn = true;
-        await vm.PendingSave;
-        Assert.Single(_service.Calls.Where(c => c == "deploy"));
-        fields[2].IsOn = true;
-        await vm.PendingSave;
-        Assert.Equal(2, _service.Calls.Count(c => c == "deploy"));
     }
 
     [Fact]
@@ -802,226 +905,6 @@ public class DynamicSettingsViewModelTests
         Assert.Equal(FeedbackSeverity.Warning, _feedback.Last.Severity);
         Assert.Equal("AI 状态更新失败", _feedback.Last.Title);
         Assert.Equal("no model", _feedback.Last.Message);
-    }
-}
-
-public class ShellViewModelTests
-{
-    private readonly FakeSettingsService _service = new();
-
-    [Fact]
-    public async Task Refresh_status_sets_badge_and_warns_when_disconnected()
-    {
-        var shell = new ShellViewModel(_service);
-
-        await shell.RefreshStatusAsync();
-        Assert.Equal("服务在线", shell.ConnectionBadge);
-        Assert.NotNull(shell.CurrentStatus);
-        Assert.False(shell.IsBusy);
-
-        _service.Status = (ControlStatus.ConnectFailed, null);
-        await shell.RefreshStatusAsync();
-
-        Assert.Equal("服务未连接", shell.ConnectionBadge);
-        Assert.Null(shell.CurrentStatus);
-        Assert.True(shell.IsFeedbackOpen);
-        Assert.Equal(FeedbackSeverity.Warning, shell.FeedbackSeverity);
-        Assert.Equal("输入法服务未运行", shell.FeedbackTitle);
-    }
-
-    [Fact]
-    public async Task Offline_warning_survives_page_switch_and_page_feedback_is_a_toast()
-    {
-        var shell = new ShellViewModel(_service);
-        var page = new ProbePage(shell, shell);
-        shell.RegisterSections(new[] { new NavSection("p", "页", "s", page) });
-
-        _service.Status = (ControlStatus.ConnectFailed, null);
-        await shell.RefreshStatusAsync();
-        await shell.SelectSectionAsync("p");
-        Assert.True(shell.IsFeedbackOpen);
-        Assert.Equal("输入法服务未运行", shell.FeedbackTitle);
-
-        _service.Status = (ControlStatus.Ok, FakeSettingsService.Info("writer"));
-        await shell.RefreshStatusAsync();
-        shell.Show(FeedbackSeverity.Success, "页面提示", "");
-        Assert.Equal("页面提示", shell.ToastText);
-        Assert.Equal(1, shell.ToastSerial);
-        await shell.SelectSectionAsync("p");
-        Assert.False(shell.IsFeedbackOpen);
-    }
-
-    [Fact]
-    public async Task Read_only_role_shows_session_badge()
-    {
-        _service.Status = (ControlStatus.Ok, FakeSettingsService.Info("reader"));
-        var shell = new ShellViewModel(_service);
-
-        await shell.RefreshStatusAsync();
-
-        Assert.Equal("只读会话", shell.ConnectionBadge);
-    }
-
-    [Fact]
-    public void Busy_is_reference_counted()
-    {
-        var shell = new ShellViewModel(_service);
-        IDisposable a = shell.Begin();
-        IDisposable b = shell.Begin();
-        Assert.True(shell.IsBusy);
-        Assert.False(shell.RefreshCommand.CanExecute(null));
-
-        a.Dispose();
-        a.Dispose();
-        Assert.True(shell.IsBusy);
-
-        b.Dispose();
-        Assert.False(shell.IsBusy);
-        Assert.True(shell.RefreshCommand.CanExecute(null));
-    }
-
-    [Fact]
-    public async Task Selecting_a_section_sets_title_page_and_cancels_previous_activation()
-    {
-        var shell = new ShellViewModel(_service);
-        var slow = new ProbePage(shell, shell) { WaitForGate = true };
-        var fast = new ProbePage(shell, shell);
-        shell.RegisterSections(new[]
-        {
-            new NavSection("slow", "慢页", "s", slow),
-            new NavSection("fast", "快页", "f", fast),
-        });
-
-        Task first = shell.SelectSectionAsync("slow");
-        Assert.Same(slow, shell.CurrentPage);
-        Assert.Equal("慢页", shell.PageTitle);
-
-        await shell.SelectSectionAsync("fast");
-        Assert.Same(fast, shell.CurrentPage);
-
-        slow.Gate.SetResult();
-        await first;
-        Assert.True(slow.WasCanceled);
-        Assert.False(fast.WasCanceled);
-    }
-
-    [Fact]
-    public async Task Page_exception_during_activation_becomes_feedback()
-    {
-        var shell = new ShellViewModel(_service);
-        var boom = new ProbePage(shell, shell) { Throw = new InvalidOperationException("加载失败") };
-        shell.RegisterSections(new[] { new NavSection("boom", "t", "s", boom) });
-
-        await shell.SelectSectionAsync("boom");
-
-        Assert.Equal(FeedbackSeverity.Error, shell.ToastSeverity);
-        Assert.Contains("加载失败", shell.ToastText);
-        Assert.False(shell.IsFeedbackOpen);   // 一次性的操作提示走浮动通知，不占横幅
-    }
-
-    private sealed class ProbePage : PageViewModelBase
-    {
-        public ProbePage(Services.IFeedbackService feedback, Services.IBusyService busy) : base(feedback, busy) { }
-
-        public TaskCompletionSource Gate { get; } = new();
-        public bool WaitForGate { get; init; }
-        public bool WasCanceled { get; private set; }
-        public Exception? Throw { get; init; }
-
-        protected override async Task OnActivateAsync(CancellationToken cancellationToken)
-        {
-            if (Throw != null) throw Throw;
-            if (WaitForGate) await Gate.Task;
-            WasCanceled = cancellationToken.IsCancellationRequested;
-        }
-    }
-}
-
-public class ModelsViewModelTests : IDisposable
-{
-    private readonly string _permissions = Directory.CreateTempSubdirectory().FullName;
-    public ModelsViewModelTests()
-    {
-        Services.HardenedAccess.TestRoot.Value = _permissions;
-        Services.HardenedAccess.Set(Services.HardenedAccess.Feature.Internet, true);
-    }
-    public void Dispose() => Directory.Delete(_permissions, true);
-
-    private readonly FakeSettingsService _service = new();
-    private readonly RecordingFeedback _feedback = new();
-    private readonly CountingBusy _busy = new();
-    private readonly FakePickers _pickers = new();
-    private readonly FakeStatusSource _status = new() { CurrentStatus = FakeSettingsService.Info("writer") };
-    private readonly FakeModelDownloadService _downloader = new();
-
-    private ModelsViewModel Create() => new(_service, _feedback, _busy, _pickers, _status, _downloader);
-
-    // 切页时旧页面的 ItemsRepeater 还挂在旧列表上，原地 Clear 曾让设置程序崩溃。目录变了要换新列表，旧列表不动；
-    // 目录没变就保留现有卡片，再次进入本页时不闪。
-    [Fact]
-    public async Task Reload_keeps_cards_when_unchanged_and_swaps_in_a_new_list_when_changed()
-    {
-        _service.Models = new List<ModelCatalogItem>
-        {
-            new("PG200", "Suzu-UER6-PG200", "suzu-uer6-pg200.q8_0.gguf", 52_811_488, false, false),
-        };
-        ModelsViewModel vm = Create();
-        await vm.ActivateAsync(CancellationToken.None);
-        var old = vm.Items;
-        int oldChanges = 0;
-        old.CollectionChanged += (_, _) => oldChanges++;
-
-        await vm.ActivateAsync(CancellationToken.None);
-        Assert.Same(old, vm.Items);
-
-        _service.Models = new List<ModelCatalogItem>
-        {
-            new("PG200", "Suzu-UER6-PG200", "suzu-uer6-pg200.q8_0.gguf", 52_811_488, true, true),
-        };
-        await vm.ActivateAsync(CancellationToken.None);
-        Assert.NotSame(old, vm.Items);
-        Assert.Single(vm.Items);
-        Assert.Single(old);
-        Assert.Equal(0, oldChanges);
-    }
-
-    [Fact]
-    public async Task Online_model_download_installs_and_reports_success()
-    {
-        _service.Models = new List<ModelCatalogItem>
-        {
-            new("PG200", "Suzu-UER6-PG200", "suzu-uer6-pg200.q8_0.gguf", 52_811_488, false, false,
-                Repo: "IzumiThe3rd/Suzu-UER6-PG200", Revision: "92cf37828600d7254b4cf91124edd8a1a5e5c4d8", VocabSizeBytes: 20573),
-        };
-        ModelsViewModel vm = Create();
-        await vm.ActivateAsync(CancellationToken.None);
-
-        Assert.Single(vm.Items);
-        Assert.True(vm.Items[0].CanDownload);
-
-        await vm.Items[0].DownloadCommand.ExecuteAsync(null);
-
-        Assert.Equal(1, _downloader.DownloadModelCalls);
-        Assert.Equal(FeedbackSeverity.Success, _feedback.Last.Severity);
-        Assert.Contains("已下载", _feedback.Last.Title);
-    }
-
-    [Fact]
-    public async Task Grammar_download_and_import_update_status()
-    {
-        ModelsViewModel vm = Create();
-        await vm.ActivateAsync(CancellationToken.None);
-        Assert.False(vm.GrammarInstalled);
-
-        await vm.DownloadGrammarCommand.ExecuteAsync(null);
-        Assert.Equal(1, _downloader.DownloadGrammarCalls);
-        Assert.True(vm.GrammarInstalled);
-        Assert.Equal("已安装", vm.GrammarStatusText);
-
-        _pickers.GrammarFile = "C:\\tmp\\wanxiang-lts-zh-hans.gram";
-        await vm.ImportGrammarCommand.ExecuteAsync(null);
-        Assert.Equal(1, _downloader.ImportGrammarCalls);
-        Assert.Equal(FeedbackSeverity.Success, _feedback.Last.Severity);
     }
 }
 

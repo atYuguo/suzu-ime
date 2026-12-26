@@ -18,12 +18,9 @@
 #include "cursor_swap.h"
 #include "ipc_session_client.h"
 #include "key_flow.h"
+#include "key_lag.h"
 
 namespace suzu::win::tip {
-
-void DllAddRef() noexcept;
-void DllRelease() noexcept;
-long DllRefCount() noexcept;
 
 // 光标前读多少个 UTF-16 单元。核心清洗后最多留 129 字、模型窗口 96 字，160 与 macOS 一致，留出空白和标点
 constexpr LONG kContextReadChars = 160;
@@ -47,12 +44,15 @@ class TextService final : public ITfTextInputProcessorEx,
   STDMETHODIMP Activate(ITfThreadMgr* thread_mgr, TfClientId client_id) override;
   STDMETHODIMP Deactivate() override;
 
+  // 外壳问现在能不能换内核（见 core_api.h 的 can_switch）。
+  bool CanSwitch() const noexcept;
+
   // ITfTextInputProcessorEx
   STDMETHODIMP ActivateEx(ITfThreadMgr* thread_mgr,
                           TfClientId client_id,
                           DWORD flags) override;
 
-  // ITfKeyEventSink
+  // ITfKeyEventSink：由外壳转发，内核自己不登记。
   STDMETHODIMP OnSetFocus(BOOL foreground) override;
   STDMETHODIMP OnTestKeyDown(ITfContext* context,
                              WPARAM wparam,
@@ -100,6 +100,11 @@ class TextService final : public ITfTextInputProcessorEx,
   void OnSwapTimer();
   // 上文去抖到点：把记下的宿主编辑与新读到的上文发给服务。
   void OnContextTimer();
+  void OnRefreshTimer();
+  // 停在英文时按过键：报给服务，重新计时。
+  void OnEnglishTimer();
+  // 焦点停稳了：停在英文就在光标旁提示。
+  void OnHintTimer();
 
   // Helpers invoked by internal edit sessions (never call IPC inside).
   void RepositionInEditSession(TfEditCookie ec,
@@ -109,6 +114,13 @@ class TextService final : public ITfTextInputProcessorEx,
                                   ITfContext* context,
                                   const protocol::SnapshotResponse& snap,
                                   RECT& out_anchor_rect);
+  // 排队的写入轮到时，内核已停用，或那段组字已经不归我们管：只把上屏文字补上，不再组字。
+  // composition 是排队时的组字（可为空），closed 记着它是否已结束。
+  void WriteDetachedCommit(TfEditCookie ec,
+                           ITfContext* context,
+                           const protocol::SnapshotResponse& snap,
+                           ITfComposition* composition,
+                           const std::shared_ptr<bool>& closed);
   // Reads up to 64 UTF-16 code units before the caret and whether the focused
   // field is a password field (InputScope IS_PASSWORD / IS_NUMERIC_PASSWORD,
   // or a Win32 ES_PASSWORD edit). Never reads text from a password field.
@@ -138,7 +150,19 @@ class TextService final : public ITfTextInputProcessorEx,
   // 服务掉线后重新连上（或被重新拉起）时：按服务端当前状态校正中英文镜像，
   // 重发光标前文，并在需要时放掉已经失效的组合。连接正常时只做一次不收发数据的存活检测。
   void RestoreServerSession(ITfContext* context, bool may_edit);
+  // 服务卡住或重启，组字接不下去了：把已打的拼音留成普通文字，不清掉。
+  void KeepUnfinishedInput(ITfContext* context);
+  // 测试阶段已声明吞掉的字符键，服务却没接住：自己把字符写进文档。只认测试结果的宿主
+  // （微信、WPS 等）此时不会再输入这个键，退回去就丢了。返回是否已写入。
+  bool InsertClaimedChar(ITfContext* context, const KeyStateInput& ks,
+                         const TranslatedKey& tk, LPARAM lparam);
   void ResetInputState();
+  // 停在英文、开了“闲置切回中文”时的按键。英文键平时不经过服务，这里隔一阵报一次；
+  // 歇了一会儿再按的，先按服务的状态校正中英文，再决定这个键怎么处理。
+  void NoteEnglishKey();
+  void StartHintTimer() noexcept;
+  void StopHintTimer() noexcept;
+  void StopEnglishTimer() noexcept;
 
   // ---- 光标换词（见 cursor_swap.h）----
   enum class SwapState { kIdle, kDebounce, kRunning, kShown };
@@ -146,10 +170,14 @@ class TextService final : public ITfTextInputProcessorEx,
   void BeginSwap(ITfContext* context, TfEditCookie ec);
   // 作废进行中的请求，收起已显示的候选。可重复调用。
   void CancelSwap() noexcept;
+  void StartRefreshTimer() noexcept;
+  void StopRefreshTimer() noexcept;
   // 正在组字（宿主里有组字区，或 Rime 有输入）时不做光标换词
   bool IsComposingForSwap() const noexcept;
   // 记下打字类按键的时间：之后片刻内的光标移动是打字带来的，不触发换词
   void NoteTypingKey(UINT vk) noexcept;
+  void NoteShiftPress(UINT vk, LPARAM lparam) noexcept;
+  bool MouseUsedSinceLastCheck() noexcept;
   // 交给应用的按键（没在组字）：记下它对宿主文字的影响，让核心在用上文之前先作废或推算。
   void NotePassthroughKey(const KeyStateInput& ks, LPARAM lparam);
   // 编辑通知里（只读、不做 IPC）：读光标前文字与选区，记下宿主自己或点击带来的变化。
@@ -173,9 +201,9 @@ class TextService final : public ITfTextInputProcessorEx,
   // 当前焦点是否密码框。获得焦点时没读到字段类型的，在这里补读一次。
   bool IsSecureFocus(ITfContext* context);
   // 把一个按下的键发给服务，并把结果（组字、候选、上屏、中英状态）落到宿主。返回 Rime 是否
-  // 处理了这个键；服务不可用时返回 false，仍显示的组字收掉。OnKeyDown 与空闲组合键共用。
+  // 处理了这个键；服务不可用时返回 false，仍显示的组字收掉。OnKeyDown 与组合键共用。
   bool SendKeyToServer(ITfContext* context, const KeyStateInput& ks,
-                       const TranslatedKey& tk);
+                       const TranslatedKey& tk, bool* delivered = nullptr);
   // OnTestKeyUp 与 OnKeyUp 共用：单按 Shift 在先到的回调里切换中英文，返回是否吞掉。
   bool HandleKeyUp(ITfContext* context, WPARAM wparam, LPARAM lparam,
                    bool is_test);
@@ -197,8 +225,10 @@ class TextService final : public ITfTextInputProcessorEx,
   ITfThreadMgr* thread_mgr_ = nullptr;
   TfClientId client_id_ = TF_CLIENTID_NULL;
   DWORD thread_mgr_sink_cookie_ = TF_INVALID_COOKIE;
-  bool key_sink_advised_ = false;
+  bool active_ = false;  // ActivateEx 之后、Deactivate 之前
   ITfComposition* composition_ = nullptr;
+  // composition_ 是否已经结束。排队的编辑会话各持一份，轮到时据此判断那段组字还在不在。
+  std::shared_ptr<bool> composition_closed_;
   // composition_ 所在的上下文。组合只能用这个上下文的编辑会话修改。
   ITfContext* composition_context_ = nullptr;
   ITfContext* layout_context_ = nullptr;
@@ -232,6 +262,7 @@ class TextService final : public ITfTextInputProcessorEx,
   std::wstring swap_after_;
   std::vector<char32_t> swap_scalars_;  // before + after 的码位，请求文字
   size_t swap_cursor_cp_ = 0;           // 光标在 swap_scalars_ 中的位置
+  uint32_t mouse_toggles_ = 0;
   ULONGLONG last_typing_ms_ = 0;        // 最近一次打字类按键（不含移动光标的键），见 NoteTypingKey
   std::vector<SwapOption> swap_options_;
   // 宿主上文跟踪（见 TrackHostEdit）。选区状态未知时 host_sel_known_ 为 false。
@@ -241,7 +272,21 @@ class TextService final : public ITfTextInputProcessorEx,
   bool host_readable_ = false;
   ULONGLONG last_own_edit_ms_ = 0;  // 输入法自己上屏或替换文字的时间
   UINT_PTR ctx_timer_ = 0;
+  // 打得比模型快时候选先不经过模型，停手后补排（见 SendKeyToServer）。
+  KeyLag key_lag_;
+  bool catching_up_ = false;  // 这段组字里排过队或某一键等得久
+  UINT_PTR refresh_timer_ = 0;
+  UINT_PTR english_timer_ = 0;
+  UINT_PTR hint_timer_ = 0;
+  ULONGLONG english_key_ms_ = 0;  // 本次焦点里最近一次英文按键，0 为还没有
+  ULONGLONG refresh_until_ms_ = 0;
   // 同一条按键消息 TSF 可能多次调用 OnTestKeyDown：按消息去重
+  std::string shown_preedit_;         // 组合里正显示的预编辑
+  bool composition_orphaned_ = false;  // 组合属于已经没了的旧会话，下一次按键先收尾
+  // 最近一次在测试阶段声明吞掉的按键消息（见 InsertClaimedChar）
+  UINT claimed_vk_ = 0;
+  LPARAM claimed_lparam_ = 0;
+  LONG claimed_time_ = 0;
   UINT noted_vk_ = 0;
   LPARAM noted_lparam_ = 0;
   LONG noted_time_ = 0;

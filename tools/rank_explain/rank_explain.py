@@ -33,8 +33,10 @@ import subprocess
 import tempfile
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [os.path.dirname(HERE), HERE]
 import corpus_io
+from replay_fields import NOT_IN_RP, RP_FIELDS
 from replay import HEAD_EXCLUSIONS, head_exclusion, evaluate
 
 def json_safe(value):
@@ -49,11 +51,12 @@ def json_safe(value):
 
 
 TOL = 1e-9          # 分项加总与 unified_score 总分的容差（绝对值）；实测见报告 max_abs_diff
-TERM_KEYS = ("prior", "beta", "model", "fb", "pg", "cg", "mu", "fuzzy", "stick", "qa")
+TERM_KEYS = ("prior", "beta", "model", "fb", "pg", "cg", "mu", "fuzzy", "stick", "qa", "base", "slip", "own")
 TERM_NAMES = {
     "prior": "名次先验 −alpha·ln r", "beta": "词典权重 beta·ln(1+dw)", "model": "模型 λ·(s−s_max)",
     "fb": "会话词频 fb·ln(1+fq)", "pg": "个人词对 pg·ln(1+pr)", "cg": "纠错记忆 cg·ln(1+ch)",
     "mu": "最近用过 mu·rec", "fuzzy": "模糊音 −fp", "stick": "沿用上一键 +stick", "qa": "Rime quality qa·q",
+    "base": "基础分 (ba·(1−λ)+bm·λ)·b", "slip": "打错字的代价 bs·λ·slip", "own": "个人词频 (pw−bm)·λ·own",
 }
 COEF = {"beta": "beta", "fb": "fb", "pg": "pg", "cg": "cg", "mu": "mu", "fuzzy": "fp", "stick": "stick", "qa": "qa"}
 FEAT_OF = {"fb": "fq", "pg": "pr", "cg": "ch", "mu": "rec", "fuzzy": "fz", "stick": "stk", "qa": "q"}
@@ -79,7 +82,8 @@ def norm_cand(c, input_len):
         c = {"text": c}
     return {"text": c["text"], "type": c.get("type", "phrase"), "start": c.get("start", 0),
             "end": c.get("end", input_len), "pinned": bool(c.get("pinned")), "quality": c.get("quality", 0),
-            "comment": c.get("comment", "")}
+            "comment": c.get("comment", ""), "base": c.get("base"), "slip": c.get("slip", 0),
+            "own": c.get("own", 0)}
 
 
 def clean(x):
@@ -140,7 +144,8 @@ def to_script(case, readings, explain=True):
         L.append("stats\t1")
     for c in cands:
         L.append("cand\t" + "\t".join(clean(x) for x in (c["text"], c["type"], c["start"], c["end"],
-                                                          1 if c["pinned"] else 0, c["quality"], c["comment"])))
+                                                          1 if c["pinned"] else 0, c["quality"], c["comment"],
+                                                          "NA" if c["base"] is None else c["base"], c["slip"], c["own"])))
     L.append("run")
     return "\n".join(L) + "\n"
 
@@ -189,16 +194,12 @@ class Ids:
         for i, f in enumerate(ex.get("feats", [])):
             if f["src"] < 0:
                 self.gen_ids[f["text"]] = f"{f['kind']}{i}"
-        st2 = ex.get("stage2") or {}
-        self.s2_text = st2.get("text") or None
 
     def of(self, item, step=""):
         if item["src"] >= 0:
             iid = f"n{item['src']}"
         elif item["text"] in self.gen_ids:
             iid = self.gen_ids[item["text"]]
-        elif self.s2_text and item["text"] == self.s2_text:
-            iid = "s2x"
         elif step in ("typo",):
             iid = "typo"
             self.gen_ids[item["text"]] = iid   # 之后各步（final 等）沿用同一编号，首位不算被改
@@ -239,6 +240,12 @@ def term_state(name, f, p, ex):
         return "未执行（总分已是 −∞）"
     if name == "beta":
         return "未启用（beta=0）" if not t["beta_on"] else "有值"
+    if name in ("base", "slip", "own"):
+        if f["f"]["base"] is None and t["base"] == 0:
+            return "未采集（基于 Rime 的核心没有基础分）"
+        if name in ("slip", "own") and not t["model_on"]:
+            return "未执行（λ=0，已含在基础分里）"
+        return "有值" if t[name] != 0 else "零值"
     coef = p[COEF[name]]
     if coef == 0:
         why = ""
@@ -355,14 +362,6 @@ def explain_case(case, out, demo):
                 ties.append({"pair": [feat_id(ex["feats"][a], a), feat_id(ex["feats"][b], b)], "total": ta,
                              "rule": "总分相同按 r 升序；r 也相同时按 lua_sort 的固定比较次序"})
         res["ties"] = ties
-        s2 = ex["stage2"]
-        clauses = {k: s2[k] for k in s2 if k.startswith("c_")}
-        res["stage2"] = {"considered": s2["considered"], "entered": s2["entered"], "clauses": clauses,
-                         "failed_clauses": [k for k, v in clauses.items() if not v],
-                         "have_w2": s2["have_w2"], "cache_hit": s2["cache_hit"], "same_as_rime_top": s2["same_as_o1"],
-                         "compared_with_rime_sentence": s2["cmp"], "s_rime": s2["s_n"], "s_spliced": s2["s_x"],
-                         "lhs": (ex["lam"] * (s2["s_x"] - s2["s_n"]) if s2["s_n"] is not None and s2["s_x"] is not None else None),
-                         "rhs": p["alpha"] * math.log(2), "win": s2["win"], "placement": s2["placement"]}
         # 分池外的候选：只说为什么不在池里，不给分
         absent = []
         body = next(s for s in ex["steps"] if s["name"] == "body")["items"]
@@ -434,11 +433,6 @@ def decide_winner(ex, res, steps, final_ids):
         return w
     if last in ("mapped", "final"):
         w.update(rule="downstream_drop", why=f"{last} 一步改了首位（映射插入或长句/字形删除）")
-        return w
-    s2 = res.get("stage2") or {}
-    if s2.get("placement") == "first":
-        w.update(rule="stage2", why=f"第二阶段拼出的整句胜出：λ·(s拼−s原)={fmt(s2['lhs'])} > alpha·ln2={fmt(s2['rhs'])}"
-                 if s2.get("compared_with_rime_sentence") else "第二阶段拼出的整句（Rime 首位不是整句，直接置顶）")
         return w
     merged = next((s for s in steps if s["step"] == "merged"), None)
     if merged and merged["order"] and res.get("order_after_gate") and merged["order"][0] != res["order_after_gate"][0]:
@@ -577,7 +571,7 @@ def md_case(r):
             L.append("未计入的分项：" + "；".join(states))
             L.append("")
         g = r["gate"]
-        L.append("### 门控、同分、第二阶段")
+        L.append("### 门控、同分")
         L.append("")
         L.append(f"无模型基准首位 {lab(r['base_top'])}，有模型首位 {lab(r['order_model'][0])}；门控 {g['which']}={fmt(g['threshold'])}，"
                  f"判定 `{g['reason']}`，分差 {fmt(g['diff'])}，{'恢复了基准首位' if g['moved'] else '未改动'}。")
@@ -585,12 +579,6 @@ def md_case(r):
             L.append("同分：" + "；".join(f"{lab(t['pair'][0])} 与 {lab(t['pair'][1])} 总分 {fmt(t['total'])}，{t['rule']}" for t in r["ties"]))
         else:
             L.append("同分：无。")
-        s2 = r["stage2"]
-        if s2["entered"]:
-            L.append(f"第二阶段：已执行，放在 `{s2['placement']}`；与 Rime 整句比分 {fmt(s2['compared_with_rime_sentence'])}，"
-                     f"λ·(s拼−s原)={fmt(s2['lhs'])}，alpha·ln2={fmt(s2['rhs'])}。")
-        else:
-            L.append(f"第二阶段：未执行，不满足的条件 {', '.join(s2['failed_clauses']) or '无'}。")
         L.append("")
         if r["absent"]:
             L.append("### 不在打分池里的候选（不归因于分数）")
@@ -710,26 +698,6 @@ def cmd_compare(a):
 
 
 # ---------------------------------------------------------------- 回放记录（真实或合成）→ 匿名解释
-RP_FIELDS = {
-    "g[].r": "组内原名次（提升前）", "g[].s": "模型分", "g[].fq/pr/ch": "会话词频/词对/纠错记忆", "g[].rec": "最近用过",
-    "g[].fz": "模糊音", "g[].wd": "怪词", "g[].stk": "沿用上一键", "g[].dw": "词典权重", "g[].mr": "模型名次",
-    "g[].o": "候选窗位次", "g[].gen/gr/inr/spl": "生成与拼接来源", "ucfg": "有效统一排序参数（已含开关置 0）",
-    "lam": "当时的 λ", "hn": "上文汉字数", "cc": "组首候选字数", "s2/s2w1/s2win/s2n/s2x/s2cmp": "第二阶段",
-    "pinned": "最终首位是否为置顶候选（存在置顶或映射时记录）",
-    "post_head（顶层）": "打分回填后改首位的来源（0 无，1 混输，2 纠错），置顶另计",
-    "gp1/be/cat": "打分组位置与合并方式",
-}
-NOT_IN_RP = [
-    "各分项数值与总分（可由同一 C++ 函数从特征重算，本工具就是这样做的）",
-    "门控阈值的选择与差值（可由 ucfg+hn+cc 经同一 C++ 函数重算）",
-    "置顶候选数与候选映射（rp 不记 np、mapped）",
-    "候选的覆盖区间 start/end（g 里没有，nat 只有终点 e）",
-    "rank_hints 是否有效、提示里的原始名次 ro（rp 只记换算后的 r）",
-    "第二阶段未执行时是哪一个条件不满足（rp 只在执行后记）",
-    "打分组之后的混输插入、纠错插入、长句与字形删除、置顶放回的完整顺序",
-    "下游 drop_cold_generated 是否删了候选",
-    "s1 结果码（在选词记录顶层，不在 rp 里）、模型是否超时",
-]
 
 
 def anon_replay_case(rid, rec):
@@ -752,6 +720,9 @@ def anon_replay_case(rid, rec):
             unknown.append(f"ucfg.{k}（旧版记录，按 0）")
     if ucfg and "qa" not in ucfg:  # ime-224 之前的记录：当时没有 Rime quality 项
         L.append("rparam\tqa\t0.0")
+    if "bm" in ucfg and "pw" not in ucfg:  # 2026-12-23 之前的记录：个人词频不单独计
+        L.append(f"rparam\tpw\t{float(ucfg['bm'])!r}")
+        unknown.append("ucfg.pw（旧版记录；当时另有名次加减分，最多差 0.12）")
     hn = rp.get("hn")
     if not isinstance(hn, int):
         unknown.append("hn（未采集，按 0：λ 只能从 lam 字段核对）")
@@ -774,7 +745,8 @@ def anon_replay_case(rid, rec):
             return "NA" if v is None else repr(float(v))
         L.append("rfeat\t" + "\t".join([str(int(e.get("r", i + 1))), nv("s", None), nv("fq"), nv("pr"), nv("ch"),
                                          nv("rec"), str(int(e.get("fz", 0) or 0)), str(int(e.get("wd", 0) or 0)),
-                                         str(int(e.get("stk", 0) or 0)), nv("dw", None), nv("q", None)]))
+                                         str(int(e.get("stk", 0) or 0)), nv("dw", None), nv("q", None), nv("b", None), nv("bs"),
+                                         str(int(e.get("ty") == "sentence")), nv("bo")]))
     L.append("rrun")
     # 记录里的结果只换成序号：最终首位、所选词在 g 里的下标（文字不出这个函数）
     texts = [e.get("t") for e in g]

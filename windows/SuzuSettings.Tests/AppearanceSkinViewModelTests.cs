@@ -158,36 +158,6 @@ public class AppearanceSkinViewModelTests
     }
 
     [Fact]
-    public async Task Panel_look_draws_the_palette_hairline_only_without_border_and_with_system_shadow()
-    {
-        AppearanceViewModel vm = await LoadAsync("{}");
-        Assert.True(vm.PanelLook.PaletteBorder);
-        Assert.True(vm.PanelLook.SystemShadow);
-        Assert.False(vm.PanelLook.HasBorder);
-
-        vm.BorderWidth = 2;
-        Assert.True(vm.PanelLook.HasBorder);
-        Assert.False(vm.PanelLook.PaletteBorder);
-        Assert.Equal((2.0, 2.0, 2.0, 2.0), (vm.PanelLook.Top, vm.PanelLook.Right, vm.PanelLook.Bottom, vm.PanelLook.Left));
-
-        vm.BorderPerSide = true;
-        vm.BorderLeft = 0;
-        Assert.Equal((2.0, 0.0), (vm.PanelLook.Top, vm.PanelLook.Left));
-
-        vm.ShadowModeIndex = 1;
-        Assert.False(vm.PanelLook.SystemShadow);
-        Assert.True(vm.PanelLook.HasCustomShadow);
-        vm.ShadowModeIndex = 2;
-        Assert.False(vm.PanelLook.SystemShadow);
-        Assert.False(vm.PanelLook.HasCustomShadow);
-
-        vm.BorderPerSide = false;
-        vm.BorderWidth = 0;
-        Assert.False(vm.PanelLook.HasBorder);
-        Assert.False(vm.PanelLook.PaletteBorder);   // 阴影为“无”时也不画细边框
-    }
-
-    [Fact]
     public async Task Turning_on_scroll_switches_the_fit_to_height()
     {
         AppearanceViewModel vm = await LoadAsync("""{"decorations_enabled":true,"background_fit":"tile"}""");
@@ -247,7 +217,6 @@ public class AppearanceSkinViewModelTests
         Assert.Equal(2, Saved.Number("frame_part_top_scale"));   // 识别成像素画：缩放回到 2×
         Assert.Equal("×", vm.PieceScaleUnit);
         Assert.Equal("已设置 1 / 8 个位置", vm.PieceCountText);
-        Assert.Equal("分块，已设置 1 个位置", vm.FrameSummary);
 
         vm.PieceY = 2.3;
         vm.PieceEdgeIndex = 0;
@@ -309,10 +278,27 @@ public class AppearanceSkinViewModelTests
             Assert.Equal("dark", Saved.Text("other_theme"));   // 本机原来的样式成了另一套
             Assert.True(vm.CanRestorePrevious);
 
-            await vm.RestorePreviousAsync();
+            // 套用后又调过：先撤销自己的改动，再撤销才回到套用之前
+            double radius = vm.CornerRadius;
+            vm.CornerRadius = radius + 1;
+            await vm.PendingSave;
+            await vm.UndoCommand.ExecuteAsync(null);
+            Assert.Equal((radius, true), (vm.CornerRadius, vm.DecorationsEnabled));
+            await vm.UndoCommand.ExecuteAsync(null);
             Assert.False(vm.DecorationsEnabled);
             Assert.Equal("dark", _service.SavedAppearance.Theme);
-            Assert.False(vm.CanRestorePrevious);
+            Assert.False(vm.CanRestorePrevious || vm.UndoCommand.CanExecute(null));
+
+            // 提示上的“撤销”；提示过期后不再起作用
+            await vm.ImportThemeAsync(preset);
+            Func<Task> undo = _feedback.Action!;
+            await undo();
+            Assert.False(vm.DecorationsEnabled);
+            await vm.ImportThemeAsync(preset);
+            await undo();
+            Assert.True(vm.DecorationsEnabled);
+            await vm.RestorePreviousAsync();
+            Assert.Equal("dark", _service.SavedAppearance.Theme);
 
             string zip = Path.Combine(dir, "out.zip");
             await vm.ImportThemeAsync(preset);
@@ -327,29 +313,270 @@ public class AppearanceSkinViewModelTests
         }
     }
 
+    private static ElementField Field(AppearanceViewModel vm, CanvasElement element, string title)
+    {
+        vm.SelectedElement = element;
+        return vm.ElementFields.First(f => f.Title == title);   // 基础属性排在效果前面
+    }
+
     [Fact]
-    public async Task ViewModel_decorations_switch_swaps_basic_styles_and_preview_badge_geometry()
+    public async Task Every_text_moves_on_its_own()
+    {
+        AppearanceViewModel vm = await LoadAsync("""{"theme":"dark","label_offset_x":2}""");
+        Assert.Equal((0, 0), vm.Offset);                            // 没有选中文字
+        vm.SelectedElement = CanvasElement.Label;
+        Assert.Equal((2, 0), vm.Offset);
+        vm.SelectedElement = CanvasElement.Text;
+        Assert.Equal((0, 0), vm.Offset);
+        vm.MoveOffset(-3.3, 99);                                    // 半格一档，收进范围
+        vm.SelectedElement = CanvasElement.HighlightText;           // 两种候选文字一起动
+        Assert.Equal((-3.5, 20), vm.Offset);
+        foreach (CanvasElement e in new[] { CanvasElement.Comment, CanvasElement.Marker, CanvasElement.Preedit, CanvasElement.AiBadge, CanvasElement.Pager })
+        {
+            vm.SelectedElement = e;
+            Assert.Equal((0, 0), vm.Offset);
+            vm.MoveOffset(4, -5);
+            Assert.Equal((4, -5), vm.Offset);
+            Assert.Equal(4.0, Field(vm, e, "X 轴偏移").Get());
+        }
+        vm.SelectedElement = CanvasElement.Label;
+        vm.ResetElement();
+        Assert.Equal((0, 0), vm.Offset);
+        vm.SelectedElement = CanvasElement.Panel;
+        vm.MoveOffset(5, 5);                                        // 不是文字，不动任何东西
+        Assert.Equal((0, 0), vm.Offset);
+    }
+
+    /// <summary>每一项都能改、能读回、能重置，且字段范围不比外观文件的宽。</summary>
+    [Theory]
+    [InlineData("""{"theme":"light"}""")]
+    [InlineData("""{"theme":"custom","layout":"vertical"}""")]
+    public async Task Every_element_field_can_be_set_and_reset(string json)
+    {
+        AppearanceViewModel vm = await LoadAsync(json);
+        foreach (CanvasElement e in Enum.GetValues<CanvasElement>())
+        {
+            vm.SelectedElement = e;
+            List<ElementField> shown = vm.ElementFields.Where(f => f.Available?.Invoke() != false).ToList();
+            Assert.Equal(shown.Count, shown.Select(f => (f.Group, f.Title)).Distinct().Count());
+            if (AppearanceViewModel.CanOffset(e))
+            {
+                foreach (string t in new[] { "颜色", "X 轴偏移", "Y 轴偏移" }) Assert.Contains(vm.ElementFields, f => f.Title == t);
+                Assert.Contains(vm.ElementFields, f => f.Title is "字号" or "大小");
+                Assert.Contains(vm.ElementFields, f => f.Title is "字重" or "线宽");
+            }
+            foreach (ElementField f in vm.ElementFields.Where(Editable))
+            {
+                object before = f.Get();
+                Assert.False(f.Changed, $"{e} {f.Title}");
+                IEnumerable<object> values = f.Kind switch
+                {
+                    ElementFieldKind.Color => new object[] { "#12345680", "#ABCDEF" },
+                    ElementFieldKind.Font => new object[] { "Consolas" },
+                    ElementFieldKind.Toggle => new object[] { true },
+                    ElementFieldKind.Choice => f.Choices.Select(c => (object)c.Value).Where(c => !Equals(c, before)).ToArray(),
+                    _ => new object[] { f.Minimum, f.Maximum },
+                };
+                foreach (object v in values)
+                {
+                    f.Set(v);
+                    Assert.Equal((e, f.Title, v), (e, f.Title, f.Get()));
+                    if (f.Reset != null && !((f.Minimum < 0 || f.Title == "渐变角度") && Equals(v, 0.0))) Assert.True(f.Changed, $"{e} {f.Title}");
+                }
+                if (f.Reset != null) f.Reset();
+                else f.Set(before);
+                Assert.Equal((e, f.Title, before), (e, f.Title, f.Get()));
+            }
+            Assert.False(vm.ElementChanged);
+        }
+    }
+
+    /// <summary>没有场景时改得了的：场景的几项和按钮不算，边框种类只是切换要看的。</summary>
+    private static bool Editable(ElementField f) =>
+        f.Kind is not (ElementFieldKind.Buttons or ElementFieldKind.Stroke) && f.Enabled?.Invoke() != false && f.Title != "类型" &&
+        f.Section is not ("材质" or "边框宽度") && (f.Section != "效果" || f.Reset != null);
+
+    [Fact]
+    public async Task Gradient_sheen_and_template_are_saved()
+    {
+        AppearanceViewModel vm = await LoadAsync("""{"theme":"light","highlight_gradient_end":"#112233","highlight_gradient_angle":-45}""");
+        ElementField end = Field(vm, CanvasElement.Panel, "结束颜色"), angle = Field(vm, CanvasElement.Panel, "渐变角度");
+        Assert.Equal((vm.DisplayColors.PanelBackground, true, false), (end.Get(), end.Following, angle.Available!()));
+        end.Set(vm.DisplayColors.PanelBackground);                  // 打开取色器时回填当前值
+        Assert.True(end.Following);
+        end.Set("#ABCDEF");
+        angle.Set(90.0);
+        Assert.True(angle.Available!());
+        Field(vm, CanvasElement.Panel, "玻璃高光").Set(true);
+        Field(vm, CanvasElement.Overall, "版式").Set("pill");
+        Assert.Equal(315.0, Field(vm, CanvasElement.Highlight, "渐变角度").Get());
+        await vm.PendingSave;
+        Assert.Equal(("#ABCDEF", 90.0, true, "pill"),
+            (Saved.Text("panel_gradient_end"), Saved.Number("panel_gradient_angle"), Saved.Flag("glass_sheen"), Saved.Text("render_template")));
+        end.Reset!();
+        Assert.False(angle.Available!());
+    }
+
+    [Fact]
+    public async Task Reset_covers_the_stroke_and_shadow_on_the_same_page()
+    {
+        AppearanceViewModel vm = await LoadAsync("""{"theme":"custom","color_panel_bg":"#FCF7EE","border_width":1,"shadow_mode":"custom","shadow_radius":12,"highlight_border_width":2,"highlight_shadow":true}""");
+        vm.SaveDelay = TimeSpan.FromMilliseconds(50);               // 一次重置算一步撤销
+        vm.SelectedElement = CanvasElement.Panel;
+        Assert.True(vm.ElementChanged);
+        vm.ResetElement();
+        await vm.PendingSave;
+        Assert.False(vm.ElementChanged);
+        Assert.Equal((1.0, "system", "#FCF7EE"), (vm.BorderWidth, Saved.Text("shadow_mode"), vm.DisplayColors.PanelBackground));   // 边框是另一页
+        Assert.Equal((2.0, true), (vm.HighlightBorderWidth, vm.HighlightShadow));   // 选中框是另一页
+        vm.SelectedElement = CanvasElement.Highlight;
+        vm.ResetElement();
+        Assert.Equal((0.0, false, false), (vm.HighlightBorderWidth, vm.HighlightShadow, vm.ElementChanged));
+        await vm.PendingSave;
+        vm.SelectedElement = CanvasElement.Base;
+        vm.ResetElement();
+        Assert.Equal((0.0, false), (vm.BorderWidth, vm.ElementChanged));
+        await vm.PendingSave;
+        await vm.UndoCommand.ExecuteAsync(null);
+        await vm.UndoCommand.ExecuteAsync(null);
+        Assert.Equal((1.0, 2.0), (vm.BorderWidth, vm.HighlightBorderWidth));
+    }
+
+    [Fact]
+    public async Task Unset_fields_follow_their_source()
+    {
+        AppearanceViewModel vm = await LoadAsync("""{"theme":"light","font_size":20,"panel_padding_x":9}""");
+        ElementField comment = Field(vm, CanvasElement.Comment, "字号"), left = Field(vm, CanvasElement.Panel, "左");
+        Assert.Equal((15.0, true, 9.0, true), (comment.Get(), comment.Following, left.Get(), left.Following));
+        vm.FontSize = 16;
+        vm.PanelPaddingX = 4;
+        Assert.Equal((12.0, 4.0), (comment.Get(), left.Get()));
+        left.Set(0.0);                                              // 0 也是单独设的值
+        vm.PanelPaddingX = 11;
+        Assert.Equal((0.0, false), (left.Get(), left.Following));
+        // 序号选中时的颜色跟随选中文字
+        vm.SelectedElement = CanvasElement.Label;
+        vm.ItemActive = true;
+        ElementField picked = Field(vm, CanvasElement.Label, "颜色");
+        vm.SetColor("highlight_text", "#ABCDEF");
+        Assert.Equal("#ABCDEF", picked.Get());
+        picked.Set("#ABCDEF");                                      // 打开取色器时回填当前值
+        Assert.True(picked.Following);
+    }
+
+    /// <summary>五种文字用同一套效果：选中跟随平时，序号跟随候选文字，调到 0 与移除是两回事。</summary>
+    [Fact]
+    public async Task Text_effects_follow_and_can_be_turned_off()
+    {
+        AppearanceViewModel vm = await LoadAsync("""{"theme":"light"}""");
+        ElementField Of(string group, string title) => vm.ElementFields.Single(f => (f.Group, f.Title) == (group, title));
+        vm.SelectedElement = CanvasElement.Text;
+        Assert.Equal(EffectState.None, vm.EffectOf("glow"));
+        vm.AddEffect("glow");
+        Assert.Equal((EffectState.Own, "#FFFFFF", 4.0, 100.0),      // 深色字垫浅光
+            (vm.EffectOf("glow"), Of("发光", "颜色").Get(), Of("发光", "大小").Get(), Of("发光", "强度").Get()));
+        Of("发光", "大小").Set(6.0);
+
+        vm.StateIndex = 1;
+        Assert.Equal((CanvasElement.HighlightText, EffectState.Inherited, "跟随默认状态", 6.0),
+            (vm.SelectedElement, vm.EffectOf("glow"), vm.EffectNote("glow"), Of("发光", "大小").Get()));
+        vm.SelectedElement = CanvasElement.Label;                   // 状态不变
+        Assert.Equal((1, EffectState.Inherited, "跟随候选文字"), (vm.StateIndex, vm.EffectOf("glow"), vm.EffectNote("glow")));
+        Of("发光", "强度").Set(0.0);
+        Assert.Equal((EffectState.Own, 0.0, 6.0), (vm.EffectOf("glow"), Of("发光", "强度").Get(), Of("发光", "大小").Get()));
+        vm.RemoveEffect("glow");                                    // 跟随来的要明确关掉
+        Assert.Equal((EffectState.Off, true), (vm.EffectOf("glow"), vm.ElementChanged));
+        await vm.PendingSave;
+        Assert.Equal(("none", -1.0), (Saved.Text("highlight_label_glow_color"), Saved.Number("highlight_label_glow_strength")));
+        vm.FollowEffect("glow");
+        Assert.Equal((EffectState.Inherited, false), (vm.EffectOf("glow"), vm.ElementChanged));
+
+        vm.SelectedElement = CanvasElement.Pager;                   // 箭头和候选文字无关，两个状态各设各的
+        Assert.Equal((0, EffectState.None), (vm.StateIndex, vm.EffectOf("glow")));
+        vm.AddEffect("glow");
+        vm.StateIndex = 1;
+        Assert.Equal(EffectState.None, vm.EffectOf("glow"));
+        Of("", "颜色").Set("#FF0000");
+        await vm.PendingSave;
+        Assert.Equal(("#FF0000", true), (Saved.Text("color_disabled_pager"), vm.PagerDisplayColor != "#FF0000"));
+
+        vm.SelectedElement = CanvasElement.HighlightText;
+        vm.StateIndex = 0;
+        vm.RemoveEffect("glow");                                    // 没有可跟随的，删干净
+        Assert.Equal(EffectState.None, vm.EffectOf("glow"));
+    }
+
+    [Fact]
+    public async Task Offset_is_shared_by_both_states_and_stays_at_zero()
+    {
+        AppearanceViewModel vm = await LoadAsync("""{"theme":"light"}""");
+        vm.SelectedElement = CanvasElement.Comment;
+        Assert.Equal(EffectState.None, vm.EffectOf("offset"));
+        vm.AddEffect("offset");
+        Assert.Equal(EffectState.Own, vm.EffectOf("offset"));       // 0 也留着
+        vm.StateIndex = 1;
+        Assert.Equal((EffectState.Own, "所有状态共用"), (vm.EffectOf("offset"), vm.EffectNote("offset")));
+        Assert.Contains(vm.ElementFields, f => (f.Group, f.Title) == ("所有状态共用", "字号"));
+        vm.MoveOffset(3, 0);
+        vm.MoveOffset(0, 0);
+        Assert.Equal(EffectState.Own, vm.EffectOf("offset"));
+        vm.StateIndex = 0;
+        vm.RemoveEffect("offset");
+        Assert.Equal(EffectState.None, vm.EffectOf("offset"));
+    }
+
+    [Fact]
+    public async Task Label_color_can_follow_the_candidate_text()
+    {
+        AppearanceViewModel vm = await LoadAsync("""{"theme":"custom","color_text":"#112233","color_label":"#445566"}""");
+        ElementField color = Field(vm, CanvasElement.Label, "颜色"), follow = Field(vm, CanvasElement.Label, "跟随候选文字");
+        Assert.Equal(("#445566", false), (color.Get(), follow.Get()));
+        follow.Set(true);
+        Assert.Equal("#112233", color.Get());
+        vm.SetColor("text", "#223344");
+        Assert.Equal("#223344", color.Get());
+        await vm.PendingSave;
+        Assert.Equal("text", Saved.Text("label_color_from"));
+        follow.Set(false);                                          // 原来的颜色还在
+        Assert.Equal("#445566", color.Get());
+        follow.Set(true);
+        color.Set("#ABCDEF");                                       // 自己选了颜色就不再跟随
+        Assert.Equal(("#ABCDEF", false), (color.Get(), follow.Get()));
+    }
+
+    [Fact]
+    public async Task Comment_and_marker_hide_separately()
+    {
+        AppearanceViewModel vm = await LoadAsync("""{"theme":"dark"}""");
+        vm.SelectedElement = CanvasElement.Marker;
+        vm.SelectedShown = false;
+        Assert.Equal((true, false), (vm.CommentShown, vm.MarkerShown));
+        vm.CommentShown = false;
+        Assert.Equal((false, false), (vm.CommentShown, vm.MarkerShown));
+        vm.MarkerShown = true;
+        Assert.Equal((false, true), (vm.CommentShown, vm.SelectedShown));
+        vm.ShowComment = false;                                     // 旧外观的总开关关着
+        vm.CommentShown = true;
+        Assert.Equal((true, false), (vm.CommentShown, vm.MarkerShown));
+    }
+
+    [Fact]
+    public async Task ViewModel_decorations_switch_keeps_the_look()
     {
         AppearanceViewModel vm = await LoadAsync("""{"theme":"dark","font_size":16.5,"badge_scale":1.5,"badge_offset_x":2,"badge_offset_y":3}""");
         Assert.Equal(16.5, vm.FontSize);
-        PreviewCandidate first = vm.PreviewCandidates[0];
-        Assert.Equal(Math.Round(16.5 * 0.74 * 1.5, 2), first.BadgeSide);
-        Assert.Equal(2, first.BadgeOffsetX);
-        Assert.Equal(-3, first.BadgeShiftY);
 
-        // 开启个性装饰：首次开启沿用当前样式并保存另一套
         vm.DecorationsEnabled = true;
         Assert.True(vm.DecorationsEnabled);
         Assert.Equal("dark", vm.Theme);
 
-        // 装饰态下切到浅色
         vm.ThemeIndex = 1;
         Assert.Equal("light", vm.Theme);
 
-        // 关掉个性装饰：换回开启前的深色样式
+        // 开着时改的样式，关掉装饰后照旧
         vm.DecorationsEnabled = false;
         Assert.False(vm.DecorationsEnabled);
-        Assert.Equal("dark", vm.Theme);
+        Assert.Equal("light", vm.Theme);
     }
 
     [Fact]
@@ -437,6 +664,81 @@ public class AppearanceSkinViewModelTests
         byte[] gif = "GIF89a"u8.ToArray().Concat(new byte[] { 40, 0, 20, 0 }).ToArray();
         Assert.Equal(new SkinImageInfo(40, 20, 1), SkinImageInfo.Parse(gif));
         Assert.Null(SkinImageInfo.Parse(new byte[] { 1, 2, 3 }));
+    }
+
+    [Fact]
+    public void Slider_value_format_follows_step_precision_and_parses_input()
+    {
+        Assert.Equal("3.75 px", SliderValueFormat.Format(3.75, 0.25, "px", false));
+        Assert.Equal("0.25 px", SliderValueFormat.Format(0.25, 0.25, "px", false));
+        Assert.Equal("3.5 px", SliderValueFormat.Format(3.5, 0.25, "px", false));
+        Assert.Equal("跟随 16 pt", SliderValueFormat.Format(16, 0.5, "pt", true));
+        Assert.Equal("80%", SliderValueFormat.Format(80, 5, "%", false));
+
+        Assert.True(SliderValueFormat.TryParse("3.75", 0, 8, out double v1));
+        Assert.Equal(3.75, v1);
+        Assert.True(SliderValueFormat.TryParse("12 px", 0, 8, out double v2));
+        Assert.Equal(8, v2);
+        Assert.True(SliderValueFormat.TryParse("-5", 0, 8, out double v3));
+        Assert.Equal(0, v3);
+        Assert.False(SliderValueFormat.TryParse("abc", 0, 8, out _));
+    }
+
+    [Fact]
+    public async Task Layout_fields_live_on_items_and_per_side_padding_starts_collapsed()
+    {
+        AppearanceViewModel vm = await LoadAsync("""{"theme":"light"}""");
+        vm.SelectedElement = CanvasElement.Item;
+        foreach (string title in new[] { "行高", "候选间距", "换行间距", "条目水平内边距", "左", "右" })
+        {
+            Assert.Contains(vm.ElementFields, f => f.Title == title);
+        }
+        Assert.True(vm.ElementFields.Single(f => f.Title == "左").Collapsed);
+        Assert.True(vm.ElementFields.Single(f => f.Title == "右").Collapsed);
+        Assert.False(vm.ElementFields.Single(f => f.Title == "行高").Collapsed);
+
+        vm.SelectedElement = CanvasElement.Highlight;
+        Assert.Equal(new[] { "背景颜色", "高度", "圆角半径", "类型", "预设" }.Where(t => t != "类型"), vm.ElementFields.Where(f => f.Available?.Invoke() != false).Select(f => f.Title));
+
+        vm.SelectedElement = CanvasElement.Panel;
+        foreach (string side in new[] { "左", "上", "右", "下" })
+        {
+            Assert.True(vm.ElementFields.Single(f => f.Title == side).Collapsed);
+        }
+        Assert.False(vm.ElementFields.Single(f => f.Title == "水平内边距").Collapsed);
+    }
+
+    [Fact]
+    public async Task Stroke_presets_update_existing_stroke_model()
+    {
+        AppearanceViewModel vm = await LoadAsync("""{"theme":"light"}""");
+        StrokeModel s = vm.PanelStroke;
+
+        s.BottomLine();
+        Assert.True(s.Segmented);
+        Assert.Equal((2.0, 0.0, 0.0, 1.0, false), (s.WidthOf(7), s.WidthOf(1), s.WidthOf(0), s.SpanOf(7), s.Round));
+
+        s.CornersOnly();
+        Assert.True(s.Segmented);
+        Assert.Equal((2.0, 0.0, 0.7, true), (s.WidthOf(0), s.WidthOf(1), s.SpanOf(1), s.Round));
+
+        s.LeftBar();
+        Assert.Equal((3.0, 0.0, 3), (s.WidthOf(3), s.WidthOf(7), s.Selected));
+
+        s.Whole();
+        Assert.False(s.Segmented);
+        Assert.Equal(3.0, vm.BorderWidth);
+    }
+
+    [Theory]
+    [InlineData("""{"theme":"light","border_width":1}""", 1.0)]
+    [InlineData("""{"theme":"light","border_width":0}""", 1.5)]
+    [InlineData("""{"theme":"light","border_per_side":true,"border_left":4}""", 4.0)]
+    public async Task Whole_preset_keeps_the_current_width_and_leaves_old_per_side_mode(string json, double width)
+    {
+        AppearanceViewModel vm = await LoadAsync(json);
+        vm.PanelStroke.Whole();
+        Assert.Equal((false, false, width), (vm.PanelStroke.Segmented, vm.BorderPerSide, vm.BorderWidth));
     }
 
     /// <summary>开关触发的重新处理在后台跑，等它结束。</summary>

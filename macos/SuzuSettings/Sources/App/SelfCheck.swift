@@ -18,13 +18,13 @@ func runSelfCheck(dirPath: String) -> Int32 {
         }
         try SettingsBridge.writeChanges(userDataDir: dirURL, changes: [
             "llm_rerank/max_candidates": .number(12),
-            "llm_rerank/stage2": .bool(false),
+            "llm_rerank/generate": .bool(false),
             "llm_rerank/unified/fp": .bool(true),
             "suzu_fuzzy/nl": .bool(true),
         ])
         let after = try SettingsBridge.readValues(userDataDir: dirURL)
         guard after["llm_rerank/max_candidates"] == .number(12),
-              after["llm_rerank/stage2"] == .bool(false),
+              after["llm_rerank/generate"] == .bool(false),
               after["llm_rerank/unified/fp"] == .bool(true),
               after["suzu_fuzzy/nl"] == .bool(true) else {
             fputs("readback mismatch after write\n", stderr)
@@ -55,6 +55,7 @@ func runSelfCheck(dirPath: String) -> Int32 {
             fputs("emoji roundtrip mismatch\n", stderr)
             return 1
         }
+        try ThemeKitSelfCheck.run(in: dirURL)
         try checkModelLibrary(in: dirURL)
         try checkDownloadMirrors(in: dirURL)
         try checkRangeDownloader(in: dirURL)
@@ -70,11 +71,13 @@ func runSelfCheck(dirPath: String) -> Int32 {
             try checkMappingSync(in: dirURL)
             try checkStarLayers()
             try checkInputFeatures(in: dirURL)
-            try checkFuzzyPenaltySync(in: dirURL)
+            try checkInputScheme(in: dirURL)
+            try checkLearnedWords()
             try checkReleaseNotes(in: dirURL)
             try checkSettingsMenu()
             try checkPleromaChoices(in: dirURL)
             try checkDictStore(in: dirURL)
+            try SceneSelfCheck.run(in: dirURL)
         }
         // 界面文案从 zh-Hans.lproj/Localizable.strings 读取；文件没打进包时这里会拿回占位值
         let probe = Bundle.main.localizedString(forKey: "排序参数已锁定", value: "\u{0}", table: nil)
@@ -129,6 +132,36 @@ private func checkSettingsMenu() throws {
         context: nil, characters: "q", charactersIgnoringModifiers: "q", isARepeat: false, keyCode: 12
     ), app.mainMenu?.performKeyEquivalent(with: event) == true, probe.received else {
         throw NSError(domain: "SuzuSettings", code: 1, userInfo: [NSLocalizedDescriptionKey: "⌘Q 未到达退出命令"])
+    }
+}
+
+private func checkLearnedWords() throws {
+    struct CheckFailure: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+    typealias A = LearnedActivityLayout
+    let activity: [LearnedDay] = [.init(day: 20261224, count: 5), .init(day: 20261130, count: 1)]
+    let bars = A.recentBars(activity, today: 20261224)
+    guard bars.count == 30, bars.first?.day == 20261125, bars.last == .init(day: 20261224, count: 5, isToday: true),
+          bars.first(where: { $0.day == 20261130 })?.count == 1 else { throw CheckFailure(message: "learning bars are wrong") }
+    let grid = A.weekGrid(activity, weeks: 16, today: 20261224)   // 星期四；跨年、跨月照排
+    guard grid.weeks == 16, grid.cells.count == 112, grid.cells.contains(.init(day: 20261224, column: 15, row: 3, count: 5, future: false)),
+          grid.cells.contains(.init(day: 20261130, column: 12, row: 0, count: 1, future: false)), grid.cells.last?.future == true,
+          A.weekGrid(activity, weeks: 16, today: 20270105).cells.contains(.init(day: 20270101, column: 14, row: 4, count: 0, future: false)),
+          A.discreteTier(0, max: 5) == 0, A.discreteTier(1, max: 100) == 1, A.discreteTier(5, max: 5) == 4 else {
+        throw CheckFailure(message: "learning calendar is wrong")
+    }
+    var picked = LearnedSelection()
+    picked.set(["a", "b"], true)
+    picked.set(["a"], false)
+    guard picked.contains("b"), !picked.contains("a"), picked.count(total: 9) == 1 else { throw CheckFailure(message: "selection is wrong") }
+    picked.setAll(true)
+    guard picked.isEverything(in: LearnedFilter(sort: .count)), !picked.isEverything(in: LearnedFilter(query: "a")),
+          !picked.isEverything(in: LearnedFilter(range: .recent(7))) else { throw CheckFailure(message: "select everything is wrong") }
+    picked.set(["b"], false)
+    guard !picked.isEverything(in: LearnedFilter()), picked.contains("z"), !picked.contains("b"), picked.count(total: 9) == 8, picked.marked == ["b"] else {
+        throw CheckFailure(message: "select all is wrong")
     }
 }
 
@@ -217,9 +250,8 @@ private func checkInputFeatures(in parent: URL) throws {
           saved[emoji.key] == .number(8), pairs.allSatisfy({ saved[$0.key] == .bool(true) }),
           notifications == [false, false, true, true, true] else { throw failure }
     store.resetToDefaults()
-    // 开启增强后实际扣分为 2，“恢复默认”把它改回 3，属于待保存的编辑；放弃草稿后页面应与磁盘一致
-    guard store.isDirty, store.value(for: ai) == .bool(true), store.value(for: rank) == rank.defaultValue,
-          store.savedValues[SettingField.fuzzyPenaltyKey] == .number(2) else { throw failure }
+    // “恢复默认”不动自动保存的开关，只改回排序参数的草稿；放弃草稿后页面应与磁盘一致
+    guard !store.isDirty, store.value(for: ai) == .bool(true), store.value(for: rank) == rank.defaultValue else { throw failure }
     store.reload()
     guard !store.isDirty else { throw failure }
     store.setBool(pairs[0], false)
@@ -238,6 +270,30 @@ private func checkInputFeatures(in parent: URL) throws {
     store.setBool(ai, true)
     guard store.featureErrorText != nil, store.value(for: ai) == .bool(false),
           notifications.count == 8 else { throw failure }
+}
+
+/// 设置页与引导页共用的拼音方式：切回双拼时恢复上次的方案，每次点选立即写入
+@MainActor
+private func checkInputScheme(in parent: URL) throws {
+    let dir = parent.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let key = "suzu.lastShuangpinScheme", before = UserDefaults.standard.object(forKey: key)
+    UserDefaults.standard.removeObject(forKey: key)
+    defer { UserDefaults.standard.set(before, forKey: key) }
+    let store = SettingsStore(userDataDir: dir, rimeDir: dir.appendingPathComponent("Rime")) { _ in }
+    func check(_ expected: Int) throws {
+        guard let field = store.shuangpinField, store.shuangpinScheme(field) == expected,
+              try SettingsBridge.readValues(userDataDir: dir)[field.key] == .number(Double(expected)) else {
+            throw NSError(domain: "SuzuSettings", code: 1, userInfo: [NSLocalizedDescriptionKey: "拼音方式切换异常，应为 \(expected)"])
+        }
+    }
+    try check(0)
+    guard let field = store.shuangpinField else { return }
+    store.useShuangpin(field, true); try check(1)
+    store.setShuangpinScheme(field, 3); try check(3)
+    store.useShuangpin(field, true); try check(3)
+    store.useShuangpin(field, false); try check(0)
+    store.useShuangpin(field, true); try check(3)
 }
 
 /// 更新说明：解析 v1.8.0 原文的各类块，应用内截掉“下载”一节；预览数据不下载、不写更新状态
@@ -329,63 +385,6 @@ func renderUpdatePreview(to path: String) -> Int32 {
     return 0
 }
 
-/// 模糊音候选扣分（#8）：切换增强只改预设值 3↔2，页面同步实际值和已保存基线，保留未保存的编辑，重开读回。
-@MainActor
-private func checkFuzzyPenaltySync(in parent: URL) throws {
-    let dir = parent.appendingPathComponent("fuzzy-penalty-\(UUID().uuidString)")
-    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: dir) }
-    var notifications: [Bool] = []
-    let store = SettingsStore(userDataDir: dir, rimeDir: dir.appendingPathComponent("Rime")) { notifications.append($0) }
-    func fail(_ step: String) -> NSError {
-        NSError(domain: "SuzuSettings", code: 1, userInfo: [NSLocalizedDescriptionKey: "模糊音扣分同步异常：\(step)"])
-    }
-    guard let ai = store.fields.first(where: { $0.key == SettingField.fuzzyPreferenceKey }),
-          let penalty = store.fields.first(where: { $0.key == SettingField.fuzzyPenaltyKey }),
-          let gate = store.fields.first(where: { $0.key == "llm_rerank/unified/top_gate" }),
-          ai.isSafe, !penalty.isSafe, penalty.type == .float, penalty.defaultValue == .number(3),
-          store.groupedFields.contains(where: { $0.items.contains { $0.key == penalty.key } }),
-          ai.helpText == ai.help, ai.help.contains("3"), penalty.helpText.contains("0") else { throw fail("字段") }
-    let disk = { try SettingsBridge.readValues(userDataDir: dir)[penalty.key] }
-    func expect(_ shown: Double, saved: Double, dirty: Bool, _ step: String) throws {
-        guard store.value(for: penalty) == .number(shown), store.savedValues[penalty.key] == .number(saved),
-              try disk() == .number(saved), store.isDirty == dirty else { throw fail(step) }
-    }
-    try expect(3, saved: 3, dirty: false, "初始")
-    store.setBool(ai, true)
-    try expect(2, saved: 2, dirty: false, "开启 3→2")
-    store.setBool(ai, false)
-    try expect(3, saved: 3, dirty: false, "关闭 2→3")
-    // 未保存的扣分编辑在切换开关后保留，保存时写入
-    store.setNumber(penalty, 1.5)
-    store.setBool(ai, true)
-    try expect(1.5, saved: 2, dirty: true, "保留草稿")
-    store.save()
-    try expect(1.5, saved: 1.5, dirty: false, "保存 1.5")
-    store.setBool(ai, false)
-    try expect(1.5, saved: 1.5, dirty: false, "自定值关闭不变")
-    store.setNumber(penalty, 0)
-    store.save()
-    for on in [true, false] {
-        store.setBool(ai, on)
-        try expect(0, saved: 0, dirty: false, "0 切换不变")
-    }
-    // 基线跟随实际值：开启后“恢复默认”应把 2 写回 3
-    store.setNumber(penalty, 3)
-    store.save()
-    store.setBool(ai, true)
-    store.setNumber(gate, 2)
-    store.resetToDefaults()
-    try expect(3, saved: 2, dirty: true, "恢复默认草稿")
-    store.save()
-    try expect(3, saved: 3, dirty: false, "恢复默认保存")
-    store.setNumber(penalty, 1.5)
-    store.save()
-    let reopened = SettingsStore(userDataDir: dir, rimeDir: dir.appendingPathComponent("Rime")) { _ in }
-    guard reopened.value(for: penalty) == .number(1.5), reopened.value(for: ai) == .bool(true),
-          !reopened.isDirty, notifications.allSatisfy({ !$0 }) else { throw fail("重开读回") }
-}
-
 @MainActor
 private func checkPleromaChoices(in parent: URL) throws {
     let user = parent.appendingPathComponent("pleroma-choices-\(UUID().uuidString)")
@@ -408,7 +407,7 @@ private func checkPleromaChoices(in parent: URL) throws {
     let revised = PleromaCombination(a: pair.a, b: pair.b, weightA: 0.7)
     let missingIDs = ["pg200", "sophia"]
     let planned = store.plan(for: pair) == .download(missingIDs) && store.choose(pair) == .download(missingIDs)
-    // 模拟向导、模型管理与语法下载。授权测试使用独立偏好，不能改动用户的联网开关。
+    // 模拟向导与模型管理下载。授权测试使用独立偏好，不能改动用户的联网开关。
     let suite = "suzu-model-check-\(UUID().uuidString)"
     let preferences = UserDefaults(suiteName: suite)!
     defer { preferences.removePersistentDomain(forName: suite) }
@@ -420,13 +419,12 @@ private func checkPleromaChoices(in parent: URL) throws {
     models.downloadForCombination(missing, in: store, use: pair)
     models.download(missing[0], in: store)
     models.download(oldModels[0])
-    models.downloadGrammar()
     let started = models.use(oldModels[0])
-    guard !started, prompts == 5, !models.isBusy, models.error == nil, store.awaitingDownload == nil,
+    guard !started, prompts == 4, !models.isBusy, models.error == nil, store.awaitingDownload == nil,
           !preferences.bool(forKey: HardenedAccess.internetKey),
           HardenedAccess.requestModelDownload(in: preferences, confirm: { prompts += 1; return true }),
           HardenedAccess.requestModelDownload(in: preferences, confirm: { prompts += 1; return false }),
-          prompts == 6, preferences.bool(forKey: HardenedAccess.internetKey),
+          prompts == 5, preferences.bool(forKey: HardenedAccess.internetKey),
           !preferences.bool(forKey: HardenedAccess.galleryKey) else {
         throw NSError(domain: "SuzuSettingsSelfCheck", code: 1,
                       userInfo: [NSLocalizedDescriptionKey: "Model download consent failed"])
@@ -458,14 +456,14 @@ private func checkDownloadMirrors(in parent: URL) throws {
           routes.snapshot.modelOrigins.map(\.host) == ["hf-mirror.com", "huggingface.co"],
           routes.snapshot.lastProbedAt == nil, !routes.snapshot.isProbing,
           RouteEndpoint.allCases.allSatisfy({ $0.probeURL.scheme == "https" && $0.probeURL.host == $0.host }),
-          RouteEndpoint.edgeone.probeURL.path == "/blob/" + ModelLibrary.grammarSHA256
+          RouteEndpoint.edgeone.probeURL.path == "/blob/" + RouteEndpoint.probeSHA256
     else { throw ModelLibrary.Failure.catalog }
     var auto = NetworkRouteSnapshot()
     auto.statuses = [.cloudflare: .unreachable, .edgeone: .reachable(latencyMs: 100),
                      .huggingface: .unreachable, .hfMirror: .reachable(latencyMs: 80)]
     guard auto.orderedMirrorEndpoints() == [.edgeone, .cloudflare],
           auto.modelOrigins.first?.host == "hf-mirror.com" else { throw ModelLibrary.Failure.catalog }
-    let sha = ModelLibrary.grammarSHA256
+    let sha = RouteEndpoint.probeSHA256
     let urls = ReleaseMirror.blobs(sha.uppercased())
     guard urls.map(\.absoluteString) == ["https://download.suzu-ime.com/blob/\(sha)", "https://mirror.suzu-ime.com/blob/\(sha)"],
           ReleaseMirror.blobs("../bad").isEmpty, ReleaseMirror.gallery("themes/../bad").isEmpty,
@@ -565,20 +563,10 @@ func checkModelLibrary(in parent: URL) throws {
               "disabling grammar removed the model file")
     try library.setGrammarEnabled(true)
     try check(library.grammarEnabled, "grammar model could not be enabled again")
+    try library.setGrammarEnabled(false)
     try library.removeGrammar()
-    try check(library.grammarSize == nil && !library.grammarEnabled, "grammar model was not removed")
-
-    let picked = isolated.appendingPathComponent("picked.gram")
-    try Data(count: 1_048_576).write(to: picked)
-    try library.importGrammar(from: picked)
-    try check(library.grammarSize == 1_048_576 && fm.fileExists(atPath: picked.path),
-              "picked grammar file was not copied")
-    let wrong = isolated.appendingPathComponent("picked.txt")
-    try Data(count: 1_048_576).write(to: wrong)
-    do {
-        try library.importGrammar(from: wrong)
-        throw CheckFailure(message: "a non-.gram file was accepted as the grammar model")
-    } catch ModelLibrary.Failure.grammarFile {}
+    try check(library.grammarSize == nil && !fm.fileExists(atPath: userDataDir.appendingPathComponent("suzu_grammar.yaml").path),
+              "grammar model was not removed")
 }
 
 /// 假的下载服务器：按 Range 返回 206，可以让指定起点的一段第一次只发一半就断开，也可以不支持 Range。

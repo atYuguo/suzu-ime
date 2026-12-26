@@ -65,7 +65,7 @@
                         <FontIcon Glyph="&#xE92E;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem x:Name="NavMapping" Content="候选映射" Tag="mapping">
+                <NavigationViewItem x:Name="NavMapping" Content="个人词汇系统" Tag="mapping">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE8AB;" />
                     </NavigationViewItem.Icon>
@@ -108,7 +108,7 @@
                         <FontIcon Glyph="&#xE8B5;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem x:Name="NavStatus" Content="状态与诊断" Tag="status">
+                <NavigationViewItem x:Name="NavStatus" Content="高级与诊断" Tag="status">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE9D9;" />
                     </NavigationViewItem.Icon>
@@ -175,26 +175,28 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
-                    <Grid Margin="0,0,0,4">
+                    <Grid x:Name="PageHeaderGrid" Margin="0,0,0,4">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <StackPanel Spacing="4">
+                        <StackPanel Spacing="2">
                             <TextBlock
-                                Text="{x:Bind ViewModel.PageTitle, Mode=OneWay}"
+                                x:Name="PageTitleBlock"
                                 FontSize="26"
                                 FontWeight="SemiBold"
-                                AutomationProperties.HeadingLevel="Level1" />
+                                AutomationProperties.HeadingLevel="Level1"><Run Text="{x:Bind ViewModel.PageTitle, Mode=OneWay}" /><Run Text="{x:Bind ui:UiConverters.TitleNote(ViewModel.PageTitleNote), Mode=OneWay}" FontSize="18" FontWeight="Normal" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /></TextBlock>
                             <TextBlock
+                                x:Name="PageSubtitleBlock"
                                 Text="{x:Bind ViewModel.PageSubtitle, Mode=OneWay}"
+                                Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.HasPageSubtitle), Mode=OneWay}"
                                 FontSize="13"
                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                 TextWrapping="Wrap" />
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                            <ProgressRing Width="22" Height="22" IsActive="{x:Bind ViewModel.IsBusy, Mode=OneWay}" Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.IsBusy), Mode=OneWay}" />
-                            <Button Content="刷新" Command="{x:Bind ViewModel.RefreshCommand}" Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.ShowRefresh), Mode=OneWay}" ToolTipService.ToolTip="重新读取设置和服务状态" />
+                            <ProgressRing Width="20" Height="20" IsActive="{x:Bind ViewModel.IsBusy, Mode=OneWay}" Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.IsBusy), Mode=OneWay}" />
+                            <Button Content="刷新" Command="{x:Bind ViewModel.RefreshCommand}" Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.ShowRefresh), Mode=OneWay}" />
                         </StackPanel>
                     </Grid>
 
@@ -207,11 +209,59 @@
                         Message="{x:Bind ViewModel.FeedbackMessage, Mode=OneWay}" />
 
                     <Frame x:Name="ContentFrame" Grid.Row="2" />
+
+                    <!-- 首次打开设置页时的加载过渡：轨道微光环 + Suzu 菱形呼吸动画 -->
+                    <StackPanel x:Name="StartupOverlay"
+                                Grid.Row="2"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                Spacing="16"
+                                IsHitTestVisible="False">
+                        <StackPanel.OpacityTransition>
+                            <ScalarTransition Duration="0:0:0.24" />
+                        </StackPanel.OpacityTransition>
+                        <Grid Width="64" Height="64" HorizontalAlignment="Center">
+                            <Ellipse Width="64" Height="64"
+                                     Stroke="{ThemeResource StudioDividerBrush}"
+                                     StrokeThickness="1.5" />
+                            <Ellipse x:Name="StartupOuterOrbit"
+                                     Width="64" Height="64"
+                                     Stroke="{ThemeResource AccentFillColorDefaultBrush}"
+                                     StrokeThickness="2"
+                                     StrokeDashArray="10 14"
+                                     StrokeDashCap="Round"
+                                     Opacity="0.85" />
+                            <Ellipse x:Name="StartupInnerOrbit"
+                                     Width="44" Height="44"
+                                     Stroke="{ThemeResource AccentFillColorDefaultBrush}"
+                                     StrokeThickness="1.5"
+                                     StrokeDashArray="4 10"
+                                     StrokeDashCap="Round"
+                                     Opacity="0.45" />
+                            <Border x:Name="StartupDiamond"
+                                    Width="12" Height="12"
+                                    CornerRadius="2"
+                                    Background="{ThemeResource AccentFillColorDefaultBrush}"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    RenderTransformOrigin="0.5,0.5">
+                                <Border.RenderTransform>
+                                    <RotateTransform Angle="45" />
+                                </Border.RenderTransform>
+                            </Border>
+                        </Grid>
+                        <StackPanel Spacing="4" HorizontalAlignment="Center">
+                            <TextBlock Text="正在唤醒方寸绘境"
+                                       FontSize="13.5"
+                                       FontWeight="SemiBold"
+                                       HorizontalAlignment="Center" />
+                        </StackPanel>
+                    </StackPanel>
                 </Grid>
                 </Grid>
             </ScrollViewer>
 
-            <!-- 浮动通知（同 Mac AppToast）：内容区底部居中的胶囊，几秒后自动淡出，不挡鼠标 -->
+            <!-- 浮动通知（同 Mac AppToast）：内容区底部居中的胶囊，几秒后自动淡出；没有按钮时不挡鼠标 -->
             <Border x:Name="ToastHost"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Bottom"
@@ -240,6 +290,7 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <FontIcon x:Name="ToastIcon" FontSize="16" VerticalAlignment="Center" />
                     <TextBlock x:Name="ToastLabel"
@@ -250,6 +301,13 @@
                                MaxLines="3"
                                TextTrimming="CharacterEllipsis"
                                VerticalAlignment="Center" />
+                    <HyperlinkButton x:Name="ToastButton"
+                                     Grid.Column="2"
+                                     Margin="0,-6"
+                                     Padding="8,4"
+                                     VerticalAlignment="Center"
+                                     Visibility="Collapsed"
+                                     Click="ToastButton_Click" />
                 </Grid>
             </Border>
             </Grid>

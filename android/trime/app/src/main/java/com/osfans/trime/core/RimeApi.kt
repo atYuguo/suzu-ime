@@ -12,6 +12,9 @@ interface RimeApi {
 
     val isReady: Boolean
 
+    /** 等引擎第一次准备好词库（或没能准备好）。已经好了时马上返回 */
+    suspend fun awaitPrepared()
+
     val schemaCached: RimeSchema
 
     val statusCached: StatusProto
@@ -22,11 +25,7 @@ interface RimeApi {
 
     val paging: Boolean
 
-    suspend fun isEmpty(): Boolean
-
-    suspend fun deploy()
-
-    suspend fun updateConfig()
+    suspend fun deploy(rebuildIndex: Boolean = false)
 
     suspend fun syncUserData(): Boolean
 
@@ -46,9 +45,10 @@ interface RimeApi {
         sequence: String,
     ): Boolean
 
-    suspend fun selectCandidate(idx: Int, global: Boolean): Boolean
+    /** [idx] 从整列候选的第一个算起，不限于当前页 */
+    suspend fun selectCandidate(idx: Int): Boolean
 
-    suspend fun deleteCandidate(idx: Int, global: Boolean): Boolean
+    suspend fun deleteCandidate(idx: Int): Boolean
 
     /** 候选的置顶（pin，已置顶时取消）、隐藏（hide）、降频（reduce），与桌面快捷键相同 */
     suspend fun candidateAction(idx: Int, action: String): Boolean
@@ -56,18 +56,6 @@ interface RimeApi {
     suspend fun changeCandidatePage(backward: Boolean): Boolean
 
     suspend fun moveCursorPos(position: Int)
-
-    suspend fun availableSchemata(): Array<SchemaItem>
-
-    suspend fun enabledSchemata(): Array<SchemaItem>
-
-    suspend fun setEnabledSchemata(schemaIds: Array<String>): Boolean
-
-    suspend fun selectedSchemata(): Array<SchemaItem>
-
-    suspend fun selectedSchemaId(): String
-
-    suspend fun selectSchema(schemaId: String): Boolean
 
     suspend fun currentSchema(): RimeSchema
 
@@ -99,6 +87,21 @@ interface RimeApi {
 
     /** 精确恢复一条已删除词条（返回 JSON） */
     suspend fun restoreDeletedWord(dict: String, rawCode: String, text: String): String
+
+    /**
+     * 动态个人词汇（返回 JSON）。[from]、[to] 是 20261224 这样的整数，含两端，0 为不限，不知道日期的算作第 0 天；
+     * [byCount] 为 true 时按学习次数排，否则按最近学习排
+     */
+    suspend fun listPhrases(query: String, from: Int, to: Int, byCount: Boolean, offset: Int, limit: Int): String
+
+    /** 删除若干条，每行一条“code<Tab>text”，以后也不再学。返回删掉几条，失败为 -1；下同 */
+    suspend fun removePhrases(items: String): Int
+
+    /** 删除符合条件的全部，[keep] 里的除外（格式同上） */
+    suspend fun removePhrasesMatching(query: String, from: Int, to: Int, keep: String): Int
+
+    /** 全部清空，之后重新学起 */
+    suspend fun clearPhrases(): Boolean
 
     /** 执行 block，并返回执行期间 Rime 发出的全部消息，按发出顺序排列 */
     suspend fun <T> withMessageCapture(block: suspend RimeApi.() -> T): Pair<T, List<RimeMessage<*>>>

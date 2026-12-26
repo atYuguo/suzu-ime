@@ -116,7 +116,7 @@ private struct GallerySourcePopover: View {
     private var statusLine: some View {
         switch online.phase {
         case .loaded:
-            Label(String(localized: "已连接，\(online.themes.count) 个外观"), systemImage: "checkmark.circle")
+            Label(String(localized: "已连接，\(online.themes.count) 个主题"), systemImage: "checkmark.circle")
                 .font(.caption).foregroundStyle(.secondary)
         case .loading:
             Label("正在连接…", systemImage: "arrow.triangle.2.circlepath")
@@ -154,14 +154,19 @@ struct OnlineThemeCard: View {
                 if loading {
                     GallerySkeleton()
                 } else {
-                    GalleryMiniPreview(settings: theme.appearance ?? AppearanceSettings(), media: media)
+                    GalleryMiniPreview(settings: theme.appearance ?? AppearanceSettings(), media: media,
+                                       folder: URL(fileURLWithPath: "/var/empty"))   // 场景外观用效果图
                 }
             }
                 .frame(height: GalleryMiniPreview.height)
                 .frame(maxWidth: .infinity)
                 .clipShape(RoundedRectangle(cornerRadius: 9))
                 .overlay(alignment: .topTrailing) {
-                    if theme.animated && !loading { GalleryMotionBadge().padding(8) }
+                    if theme.usesScene {
+                        GalleryKindBadge(kind: .scene).padding(8)
+                    } else if theme.animated && !loading {
+                        GalleryKindBadge(kind: .motion).padding(8)
+                    }
                 }
 
             HStack(alignment: .center, spacing: 6) {
@@ -180,7 +185,7 @@ struct OnlineThemeCard: View {
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1.5)
                 .background(Capsule().fill(Color.primary.opacity(official ? 0.09 : 0.05)))
-                .help(official ? "官方外观，下载后会再次校验内容" : "未验证作者身份")
+                .help(official ? "官方主题" : "未验证作者身份")
                 Spacer(minLength: 4)
                 Text("在线")
                     .font(.caption2)
@@ -254,23 +259,26 @@ struct OnlineThemeCard: View {
     }
 }
 
-/// 卡片预览右上角的“动态”标：外观里有动图或背景滚动。样式与卡片上的来源小标签一致，压在预览上用半透明底
-struct GalleryMotionBadge: View {
+/// 卡片预览右上角的标记：“动态”是外观里有动图或背景滚动，“实时渲染”是场景主题。两者都有时只标实时渲染，与 Windows 相同。
+/// 样式与卡片上的来源小标签一致，压在预览上用半透明底
+struct GalleryKindBadge: View {
+    enum Kind { case motion, scene }
+    let kind: Kind
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let isDark = colorScheme == .dark
         HStack(spacing: 3) {
-            Image(systemName: "sparkles")
+            Image(systemName: kind == .scene ? "bolt.fill" : "sparkles")
                 .font(.system(size: 8.5, weight: .semibold))
-            Text("动态")
+            Text(kind == .scene ? "实时渲染" : "动态")
                 .font(.caption2)
         }
         .foregroundStyle(isDark ? Color.white.opacity(0.78) : Color.primary.opacity(0.82))
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
         .background(Capsule().fill(Color.white.opacity(isDark ? 0.10 : 0.82)))
-        .help("包含动图或滚动背景")
+        .help(kind == .scene ? "光影和动画由渲染引擎实时绘制" : "包含动图或滚动背景")
         .accessibilityElement(children: .combine)
     }
 }

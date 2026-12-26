@@ -89,9 +89,11 @@ public class UpdateServiceTests
     public void Builds_fallback_release_from_tag_and_checksum_file()
     {
         string hex = string.Concat(Enumerable.Repeat("ab", 32));
-        Assert.Equal(hex, UpdateService.Sha256FromChecksumFile(hex.ToUpperInvariant() + "  suzu-windows-v1.9.0-x64.exe\n"));
-        Assert.Null(UpdateService.Sha256FromChecksumFile("not-a-hash  x.exe"));
-        Assert.Null(UpdateService.Sha256FromChecksumFile(""));
+        const string file = "suzu-windows-v1.9.0-x64.exe";
+        Assert.Equal(hex, UpdateService.Sha256FromChecksumFile(hex.ToUpperInvariant() + "  " + file + "\n", file));
+        Assert.Null(UpdateService.Sha256FromChecksumFile("not-a-hash  x.exe", file));
+        Assert.Null(UpdateService.Sha256FromChecksumFile(hex + "  other.exe", file));
+        Assert.Null(UpdateService.Sha256FromChecksumFile("", file));
 
         ReleaseInfo? r = UpdateService.FallbackRelease(
             "Hardened-v1.9.0", "https://github.com/atYuguo/suzu-ime/releases/tag/Hardened-v1.9.0", hex, 42);
@@ -106,6 +108,34 @@ public class UpdateServiceTests
 
     private static ReleaseInfo Rel(string v) =>
         UpdateService.FallbackRelease($"Hardened-v{v}", $"{UpdateService.ReleasesPage}/tag/Hardened-v{v}", new string('a', 64), 42)!;
+
+    [Fact]
+    public async Task Installer_is_verified_again_when_reopened()
+    {
+        var tmp = Directory.CreateTempSubdirectory("suzu-update-check-");
+        try
+        {
+            byte[] bytes = "verified package"u8.ToArray();
+            var release = Rel("3.3.0.1") with
+            {
+                AssetSize = bytes.Length,
+                AssetSha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)),
+            };
+            string path = Path.Combine(tmp.FullName, release.AssetName);
+            File.WriteAllBytes(path, bytes);
+            using (var file = File.OpenRead(path))
+            {
+                await UpdateService.VerifyInstallerAsync(file, release);
+                await Assert.ThrowsAsync<InvalidDataException>(() =>
+                    UpdateService.VerifyInstallerAsync(file, release with { AssetSize = bytes.Length + 1 }));
+            }
+            bytes[0] ^= 1;
+            File.WriteAllBytes(path, bytes);
+            using var changed = File.OpenRead(path);
+            await Assert.ThrowsAsync<InvalidDataException>(() => UpdateService.VerifyInstallerAsync(changed, release));
+        }
+        finally { tmp.Delete(recursive: true); }
+    }
 
     [Fact]
     public void Only_accepts_matching_hardened_assets()
@@ -235,7 +265,11 @@ internal sealed class FakeUpdater : IUpdater
         return Task.FromResult(@"C:\dl\" + release.AssetName);
     }
 
-    public void LaunchInstaller(string msiPath) => Launched = msiPath;
+    public Task LaunchInstallerAsync(string path, ReleaseInfo release)
+    {
+        Launched = path;
+        return Task.CompletedTask;
+    }
     public void OpenUrl(string url) => Opened = url;
 }
 

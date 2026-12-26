@@ -14,7 +14,9 @@
 #include <suzu/win/skin/skin_codec.h>
 
 #include "appearance_store.h"
+#include "chord_rule.h"
 #include "default_theme.h"
+#include "english_state.h"
 #include "device_sync_util.h"
 #include "glyph_scan.h"
 #include "server_lifecycle.h"
@@ -36,6 +38,83 @@ void Check(bool ok, const char* what) {
 std::string ReadAll(const std::filesystem::path& p) {
   std::ifstream in(p, std::ios::binary);
   return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+// 与 Mac 的 KeyChecks.focusHint、MenuBarIconChecks 相同
+void TestEnglishState() {
+  using namespace suzu::win::server;
+  FocusHint hint;
+  Check(!hint.Claim("b", false, 10), "chinese stays quiet");
+  Check(hint.Claim("b", true, 11), "told once");
+  hint.Switched("a", true, 20);
+  Check(!hint.Claim("a", true, 21) && hint.Claim("b", true, 22) && hint.Claim("c", true, 23), "each other app once after a switch");
+  Check(!hint.Claim("a", true, 30) && !hint.Claim("b", true, 31), "going back and forth does not repeat");
+  Check(!hint.Claim("b", true, 21 + FocusHint::kAgainMs) && hint.Claim("b", true, 22 + FocusHint::kAgainMs), "told again after ten minutes");
+  hint.Switched("b", false, 700000);
+  hint.Switched("a", true, 700001);
+  Check(hint.Claim("b", true, 700002), "switching anew starts over");
+
+  constexpr uint64_t kTen = EnglishIdle::kTimeoutMs;
+  EnglishIdle idle;
+  idle.Update(true, 1000);
+  Check(idle.DueAt() == 0 && !idle.Expired(1000 + kTen * 2), "off by default");
+  idle.SetEnabled(true, 5000);
+  Check(!idle.Expired(4999 + kTen) && idle.Expired(5000 + kTen), "counts from turning it on");
+  idle.KeyAt(8000);
+  idle.KeyAt(7000);  // 晚到的旧活动不能把时间往回拨
+  Check(!idle.Expired(7999 + kTen) && idle.Expired(8000 + kTen), "a key starts over");
+  idle.Update(true, 9000);
+  Check(idle.DueAt() == 8000 + kTen, "changing focus is not a key");
+  idle.Update(false, 9000);
+  Check(!idle.Expired(9000 + kTen * 2), "chinese never expires");
+  idle.Update(true, 10000);
+  Check(idle.DueAt() == 10000 + kTen, "counts from entering english");
+  idle.SetEnabled(false, 10001);
+  Check(!idle.Expired(10000 + kTen), "turned off");
+
+  const EnglishPrefs both = ParseEnglishPrefs("{\"englishFocusHint\": true, \"englishIdleRevert\": true}");
+  Check(both.focus_hint && both.idle_revert, "prefs read");
+  for (const char* bad : {"", "{", "{}", "[]", "{\"englishFocusHint\": 1}"}) {
+    const EnglishPrefs off = ParseEnglishPrefs(bad);
+    Check(!off.focus_hint && !off.idle_revert, "bad prefs are off");
+  }
+}
+
+void TestRefusedChordRule() {
+  using namespace suzu::win::server;
+  using RC = RefusedChord;
+  constexpr int32_t kShift = 1, kLock = 2, kCtrl = 4, kAlt = 8, kRelease = 1 << 30;
+  for (const int32_t k : {int32_t{'a'}, int32_t{'v'}, int32_t{'x'}, int32_t{'y'}, 0xFF50, 0xFF57}) {
+    Check(RefusedChordRule(k, kCtrl) == RC::kCancelThenPass, "ctrl chord cancels then passes");
+    Check(RefusedChordRule(k, 0) == RC::kKeep, "plain key kept");
+    Check(RefusedChordRule(k, kCtrl | kAlt) == RC::kKeep, "AltGr kept");
+    Check(RefusedChordRule(k, kCtrl | kRelease) == RC::kKeep, "release kept");
+  }
+  Check(RefusedChordRule('z', kCtrl) == RC::kCancelOnly, "undo only cancels");
+  Check(RefusedChordRule('Z', kCtrl | kShift) == RC::kCancelThenPass, "redo cancels then passes");
+  // 开着大写锁定：不带 Shift 送来大写，带 Shift 送来小写
+  Check(RefusedChordRule('A', kCtrl | kLock) == RC::kCancelThenPass, "caps ctrl+a");
+  Check(RefusedChordRule('Z', kCtrl | kLock) == RC::kCancelOnly, "caps ctrl+z is undo");
+  Check(RefusedChordRule('z', kCtrl | kLock | kShift) == RC::kCancelThenPass, "caps ctrl+shift+z is redo");
+  for (const int32_t k : {int32_t{'c'}, int32_t{'s'}, int32_t{'f'}, 0xFF51}) {
+    Check(RefusedChordRule(k, kCtrl) == RC::kKeep, "other chords kept");
+  }
+}
+
+void TestUpdatePermission(const std::filesystem::path& dir) {
+  using suzu::win::server::HasUpdateInternetPermission;
+  const auto state = (dir / L"update_state.hardened.json").wstring();
+  const auto marker = dir / L"hardened.Internet.enabled";
+  std::filesystem::create_directories(dir);
+  std::filesystem::remove(marker);
+  std::ofstream(dir / L"update_state.json") << R"({"autoCheckEnabled":true})";
+  Check(!HasUpdateInternetPermission(state), "offline by default even with upstream update preferences");
+  std::ofstream(marker) << "1";
+  Check(HasUpdateInternetPermission(state), "check permitted after local opt-in");
+  std::filesystem::remove(marker);
+  Check(!HasUpdateInternetPermission(state), "revocation stops launching the settings process");
+  std::filesystem::remove(dir / L"update_state.json");
+  std::filesystem::remove(dir);
 }
 
 void TestReadNotifiedVersion() {
@@ -107,6 +186,40 @@ void TestInstallHold(const std::filesystem::path& dir) {
   fs::remove_all(dir);
 }}  // namespace
 
+int g_page_size_writes = 0;
+std::string g_page_size_change;
+SuzuStatus FakeSettingsWrite(const char* user_dir, const char* changes, char**) {
+  ++g_page_size_writes;
+  g_page_size_change = changes;
+  std::ofstream(std::filesystem::u8path(user_dir) / "suzu_settings.yaml", std::ios::binary) << "patch:\n  \"menu/page_size\": 7\n";
+  return SUZU_OK;
+}
+
+// 每页候选数归输入核心：变了才写它的设置（核心才需要重新加载），旧版单独放它的文件删掉
+void TestPageSize(const std::filesystem::path& dir) {
+  using suzu::win::server::ApplyPageSize;
+  const std::string user = dir.u8string();
+  { std::ofstream(dir / "suzu_appearance.yaml") << "patch:\n  menu/page_size: 7\n"; }
+  Check(ApplyPageSize(user, FakeSettingsWrite, nullptr), "page size change is applied");
+  Check(g_page_size_change == "{\"menu/page_size\":7}", "page size goes to the core settings");
+  Check(!std::filesystem::exists(dir / "suzu_appearance.yaml"), "old page size file is removed");
+  Check(!ApplyPageSize(user, FakeSettingsWrite, nullptr) && g_page_size_writes == 1, "same page size is not written again");
+}
+
+// 旧版外观第一次被改写前留一份原样的
+void TestAppearanceBackup(const std::filesystem::path& dir) {
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+  std::filesystem::create_directories(dir);
+  const std::string user = dir.u8string(), old = "{\"font_size\":20,\"border_width\":2}";
+  { std::ofstream(dir / "suzu_appearance.json", std::ios::binary) << old; }
+  std::string res;
+  Check(suzu::win::server::WriteAppearanceJson(user, "{\"font_size\":18}", res) == 0, "old appearance rewritten");
+  Check(ReadAll(dir / "suzu_appearance.v1.json") == old, "old appearance backed up");
+  Check(suzu::win::server::WriteAppearanceJson(user, "{\"font_size\":14}", res) == 0, "new appearance rewritten");
+  Check(ReadAll(dir / "suzu_appearance.v1.json") == old, "backup is written once");
+}
+
 void TestAppearanceStore(const std::filesystem::path& dir) {
   using suzu::win::server::ReadAppearanceJson;
   using suzu::win::server::WriteAppearanceJson;
@@ -127,8 +240,7 @@ void TestAppearanceStore(const std::filesystem::path& dir) {
   std::string saved = ReadAppearanceJson(user);
   Check(saved.find("\"layout\":\"vertical\"") != std::string::npos, "layout saved");
   Check(saved.find("\"item_height\":24") != std::string::npos, "missing keys get defaults");
-  Check(ReadAll(dir / "suzu_appearance.yaml").find("menu/page_size: 7") != std::string::npos,
-        "page size yaml");
+  TestPageSize(dir);
 
   Check(WriteAppearanceJson(user, "{\"theme\":\"custom\",\"color_text\":\"#a1b2c3\","
                                   "\"font_family\":\"\u9739\u96f3\u5b8b\",\"corner_radius\":0,"
@@ -150,6 +262,19 @@ void TestAppearanceStore(const std::filesystem::path& dir) {
   Check(saved.find("\"highlight_font_weight\":780") != std::string::npos, "highlight weight saved");
   Check(saved.find("\"label_font_weight\":250") != std::string::npos, "label weight saved");
   Check(WriteAppearanceJson(user, "{\"font_weight\":2000}", res) != 0, "weight out of range rejected");
+  Check(saved.find("\"pager_font_size\":0") != std::string::npos &&
+            saved.find("\"pager_spacing\":-1") != std::string::npos &&
+            saved.find("\"color_pager\":\"\"") != std::string::npos,
+        "pager follows label by default");
+  Check(WriteAppearanceJson(user, "{\"pager_font_size\":20.5,\"pager_font_weight\":700,"
+                                  "\"pager_spacing\":0,\"color_pager\":\"#a1b2c3\"}", res) == 0,
+        "pager accepted");
+  saved = ReadAppearanceJson(user);
+  Check(saved.find("\"pager_font_size\":20.5") != std::string::npos &&
+            saved.find("\"pager_font_weight\":700") != std::string::npos &&
+            saved.find("\"pager_spacing\":0") != std::string::npos &&
+            saved.find("\"color_pager\":\"#A1B2C3\"") != std::string::npos,
+        "pager saved");
 
   const char* bad[] = {
       "{\"theme\":\"neon\"}",
@@ -159,12 +284,40 @@ void TestAppearanceStore(const std::filesystem::path& dir) {
       "{\"item_height\":10}",
       "{\"show_pagination\":1}",
       "{\"font_family\":\"a\\nb\"}",
+      "{\"scene_theme\":\"..\\/x\"}",
+      "{\"scene_theme\":1}",
+      "{\"experimental_shader\":\"../x\"}",
   };
   for (const char* payload : bad) {
     Check(WriteAppearanceJson(user, payload, res) != 0, payload);
   }
   // 校验失败不改文件
   Check(ReadAppearanceJson(user) == saved, "rejected payload leaves file");
+
+  // 设置程序每次都发全部键，没启用的可选项是空串
+  Check(WriteAppearanceJson(user, "{\"panel_gradient_end\":\"\",\"scene_theme\":\"\"}",
+                            res) == 0, "empty optional values accepted");
+  Check(WriteAppearanceJson(user, "{\"scene_theme\":\"frosted_glass\",\"other_style_saved\":true,"
+                                  "\"other_scene_theme\":\"crystal\"}", res) == 0, "scene theme accepted");
+  saved = ReadAppearanceJson(user);
+  Check(saved.find("\"scene_theme\":\"frosted_glass\"") != std::string::npos &&
+            saved.find("\"other_scene_theme\":\"crystal\"") != std::string::npos, "scene theme saved");
+
+  Check(WriteAppearanceJson(user, "{\"scene_theme\":\"crystal\",\"scene_custom_colors\":true,\"scene_speed\":0,\"scene_light\":1.5}",
+                            res) == 0, "scene adjustments accepted");
+  saved = ReadAppearanceJson(user);
+  Check(saved.find("\"scene_custom_colors\":true") != std::string::npos && saved.find("\"scene_speed\":0") != std::string::npos &&
+            saved.find("\"scene_light\":1.5") != std::string::npos, "scene adjustments saved");
+
+  // 旧配置里的专用效果迁到同名场景主题，旧键不再写出；新键有值时以新键为准
+  Check(WriteAppearanceJson(user, "{\"experimental_shader\":\"liquid_prism\",\"other_style_saved\":true,"
+                                  "\"other_experimental_shader\":\"celestial_orrery\"}", res) == 0, "legacy shader accepted");
+  saved = ReadAppearanceJson(user);
+  Check(saved.find("\"scene_theme\":\"liquid_prism\"") != std::string::npos &&
+            saved.find("\"other_scene_theme\":\"celestial_orrery\"") != std::string::npos &&
+            saved.find("experimental_shader") == std::string::npos, "legacy shader becomes scene theme");
+  Check(WriteAppearanceJson(user, "{\"experimental_shader\":\"liquid_prism\",\"scene_theme\":\"crystal\"}", res) == 0 &&
+            ReadAppearanceJson(user).find("\"scene_theme\":\"crystal\"") != std::string::npos, "scene theme wins over legacy key");
 
   // 方寸绘境：小数、带透明度的颜色、另一套基础样式、分块边框
   Check(WriteAppearanceJson(user, "{\"font_size\":17.5,\"shadow_mode\":\"custom\",\"shadow_color\":\"#010201a9\","
@@ -198,17 +351,6 @@ void TestDeviceSyncUtil() {
   // 解除配对的设备：公钥列为空
   Check(!HasPairedPeers(header + "sz01\tMac\tmacos\t\t1\thost\t0\t0\t0\t\t\t\t1\t1\n"), "unpaired row");
   Check(HasPairedPeers(header + "sz01\tMac\tmacos\t\t1\thost\r\nsz02\tPhone\tandroid\tabcd\t1\tclient\r\n"), "paired row");
-  Check(InstanceLabel("ORION-PC") == "ORION-PC", "plain name");
-  Check(InstanceLabel("a.b\tc") == "a-bc", "dots and control chars");
-  Check(InstanceLabel("") == "Windows", "empty name");
-  const std::string longname(70, 'x');
-  Check(InstanceLabel(longname).size() == 63, "63 bytes");
-  std::string zh;
-  for (int i = 0; i < 30; i++) zh += "\xE4\xB8\xAD";   // 30 个“中”，90 字节
-  Check(InstanceLabel(zh).size() == 63, "cut at char boundary");
-  Check(InstanceNameOf("Orion's MacBook._suzu-sync._tcp.local") == "Orion's MacBook", "instance name");
-  Check(InstanceNameOf("Pixel._SUZU-SYNC._TCP.LOCAL.") == "Pixel", "case and trailing dot");
-  Check(InstanceNameOf("x._http._tcp.local").empty(), "other service");
 }
 
 // 候选框图片：APNG 编码再解码像素不变、文件名校验、切线识别、导入与删除（核心处理用原样返回的替身）
@@ -453,11 +595,15 @@ void TestSkinStore(const std::filesystem::path& dir) {
 int wmain(int argc, wchar_t** argv) {
   const std::filesystem::path scratch =
       argc > 1 ? std::filesystem::path(argv[1]) : std::filesystem::temp_directory_path() / L"suzu-server-tests";
+  TestEnglishState();
+  TestRefusedChordRule();
+  TestUpdatePermission(scratch / L"update");
   TestReadNotifiedVersion();
   TestGlyphScan(scratch / L"glyph");
   TestInstallHold(scratch / L"hold");
   TestDefaultThemeMark(scratch / L"default-theme");
   TestAppearanceStore(scratch / L"appearance");
+  TestAppearanceBackup(scratch / L"appearance");
   TestDeviceSyncUtil();
   TestSkinCodec(scratch / L"skin-codec");
   TestSkinStore(scratch / L"skin-store");

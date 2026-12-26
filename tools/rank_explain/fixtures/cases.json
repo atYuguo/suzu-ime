@@ -477,51 +477,6 @@
    }
   },
   {
-   "id": "S2",
-   "demo": true,
-   "title": "二阶段：前缀组 小姨/校医 + 剩余 shuo，拼出的整句与 Rime 整句比分",
-   "input": "xiaoyishuo",
-   "ai": true,
-   "history": [
-    "昨天就让他们把"
-   ],
-   "opts": {
-    "ai_stage2": true
-   },
-   "cands": [
-    {
-     "text": "小姨说",
-     "type": "sentence"
-    },
-    {
-     "text": "小姨",
-     "end": 6
-    },
-    {
-     "text": "校医",
-     "end": 6
-    }
-   ],
-   "scores": {
-    "小姨": -3.0,
-    "校医": -0.2,
-    "说": -1,
-    "硕": -5,
-    "小姨说": -6,
-    "校医说": -2
-   },
-   "tails": {
-    "shuo": [
-     "说",
-     "硕"
-    ]
-   },
-   "expect": {
-    "final_top": "校医说",
-    "winner": "stage2"
-   }
-  },
-  {
    "id": "C1",
    "demo": true,
    "title": "纠错记忆：前词“我”后在 huangshe 选过黄色（模拟用户目录在 tmp 下），Rime 顺序同 H1",
@@ -686,6 +641,83 @@
      "r": 1
     }
    ]
+  },
+  {
+   "demo": true,
+   "input": "huangse",
+   "ai": false,
+   "cands": [
+    {
+     "text": "簧舌",
+     "type": "phrase",
+     "base": -15,
+     "slip": 0
+    },
+    {
+     "text": "荒蛇",
+     "type": "phrase",
+     "base": -18,
+     "slip": 0
+    },
+    {
+     "text": "黄色",
+     "type": "phrase",
+     "base": -10,
+     "slip": 0
+    }
+   ],
+   "id": "HB-off",
+   "title": "不依赖 Rime 的核心、关 AI：按基础分排",
+   "expect": {
+    "final": [
+     "黄色",
+     "簧舌",
+     "荒蛇"
+    ],
+    "winner": "unified_base"
+   }
+  },
+  {
+   "demo": true,
+   "input": "huangse",
+   "ai": true,
+   "history": [
+    "昨天就让他们把"
+   ],
+   "cands": [
+    {
+     "text": "黄色",
+     "type": "phrase",
+     "base": -12,
+     "slip": 0
+    },
+    {
+     "text": "荒蛇",
+     "type": "phrase",
+     "base": -14,
+     "slip": -8
+    },
+    {
+     "text": "簧舌",
+     "type": "sentence",
+     "base": -40,
+     "slip": 0
+    }
+   ],
+   "scores": {
+    "黄色": -6.0,
+    "荒蛇": -4.0,
+    "簧舌": -3.0
+   },
+   "id": "HB-ai",
+   "title": "不依赖 Rime 的核心、开 AI：拼凑句按基础分扣模型分，打错字的代价另计，整词保持首位",
+   "expect": {
+    "final": [
+     "黄色",
+     "簧舌",
+     "荒蛇"
+    ]
+   }
   }
  ]
 }

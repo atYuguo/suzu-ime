@@ -6,6 +6,7 @@
 #include <memory>
 #include <new>
 #include <string>
+#include <utility>
 
 #include <inputscope.h>
 
@@ -13,73 +14,14 @@
 
 #include "cursor_swap.h"
 #include "diag_log.h"
+#include "edit_session.h"
 #include "preedit_caret.h"
 #include "key_translator.h"
+#include "range_replace.h"
 
 namespace suzu::win::tip {
 
 namespace {
-
-// 持有一个 COM 引用的小工具，可复制（复制时 AddRef），供编辑会话的回调按值捕获。
-template <typename T>
-class ComRef {
- public:
-  explicit ComRef(T* p) noexcept : p_(p) {
-    if (p_ != nullptr) p_->AddRef();
-  }
-  ComRef(const ComRef& o) noexcept : ComRef(o.p_) {}
-  ComRef& operator=(const ComRef&) = delete;
-  ~ComRef() {
-    if (p_ != nullptr) p_->Release();
-  }
-  T* get() const noexcept { return p_; }
-
- private:
-  T* p_;
-};
-
-// 通用编辑会话：DoEditSession 时调用回调。回调按值持有它要用的一切（快照副本、
-// COM 引用），所以异步执行时也不会引用已经失效的栈变量。从不在编辑锁内做 IPC。
-class LambdaEditSession final : public ITfEditSession {
- public:
-  explicit LambdaEditSession(std::function<void(TfEditCookie)> fn)
-      : fn_(std::move(fn)) {}
-
-  STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
-    if (ppv == nullptr) return E_POINTER;
-    *ppv = nullptr;
-    if (IsEqualIID(riid, IID_IUnknown) ||
-        IsEqualIID(riid, IID_ITfEditSession)) {
-      *ppv = static_cast<ITfEditSession*>(this);
-      AddRef();
-      return S_OK;
-    }
-    return E_NOINTERFACE;
-  }
-
-  STDMETHODIMP_(ULONG) AddRef() override {
-    return ref_count_.fetch_add(1, std::memory_order_relaxed) + 1;
-  }
-
-  STDMETHODIMP_(ULONG) Release() override {
-    const ULONG rem = ref_count_.fetch_sub(1, std::memory_order_acq_rel) - 1;
-    if (rem == 0) delete this;
-    return rem;
-  }
-
-  STDMETHODIMP DoEditSession(TfEditCookie ec) override {
-    try {
-      if (fn_) fn_(ec);
-      return S_OK;
-    } catch (...) {
-      return E_FAIL;
-    }
-  }
-
- private:
-  std::atomic<ULONG> ref_count_{1};
-  std::function<void(TfEditCookie)> fn_;
-};
 
 // Read-only edit session used by ITfTextLayoutSink::OnLayoutChange to
 // reposition the candidate window once hosts like Chromium finish async layout.
@@ -128,6 +70,7 @@ class RepositionEditSession final : public ITfEditSession {
 
  private:
   std::atomic<ULONG> ref_{1};
+  EditSessionToken token_;
   TextService* owner_;
   ITfContext* context_;
   ITfContextView* view_;
@@ -187,6 +130,7 @@ class ReadContextEditSession final : public ITfEditSession {
 
  private:
   std::atomic<ULONG> ref_count_{1};
+  EditSessionToken token_;
   TextService* owner_;
   ITfContext* context_;
   std::string& out_utf8_;
@@ -196,6 +140,10 @@ class ReadContextEditSession final : public ITfEditSession {
 // SUZU_CMD_CLEAR_COMPOSITION and SUZU_CONTEXT_TSF in suzu_core.h. The TIP
 // does not include the core header (it must not depend on the core).
 constexpr int32_t kCmdClearComposition = 7;
+// 晚到或处理超过这么久，手停下来后去要补排的候选。
+constexpr int32_t kSlowKeyMs = 40;
+constexpr UINT kRefreshPollMs = 50;
+constexpr ULONGLONG kRefreshGiveUpMs = 800;  // 核心最晚在停手 250 ms 后通知，再加模型的时间
 constexpr int32_t kContextSourceTsf = 3;
 // SUZU_HOST_EDIT_* in suzu_core.h：宿主里发生的、核心看不到的编辑。
 constexpr int32_t kHostEditBackspace = 1;
@@ -430,11 +378,15 @@ bool HostWindowRect(RECT& out) noexcept {
 
 }  // namespace
 
-TextService::TextService() { DllAddRef(); }
+TextService::TextService() = default;
 
 TextService::~TextService() {
   Deactivate();
-  DllRelease();
+}
+
+bool TextService::CanSwitch() const noexcept {
+  return composition_ == nullptr && !key_flow_.composing() && swap_state_ == SwapState::kIdle &&
+         !candidate_window_.Showing() && LiveEditSessions()->load() == 0;
 }
 
 STDMETHODIMP TextService::QueryInterface(REFIID riid, void** ppv) {
@@ -493,6 +445,7 @@ STDMETHODIMP TextService::ActivateEx(ITfThreadMgr* thread_mgr,
     thread_mgr_->AddRef();
     client_id_ = client_id;
     host_caps_ = ProbeHostCapabilities(static_cast<uint32_t>(flags), IsCurrentProcessAppContainer());
+    key_flow_.SetConsoleHost((flags & TF_TMAE_CONSOLE) != 0);
 #ifdef SUZU_TIP_DIAG
     {
       HMODULE self = nullptr;
@@ -511,6 +464,7 @@ STDMETHODIMP TextService::ActivateEx(ITfThreadMgr* thread_mgr,
       Deactivate();
       return E_FAIL;
     }
+    active_ = true;
     // 切到 Suzu 时光标可能已经在某个输入框里（包括密码框），TSF 不会再发
     // OnSetFocus，这里主动读一次。
     ITfDocumentMgr* dim = nullptr;
@@ -525,6 +479,7 @@ STDMETHODIMP TextService::ActivateEx(ITfThreadMgr* thread_mgr,
 }
 
 STDMETHODIMP TextService::Deactivate() {
+  active_ = false;
   try {
     UnadviseSinks();
     // 切走输入法（如 Win+Space）时在组合所在的文档里结束它，不留预编辑残字。
@@ -559,37 +514,18 @@ bool TextService::AdviseSinks() {
                        &thread_mgr_sink_cookie_);
     source->Release();
   }
-
-  ITfKeystrokeMgr* ks = nullptr;
-  if (SUCCEEDED(thread_mgr_->QueryInterface(IID_ITfKeystrokeMgr,
-                                            reinterpret_cast<void**>(&ks))) &&
-      ks != nullptr) {
-    if (SUCCEEDED(ks->AdviseKeyEventSink(client_id_,
-                                         static_cast<ITfKeyEventSink*>(this),
-                                         TRUE))) {
-      key_sink_advised_ = true;
-    }
-    ks->Release();
-  }
-  return key_sink_advised_;
+  // 按键回调由外壳登记并转发，这里不登记：同一个客户端编号只能有一个。
+  return thread_mgr_sink_cookie_ != TF_INVALID_COOKIE;
 }
 
 void TextService::UnadviseSinks() {
   CancelSwap();
   StopContextTimer();
+  StopRefreshTimer();
+  StopHintTimer();
+  StopEnglishTimer();
   UnadviseLayoutSink();
   if (thread_mgr_ == nullptr) return;
-
-  if (key_sink_advised_) {
-    ITfKeystrokeMgr* ks = nullptr;
-    if (SUCCEEDED(thread_mgr_->QueryInterface(IID_ITfKeystrokeMgr,
-                                              reinterpret_cast<void**>(&ks))) &&
-        ks != nullptr) {
-      ks->UnadviseKeyEventSink(client_id_);
-      ks->Release();
-    }
-    key_sink_advised_ = false;
-  }
 
   if (thread_mgr_sink_cookie_ != TF_INVALID_COOKIE) {
     ITfSource* source = nullptr;
@@ -653,6 +589,9 @@ KeyStateInput TextService::BuildKeyStateForEvent(WPARAM wparam,
 
 void TextService::ResetInputState() {
   CancelSwap();
+  StopHintTimer();
+  StopEnglishTimer();
+  english_key_ms_ = 0;
   candidate_window_.Hide();
   key_flow_.Reset((GetKeyState(VK_SHIFT) & 0x8000) != 0);
 }
@@ -676,7 +615,7 @@ STDMETHODIMP TextService::OnSetFocus(BOOL foreground) {
 }
 
 // OnTestKeyDown only decides; TSF may call it several times for one key, or not
-// follow it with OnKeyDown. 例外是 Caps Lock 按下与空闲时的 Ctrl/Alt 组合键：
+// follow it with OnKeyDown. 例外是 Caps Lock 按下与 Ctrl/Alt 组合键：
 // 它们在 OnTestKeyDown 与 OnKeyDown 中先到的那个里发给服务，后到的只报告结果。
 STDMETHODIMP TextService::OnTestKeyDown(ITfContext* context,
                                         WPARAM wparam,
@@ -685,6 +624,7 @@ STDMETHODIMP TextService::OnTestKeyDown(ITfContext* context,
   if (eaten == nullptr) return E_POINTER;
   *eaten = FALSE;
   SUZU_KEY_TRACE("TestKeyDown");
+  StopHintTimer();  // 已经开始按键，不用再提示
   try {
     if (!host_caps_.can_connect_desktop_pipe || IsKeyboardDisabled(context)) {
       SUZU_DIAG_GATE(!host_caps_.can_connect_desktop_pipe ? "no_pipe" : DiagDisabledReason(context));
@@ -707,6 +647,7 @@ STDMETHODIMP TextService::OnTestKeyDown(ITfContext* context,
       CancelSwap();
     }
     NoteTypingKey(ks.vk);
+    NoteShiftPress(ks.vk, lparam);
     // Caps Lock：和 Shift 松开一样，在先到的回调里发给 Rime（见 KeyFlow::OnCapsDown）。
     if (ks.vk == VK_CAPITAL) {
       *eaten = HandleCapsDown(context, ks, lparam) ? TRUE : FALSE;
@@ -716,6 +657,7 @@ STDMETHODIMP TextService::OnTestKeyDown(ITfContext* context,
     // 并在判断前把中英文镜像校正到服务端当前状态。
     if (!KeyFlow::IsModifierKey(ks.vk)) {
       RestoreServerSession(context, /*may_edit=*/false);
+      NoteEnglishKey();
     }
     const TranslatedKey tk =
         TranslateVirtualKeyWithLayout(ks, ScanCodeOf(lparam), nullptr);
@@ -724,7 +666,7 @@ STDMETHODIMP TextService::OnTestKeyDown(ITfContext* context,
       key_flow_.MarkCapsResynced();
       SendCapsLock(context, 0);
     }
-    // 空闲时的 Ctrl/Alt 组合键：先到的回调发给 Rime，Rime 处理了才吞（见 KeyFlow::OnChordDown）。
+    // Ctrl/Alt 组合键：先到的回调发给 Rime，Rime 处理了才吞（见 KeyFlow::OnChordDown）。
     switch (key_flow_.OnChordDown(ks, tk, static_cast<uint32_t>(GetMessageTime()), GetTickCount64())) {
       case KeyFlow::ChordDown::kSend:
         key_flow_.SetChordEaten(SendKeyToServer(context, ks, tk));
@@ -738,8 +680,17 @@ STDMETHODIMP TextService::OnTestKeyDown(ITfContext* context,
       case KeyFlow::ChordDown::kNone:
         break;
     }
-    *eaten = key_flow_.TestKeyDown(ks, tk) ? TRUE : FALSE;
-    if (!*eaten) {
+    // 服务没连上又没在组字：不声明吞掉，这个键由应用照常输入。
+    *eaten = key_flow_.TestKeyDown(ks, tk) &&
+                     (ipc_client_.IsConnected() || key_flow_.composing() ||
+                      composition_ != nullptr)
+                 ? TRUE
+                 : FALSE;
+    if (*eaten) {
+      claimed_vk_ = ks.vk;
+      claimed_lparam_ = lparam;
+      claimed_time_ = GetMessageTime();
+    } else {
       NotePassthroughKey(ks, lparam);
     }
     return S_OK;
@@ -755,6 +706,7 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* context,
   if (eaten == nullptr) return E_POINTER;
   *eaten = FALSE;
   SUZU_KEY_TRACE("KeyDown");
+  StopHintTimer();
   try {
     if (!host_caps_.can_connect_desktop_pipe || IsKeyboardDisabled(context)) {
       SUZU_DIAG_GATE(!host_caps_.can_connect_desktop_pipe ? "no_pipe" : DiagDisabledReason(context));
@@ -777,12 +729,14 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* context,
       CancelSwap();
     }
     NoteTypingKey(ks.vk);
+    NoteShiftPress(ks.vk, lparam);
     if (ks.vk == VK_CAPITAL) {
       *eaten = HandleCapsDown(context, ks, lparam) ? TRUE : FALSE;
       return S_OK;
     }
     if (!KeyFlow::IsModifierKey(ks.vk)) {
       RestoreServerSession(context, /*may_edit=*/true);
+      NoteEnglishKey();
     }
     const TranslatedKey tk =
         TranslateVirtualKeyWithLayout(ks, ScanCodeOf(lparam), nullptr);
@@ -790,7 +744,7 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* context,
       key_flow_.MarkCapsResynced();
       SendCapsLock(context, 0);
     }
-    // 空闲时的 Ctrl/Alt 组合键：先到的回调发给 Rime，Rime 处理了才吞（见 KeyFlow::OnChordDown）。
+    // Ctrl/Alt 组合键：先到的回调发给 Rime，Rime 处理了才吞（见 KeyFlow::OnChordDown）。
     switch (key_flow_.OnChordDown(ks, tk, static_cast<uint32_t>(GetMessageTime()), GetTickCount64())) {
       case KeyFlow::ChordDown::kSend:
         key_flow_.SetChordEaten(SendKeyToServer(context, ks, tk));
@@ -809,20 +763,73 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext* context,
       NotePassthroughKey(ks, lparam);  // 与测试阶段是同一条消息时不会重复记
       return S_OK;
     }
-    *eaten = SendKeyToServer(context, ks, tk) ? TRUE : FALSE;
+    bool delivered = true;
+    *eaten = SendKeyToServer(context, ks, tk, &delivered) ? TRUE : FALSE;
+    if (!delivered && InsertClaimedChar(context, ks, tk, lparam)) {
+      *eaten = TRUE;
+    }
     return S_OK;
   } catch (...) {
     return E_FAIL;
   }
 }
 
+bool TextService::InsertClaimedChar(ITfContext* context, const KeyStateInput& ks,
+                                    const TranslatedKey& tk, LPARAM lparam) {
+  if (context == nullptr || ks.vk != claimed_vk_ || lparam != claimed_lparam_ ||
+      GetMessageTime() != claimed_time_ || ks.ctrl || ks.alt || ks.win ||
+      !KeyFlow::IsPrintableKeysym(tk.keycode)) {
+    return false;
+  }
+  claimed_vk_ = 0;
+  // 只同步写：排队的写入可能落在后面的键之后，顺序会乱。
+  auto done = std::make_shared<bool>(false);
+  const wchar_t ch = static_cast<wchar_t>(tk.keycode);
+  auto* session = new (std::nothrow) LambdaEditSession(
+      [self = ComRef<TextService>(this), ctx = ComRef<ITfContext>(context), ch,
+       done](TfEditCookie ec) {
+        ITfInsertAtSelection* insert = nullptr;
+        if (FAILED(ctx.get()->QueryInterface(IID_ITfInsertAtSelection,
+                                             reinterpret_cast<void**>(&insert))) ||
+            insert == nullptr) {
+          return;
+        }
+        self.get()->last_own_edit_ms_ = GetTickCount64();
+        ITfRange* range = nullptr;
+        if (SUCCEEDED(insert->InsertTextAtSelection(ec, 0, &ch, 1, &range))) {
+          *done = true;
+          if (range != nullptr) {
+            range->Collapse(ec, TF_ANCHOR_END);
+            TF_SELECTION sel{};
+            sel.range = range;
+            sel.style.ase = TF_AE_NONE;
+            sel.style.fInterimChar = FALSE;
+            ctx.get()->SetSelection(ec, 1, &sel);
+            range->Release();
+          }
+        }
+        insert->Release();
+      });
+  if (session == nullptr) return false;
+  HRESULT hr_session = S_OK;
+  context->RequestEditSession(client_id_, session, TF_ES_SYNC | TF_ES_READWRITE,
+                              &hr_session);
+  session->Release();
+  return *done;
+}
+
 bool TextService::SendKeyToServer(ITfContext* context, const KeyStateInput& ks,
-                                  const TranslatedKey& tk) {
+                                  const TranslatedKey& tk, bool* delivered) {
   // The host ended our composition earlier: clear Rime's input first so
   // this key does not continue the old pinyin.
   if (key_flow_.TakeClearPending()) {
     protocol::SnapshotResponse cleared;
     ipc_client_.SendCommand(kCmdClearComposition, 0, cleared);
+  }
+
+  // 测试阶段发现服务重启过，那里不能改文档：先把旧拼音收尾，免得被这个键的组字盖掉。
+  if (composition_orphaned_ && composition_ != nullptr) {
+    KeepUnfinishedInput(context);
   }
 
   protocol::SnapshotResponse snap;
@@ -835,7 +842,9 @@ bool TextService::SendKeyToServer(ITfContext* context, const KeyStateInput& ks,
 #else
   (void)ks;
 #endif
-  const bool key_ok = ipc_client_.ProcessKey(tk.keycode, tk.modifiers, snap);
+  const int32_t late_ms = key_lag_.Begin(static_cast<uint32_t>(GetMessageTime()), GetTickCount());
+  const bool key_ok = ipc_client_.ProcessKey(tk.keycode, tk.modifiers, snap, late_ms);
+  const uint32_t took_ms = key_lag_.End(GetTickCount());
 #ifdef SUZU_TIP_DIAG
   {
     const ULONGLONG rtt_us = diag::NowUs() - diag_t0;
@@ -846,14 +855,39 @@ bool TextService::SendKeyToServer(ITfContext* context, const KeyStateInput& ks,
     }
   }
 #endif
+  if (delivered != nullptr) *delivered = key_ok;
   if (!key_ok) {
     // Server unavailable, too slow or rejected the key: the key goes to the
-    // application, and any composition we still show is dropped.
+    // application, and the pinyin typed so far stays as plain text.
     if (key_flow_.composing() || composition_ != nullptr) {
-      ApplySnapshot(context, protocol::SnapshotResponse{});
+      if (ks.vk == VK_ESCAPE) {
+        ApplySnapshot(context, protocol::SnapshotResponse{});  // 本来就是要取消
+      } else {
+        KeepUnfinishedInput(context);
+      }
+    }
+    // 服务只是拒绝了这个键、连接还在：它那边的输入串也要清掉，否则下个键会接着旧拼音。
+    if (ipc_client_.IsConnected()) {
+      key_flow_.OnCompositionTerminated();
     }
     key_flow_.OnSnapshot(false, key_flow_.ascii_mode());
     return false;
+  }
+
+  // 应用要拿这个组合键去改选区或文字：先结束组字（见 KeyFlow::OnRefusedChord）。
+  if (!snap.handled && snap.composing && snap.commit_text.empty()) {
+    const KeyFlow::RefusedChord refused = KeyFlow::OnRefusedChord(ks);
+    if (refused != KeyFlow::RefusedChord::kKeep) {
+      key_flow_.OnSnapshot(true, snap.ascii_mode);
+      protocol::SnapshotResponse cleared;
+      if (ipc_client_.SendCommand(kCmdClearComposition, 0, cleared)) {
+        key_flow_.OnSnapshot(false, cleared.ascii_mode);
+      } else {
+        key_flow_.OnCompositionTerminated();  // 下一个键之前再清
+      }
+      ApplySnapshot(context, protocol::SnapshotResponse{});
+      return refused == KeyFlow::RefusedChord::kCancelOnly;
+    }
   }
 
   key_flow_.OnSnapshot(snap.composing, snap.ascii_mode);
@@ -862,6 +896,13 @@ bool TextService::SendKeyToServer(ITfContext* context, const KeyStateInput& ks,
   }
   if (!snap.commit_text.empty()) {
     PushHostContext(context);
+  }
+  // 排过队的键没等模型，等得久的键可能没等到结果：停手后都要补排。
+  catching_up_ = snap.composing && (catching_up_ || late_ms >= kSlowKeyMs || took_ms >= static_cast<uint32_t>(kSlowKeyMs));
+  if (catching_up_ && composition_ != nullptr && ipc_client_.CanCatchUp()) {
+    StartRefreshTimer();
+  } else {
+    StopRefreshTimer();
   }
   return snap.handled;
 }
@@ -896,6 +937,18 @@ STDMETHODIMP TextService::OnKeyUp(ITfContext* context,
   }
 }
 
+// 鼠标键正按着，或上次查过之后按过。两种查法都看：GetAsyncKeyState 的最低位会被别的程序先读走
+// （设置程序的点击监视就一直在读），GetKeyState 的最低位每按一次翻转，但只反映本线程收到的点击。
+bool TextService::MouseUsedSinceLastCheck() noexcept {
+  bool used = false;
+  uint32_t toggles = 0;
+  for (const int vk : {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2}) {
+    used |= (GetAsyncKeyState(vk) & 0x8001) != 0;
+    toggles = toggles << 1 | (GetKeyState(vk) & 1);
+  }
+  return std::exchange(mouse_toggles_, toggles) != toggles || used;
+}
+
 // A lone Shift tap (press and release with nothing in between) is sent to
 // Rime as press + release so its ascii_composer can switch input mode.
 //
@@ -920,7 +973,8 @@ bool TextService::HandleKeyUp(ITfContext* context, WPARAM wparam,
     return key_flow_.OnCapsUp(GetTickCount64());
   }
   const KeyFlow::ShiftUp action = key_flow_.OnKeyUp(
-      ks, static_cast<uint32_t>(GetMessageTime()), GetTickCount64());
+      ks, static_cast<uint32_t>(GetMessageTime()), GetTickCount64(),
+      key_flow_.shift_press_seen() && MouseUsedSinceLastCheck());
 #ifdef SUZU_TIP_DIAG
   if (action != KeyFlow::ShiftUp::kPass) {
     SUZU_DIAG("shift-up cb=%s action=%s eaten_before=%d openclose=%ld conv=%ld", is_test ? "test" : "real",
@@ -973,9 +1027,13 @@ bool TextService::SendCapsLock(ITfContext* context, int32_t modifiers) {
   RestoreServerSession(context, /*may_edit=*/true);
   protocol::SnapshotResponse snap;
   if (!ipc_client_.ProcessKey(kXkCapsLock, modifiers, snap)) {
-    // 服务不可用：不吞键，仍显示的组字收掉，与 OnKeyDown 的失败处理一致。
+    // 服务不可用：不吞键，已打的拼音留成文字，与 OnKeyDown 的失败处理一致。
     if (key_flow_.composing() || composition_ != nullptr) {
-      ApplySnapshot(context, protocol::SnapshotResponse{});
+      KeepUnfinishedInput(context);
+    }
+    // 服务只是拒绝了这个键、连接还在：它那边的输入串也要清掉，否则下个键会接着旧拼音。
+    if (ipc_client_.IsConnected()) {
+      key_flow_.OnCompositionTerminated();
     }
     key_flow_.OnSnapshot(false, key_flow_.ascii_mode());
     return false;
@@ -993,6 +1051,7 @@ bool TextService::SendCapsLock(ITfContext* context, int32_t modifiers) {
 bool TextService::SendShiftTap(ITfContext* context, const KeyStateInput& ks) {
   // 服务刚重启时先校正镜像，下面的“模式是否变了”才按真实状态比较。
   RestoreServerSession(context, /*may_edit=*/true);
+  NoteEnglishKey();
   const int32_t keysym = ks.vk == VK_RSHIFT ? 0xFFE2 : 0xFFE1;
   protocol::SnapshotResponse press;
   if (!ipc_client_.ProcessKey(keysym, 0, press)) {
@@ -1127,6 +1186,9 @@ STDMETHODIMP TextService::OnSetFocus(ITfDocumentMgr* dim_focus,
       if (!secure && read_ok) {
         ipc_client_.SetHostContext(kContextSourceTsf, false, before);
       }
+      if (!secure && snap.ascii_mode && ipc_client_.english_focus_hint()) {
+        StartHintTimer();
+      }
     }
     context->Release();
     return S_OK;
@@ -1148,10 +1210,18 @@ STDMETHODIMP TextService::OnPopContext(ITfContext* context) {
 // Called inside the host's edit session: no IPC here. The server is told on
 // the next real key (KeyFlow::TakeClearPending).
 STDMETHODIMP TextService::OnCompositionTerminated(
-    TfEditCookie /*ec_write*/,
+    TfEditCookie ec_write,
     ITfComposition* composition) {
   try {
+    // 切走时有的软件（如 Firefox）先自己结束组字，显示中的拼音会变成正文。与 EndCompositionIfAny
+    // 一样清掉它；那边已经放手、清除还在排队时也会走到这里，所以不要求它仍是当前组字。
+    ITfRange* range = nullptr;
+    if (composition != nullptr && SUCCEEDED(composition->GetRange(&range)) && range != nullptr) {
+      range->SetText(ec_write, 0, L"", 0);
+      range->Release();
+    }
     if (composition_ != nullptr && composition_ == composition) {
+      if (composition_closed_) *composition_closed_ = true;
       DropCompositionRef();
     }
     key_flow_.OnCompositionTerminated();
@@ -1186,14 +1256,15 @@ void TextService::ApplySnapshotInEditSession(
 
   // 1. Commit text if present.
   if (!snap.commit_text.empty()) {
+    bool written = false;
     last_own_edit_ms_ = GetTickCount64();  // 随后的编辑通知是自己上屏带来的
     std::wstring commit_w;
     transport::Utf8ToWide(snap.commit_text, commit_w);
     if (composition_ != nullptr) {
       ITfRange* range = nullptr;
       if (SUCCEEDED(composition_->GetRange(&range)) && range != nullptr) {
-        range->SetText(ec, 0, commit_w.c_str(),
-                       static_cast<LONG>(commit_w.size()));
+        written = SUCCEEDED(range->SetText(ec, 0, commit_w.c_str(),
+                                           static_cast<LONG>(commit_w.size())));
         range->Collapse(ec, TF_ANCHOR_END);
         TF_SELECTION sel{};
         sel.range = range;
@@ -1203,13 +1274,14 @@ void TextService::ApplySnapshotInEditSession(
         range->Release();
       }
       composition_->EndComposition(ec);
+      if (composition_closed_) *composition_closed_ = true;
       DropCompositionRef();
     } else if (insert_sel != nullptr) {
       ITfRange* inserted = nullptr;
-      if (SUCCEEDED(insert_sel->InsertTextAtSelection(
-              ec, 0, commit_w.c_str(), static_cast<LONG>(commit_w.size()),
-              &inserted)) &&
-          inserted != nullptr) {
+      written = SUCCEEDED(insert_sel->InsertTextAtSelection(
+          ec, 0, commit_w.c_str(), static_cast<LONG>(commit_w.size()),
+          &inserted));
+      if (written && inserted != nullptr) {
         inserted->Collapse(ec, TF_ANCHOR_END);
         TF_SELECTION sel{};
         sel.range = inserted;
@@ -1219,6 +1291,8 @@ void TextService::ApplySnapshotInEditSession(
         inserted->Release();
       }
     }
+    // 编辑锁内不做 IPC：只记下，下一个请求发出前回报，核心据此撤回这次学习
+    if (!written) ipc_client_.NoteCommitFailed(snap.commit_id);
   }
 
   // 2. Update or clear preedit composition.
@@ -1239,11 +1313,13 @@ void TextService::ApplySnapshotInEditSession(
             composition_ != nullptr) {
           composition_context_ = context;
           composition_context_->AddRef();
+          composition_closed_ = std::make_shared<bool>(false);
         }
         range->Release();
       }
     }
     if (composition_ != nullptr) {
+      shown_preedit_ = snap.preedit;
       ITfRange* range = nullptr;
       if (SUCCEEDED(composition_->GetRange(&range)) && range != nullptr) {
         range->SetText(ec, 0, preedit_w.c_str(),
@@ -1276,6 +1352,7 @@ void TextService::ApplySnapshotInEditSession(
       range->Release();
     }
     composition_->EndComposition(ec);
+    if (composition_closed_) *composition_closed_ = true;
     DropCompositionRef();
   }
 
@@ -1310,6 +1387,48 @@ void TextService::ApplySnapshotInEditSession(
   }
   if (ctx_comp != nullptr) ctx_comp->Release();
   if (insert_sel != nullptr) insert_sel->Release();
+}
+
+void TextService::WriteDetachedCommit(TfEditCookie ec,
+                                      ITfContext* context,
+                                      const protocol::SnapshotResponse& snap,
+                                      ITfComposition* composition,
+                                      const std::shared_ptr<bool>& closed) {
+  if (context == nullptr || snap.commit_text.empty()) return;
+  std::wstring text;
+  transport::Utf8ToWide(snap.commit_text, text);
+  bool written = false;
+  ITfRange* range = nullptr;
+  // 那段组字还在：文字写在它里面并结束它。插到旁边的话，随后排队的“清掉组字”会把它一起删掉。
+  if (composition != nullptr && closed && !*closed && SUCCEEDED(composition->GetRange(&range)) &&
+      range != nullptr) {
+    written = SUCCEEDED(range->SetText(ec, 0, text.c_str(), static_cast<LONG>(text.size())));
+    if (written) {
+      composition->EndComposition(ec);
+      *closed = true;
+    }
+  }
+  if (!written) {
+    if (range != nullptr) range->Release();
+    range = nullptr;
+    ITfInsertAtSelection* insert = nullptr;
+    if (SUCCEEDED(context->QueryInterface(IID_ITfInsertAtSelection, reinterpret_cast<void**>(&insert))) &&
+        insert != nullptr) {
+      written = SUCCEEDED(
+          insert->InsertTextAtSelection(ec, 0, text.c_str(), static_cast<LONG>(text.size()), &range));
+      insert->Release();
+    }
+  }
+  if (written && range != nullptr) {
+    range->Collapse(ec, TF_ANCHOR_END);
+    TF_SELECTION sel{};
+    sel.range = range;
+    sel.style.ase = TF_AE_NONE;
+    sel.style.fInterimChar = FALSE;
+    context->SetSelection(ec, 1, &sel);
+  }
+  if (range != nullptr) range->Release();
+  if (!written) ipc_client_.NoteCommitFailed(snap.commit_id);
 }
 
 void TextService::ReadContextBeforeCursorInEditSession(
@@ -1394,6 +1513,17 @@ void TextService::PushHostContext(ITfContext* context) {
                              secure ? std::string() : before);
 }
 
+void TextService::KeepUnfinishedInput(ITfContext* context) {
+  protocol::SnapshotResponse keep;
+  if (composition_ != nullptr) {
+    // 音节之间的空格是显示用的，不是用户打的
+    for (const char c : shown_preedit_) {
+      if (c != ' ') keep.commit_text.push_back(c);
+    }
+  }
+  ApplySnapshot(context, keep);
+}
+
 void TextService::RestoreServerSession(ITfContext* context, bool may_edit) {
   if (!ipc_client_.RestoreIfLost()) {
     return;
@@ -1406,8 +1536,12 @@ void TextService::RestoreServerSession(ITfContext* context, bool may_edit) {
   if (has_snap) {
     key_flow_.OnSnapshot(snap.composing, snap.ascii_mode);
     // 新会话没有输入串：我们仍显示的旧组合已经对不上了。
-    if (may_edit && !snap.composing && composition_ != nullptr) {
-      ApplySnapshot(context, protocol::SnapshotResponse{});
+    if (!snap.composing && composition_ != nullptr) {
+      if (may_edit) {
+        KeepUnfinishedInput(context);
+      } else {
+        composition_orphaned_ = true;
+      }
     }
   }
   if (!focus_secure_) {
@@ -1592,6 +1726,13 @@ bool TextService::IsComposingForSwap() const noexcept {
   return composition_ != nullptr || key_flow_.composing();
 }
 
+void TextService::NoteShiftPress(UINT vk, LPARAM lparam) noexcept {
+  const bool repeat = ((static_cast<ULONG_PTR>(lparam) >> 30) & 1) != 0;
+  if (repeat || (vk != VK_SHIFT && vk != VK_LSHIFT && vk != VK_RSHIFT)) return;
+  MouseUsedSinceLastCheck();  // 清掉按 Shift 之前的点击；还按着的键松开 Shift 时会再查到
+  key_flow_.OnShiftPressed(GetTickCount64());
+}
+
 void TextService::NoteTypingKey(UINT vk) noexcept {
   if (KeyFlow::IsModifierKey(vk)) return;
   switch (vk) {
@@ -1623,6 +1764,30 @@ thread_local TextService* t_ctx_owner = nullptr;
 
 void CALLBACK ContextTimerProc(HWND, UINT, UINT_PTR, DWORD) {
   if (t_ctx_owner != nullptr) t_ctx_owner->OnContextTimer();
+}
+
+// 英文按键隔这么久没报过，就在处理这个键之前先问一次服务；否则等一秒合成一次报
+constexpr ULONGLONG kEnglishAskMs = 5000;
+constexpr UINT kEnglishReportMs = 1000;
+// 有的应用换焦点时会连着换几次，等它停下来
+constexpr UINT kHintSettleMs = 250;
+
+thread_local TextService* t_english_owner = nullptr;
+
+void CALLBACK EnglishTimerProc(HWND, UINT, UINT_PTR, DWORD) {
+  if (t_english_owner != nullptr) t_english_owner->OnEnglishTimer();
+}
+
+thread_local TextService* t_hint_owner = nullptr;
+
+void CALLBACK HintTimerProc(HWND, UINT, UINT_PTR, DWORD) {
+  if (t_hint_owner != nullptr) t_hint_owner->OnHintTimer();
+}
+
+thread_local TextService* t_refresh_owner = nullptr;
+
+void CALLBACK RefreshTimerProc(HWND, UINT, UINT_PTR, DWORD) {
+  if (t_refresh_owner != nullptr) t_refresh_owner->OnRefreshTimer();
 }
 
 // 交给应用的按键对光标前文字的影响。0 表示不改文字也不动光标。
@@ -1763,6 +1928,132 @@ void TextService::ResetHostTracking() noexcept {
   noted_vk_ = 0;
   noted_lparam_ = 0;
   noted_time_ = 0;
+}
+
+void TextService::NoteEnglishKey() {
+  if (!ipc_client_.english_idle_revert() || !key_flow_.ascii_mode() || key_flow_.composing() ||
+      composition_ != nullptr || !ipc_client_.IsConnected()) {
+    return;
+  }
+  const ULONGLONG now = GetTickCount64();
+  const bool ask = now - english_key_ms_ >= kEnglishAskMs;
+  english_key_ms_ = now;
+  if (ask) {
+    StopEnglishTimer();
+    protocol::SnapshotResponse snap;
+    if (ipc_client_.NoteEnglishKey(0, snap)) key_flow_.OnSnapshot(false, snap.ascii_mode);
+  } else if (english_timer_ == 0) {
+    t_english_owner = this;
+    english_timer_ = SetTimer(nullptr, 0, kEnglishReportMs, EnglishTimerProc);
+  }
+}
+
+void TextService::OnEnglishTimer() {
+  try {
+    StopEnglishTimer();
+    if (key_flow_.composing() || composition_ != nullptr || !key_flow_.ascii_mode()) return;
+    protocol::SnapshotResponse snap;
+    if (ipc_client_.NoteEnglishKey(static_cast<uint32_t>(GetTickCount64() - english_key_ms_), snap)) {
+      key_flow_.OnSnapshot(false, snap.ascii_mode);
+    }
+  } catch (...) {
+  }
+}
+
+void TextService::StopEnglishTimer() noexcept {
+  if (english_timer_ != 0) {
+    KillTimer(nullptr, english_timer_);
+    english_timer_ = 0;
+  }
+  if (t_english_owner == this) t_english_owner = nullptr;
+}
+
+void TextService::StartHintTimer() noexcept {
+  StopHintTimer();
+  t_hint_owner = this;
+  hint_timer_ = SetTimer(nullptr, 0, kHintSettleMs, HintTimerProc);
+}
+
+void TextService::StopHintTimer() noexcept {
+  if (hint_timer_ != 0) {
+    KillTimer(nullptr, hint_timer_);
+    hint_timer_ = 0;
+  }
+  if (t_hint_owner == this) t_hint_owner = nullptr;
+}
+
+void TextService::OnHintTimer() {
+  try {
+    StopHintTimer();
+    if (thread_mgr_ == nullptr || !host_caps_.can_show_floating_window || !key_flow_.ascii_mode() ||
+        IsComposingForSwap() || candidate_window_.Showing()) {
+      return;
+    }
+    ITfDocumentMgr* dim = nullptr;
+    if (FAILED(thread_mgr_->GetFocus(&dim)) || dim == nullptr) return;
+    ITfContext* context = nullptr;
+    const HRESULT hr = dim->GetTop(&context);
+    dim->Release();
+    if (FAILED(hr) || context == nullptr) return;
+    // 不能打字的地方、密码框不提示；光标位置不可用时也不提示，不退到窗口中央
+    TF_STATUS status{};
+    const bool read_only = SUCCEEDED(context->GetStatus(&status)) && (status.dwDynamicFlags & TF_SD_READONLY) != 0;
+    RECT anchor{};
+    RECT host{};
+    const bool ready = !read_only && !IsKeyboardDisabled(context) && !IsSecureFocus(context) &&
+                       (QueryCaretAnchor(context, anchor) || FallbackCaretRect(anchor)) &&
+                       HostWindowRect(host) && IsUsableToastAnchor(anchor, host);
+    context->Release();
+    if (!ready) return;
+    protocol::SnapshotResponse snap;
+    if (!ipc_client_.ClaimFocusHint(snap)) return;
+    key_flow_.OnSnapshot(false, snap.ascii_mode);
+    if (snap.handled) candidate_window_.ShowModeToast(/*ascii_mode=*/true, anchor, /*has_anchor=*/true);
+  } catch (...) {
+  }
+}
+
+void TextService::StartRefreshTimer() noexcept {
+  refresh_until_ms_ = GetTickCount64() + kRefreshGiveUpMs;
+  t_refresh_owner = this;
+  if (refresh_timer_ == 0) refresh_timer_ = SetTimer(nullptr, 0, kRefreshPollMs, RefreshTimerProc);
+}
+
+void TextService::StopRefreshTimer() noexcept {
+  if (refresh_timer_ != 0) {
+    KillTimer(nullptr, refresh_timer_);
+    refresh_timer_ = 0;
+  }
+  if (t_refresh_owner == this) t_refresh_owner = nullptr;
+}
+
+// 服务没法主动通知 TIP，停手后隔一会儿问一次有没有补排好的候选。没有时服务立即答复，不经过模型。
+void TextService::OnRefreshTimer() {
+  try {
+    if (!active_ || composition_ == nullptr || composition_orphaned_ || !key_flow_.composing() ||
+        GetTickCount64() > refresh_until_ms_) {
+      StopRefreshTimer();
+      return;
+    }
+    protocol::SnapshotResponse snap;
+    const DWORD from = GetTickCount();
+    const bool sent = ipc_client_.RefreshCandidates(snap);
+    key_lag_.Busy(from, GetTickCount());
+    if (!sent) {
+      StopRefreshTimer();  // 断线由下一个键处理
+      return;
+    }
+    if (!snap.handled || !snap.composing || !snap.commit_text.empty()) return;
+    refresh_until_ms_ = GetTickCount64() + kRefreshGiveUpMs;  // 这次也可能没等到模型，再等等
+    if (snap.preedit == shown_preedit_) {
+      UpdateCandidateWindow(snap, RECT{});  // 只有候选变了，不碰应用里的文字
+    } else {
+      const ComRef<ITfContext> ctx(composition_context_);
+      ApplySnapshot(ctx.get(), snap);
+    }
+  } catch (...) {
+    StopRefreshTimer();
+  }
 }
 
 void TextService::CancelSwap() noexcept {
@@ -1931,18 +2222,18 @@ bool TextService::ChooseSwapOffer(ITfContext* context, size_t index) {
   const std::wstring replacement = Utf8ToWideStr(opt.text);
   if (replacement.empty() || original.empty() || original.size() >= 30) return false;
 
-  bool replaced = false;
-  auto* session = new (std::nothrow) LambdaEditSession([&](TfEditCookie ec) {
+  // 在编辑会话里找出要换掉的原文。光标必须还在原处、两侧文字与列出候选时一致，否则什么也不改。
+  auto locate = [&](TfEditCookie ec) -> ITfRange* {
     TF_SELECTION sel{};
     ULONG fetched = 0;
     if (FAILED(context->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) ||
         fetched != 1 || sel.range == nullptr) {
-      return;
+      return nullptr;
     }
     ITfRange* caret = sel.range;
+    ITfRange* found = nullptr;
     BOOL empty = FALSE;
     std::wstring before, after;
-    // 光标必须还在原处、两侧文字与列出候选时一致，否则什么也不改。
     if (SUCCEEDED(caret->IsEmpty(ec, &empty)) && empty && ReadAroundCaret(ec, caret, before, after)) {
       NormalizeWindow(before, after);
       if (before == want_before && after == want_after) {
@@ -1950,56 +2241,19 @@ bool TextService::ChooseSwapOffer(ITfContext* context, size_t index) {
         ITfRange* range_end = RangeAtOffset(ec, caret, off_end);
         if (range != nullptr && range_end != nullptr &&
             SUCCEEDED(range->ShiftEndToRange(ec, range_end, TF_ANCHOR_END))) {
-          wchar_t buf[32];
-          ULONG got = 0;
-          if (SUCCEEDED(range->GetText(ec, 0, buf, 31, &got)) &&
-              std::wstring(buf, got) == original) {
-            const LONG new_len = static_cast<LONG>(replacement.size());
-            TF_SELECTION ns{};
-            ns.range = range;
-            ns.style.ase = TF_AE_NONE;
-            ns.style.fInterimChar = FALSE;
-            // 先选中要换掉的范围，再在选区处写入：与输入法平时上屏是同一条路径，
-            // 宿主（尤其 Chromium 系）对“直接改任意范围文字”的支持不完整，
-            // 实测只换掉了光标前的一个字。
-            ITfInsertAtSelection* insert = nullptr;
-            if (SUCCEEDED(context->SetSelection(ec, 1, &ns)) &&
-                SUCCEEDED(context->QueryInterface(IID_ITfInsertAtSelection,
-                                                  reinterpret_cast<void**>(&insert))) &&
-                insert != nullptr) {
-              ITfRange* inserted = nullptr;
-              if (SUCCEEDED(insert->InsertTextAtSelection(ec, 0, replacement.c_str(), new_len, &inserted))) {
-                replaced = true;
-                if (inserted != nullptr) {
-                  inserted->Collapse(ec, TF_ANCHOR_END);  // 光标放到新词后面
-                  ns.range = inserted;
-                  context->SetSelection(ec, 1, &ns);
-                }
-              }
-              if (inserted != nullptr) inserted->Release();
-            }
-            if (insert != nullptr) insert->Release();
-            // 后备：宿主不支持在选区处写入时，直接改范围文字。
-            if (!replaced &&
-                SUCCEEDED(range->SetText(ec, 0, replacement.c_str(), new_len))) {
-              range->Collapse(ec, TF_ANCHOR_END);
-              ns.range = range;
-              context->SetSelection(ec, 1, &ns);
-              replaced = true;
-            }
-          }
+          found = range;
+          range = nullptr;
         }
         if (range != nullptr) range->Release();
         if (range_end != nullptr) range_end->Release();
       }
     }
     caret->Release();
-  });
-  if (session == nullptr) return false;
-  HRESULT session_hr = E_FAIL;
-  const HRESULT hr = context->RequestEditSession(client_id_, session, TF_ES_SYNC | TF_ES_READWRITE, &session_hr);
-  session->Release();
-  if (FAILED(hr) || FAILED(session_hr) || !replaced) return false;
+    return found;
+  };
+  last_typing_ms_ = GetTickCount64();  // 替换带来的光标移动不再弹换词候选
+  if (!ReplaceExistingText(context, client_id_, locate, original, replacement)) return false;
+  ipc_client_.NoteHostEdit(kHostEditOther);  // 改的是光标附近的已有文字，核心推算不出来
   PushHostContext(context);  // 替换后更新给 AI 的上文
   return true;
 }
@@ -2134,6 +2388,7 @@ bool TextService::QueryCaretAnchor(ITfContext* context, RECT& out_rect) {
     }
    private:
     std::atomic<ULONG> ref_{1};
+    EditSessionToken token_;
     ITfContext* ctx_;
     RECT& out_rc_;
     bool& ok_;
@@ -2204,6 +2459,7 @@ void TextService::RepositionInEditSession(TfEditCookie ec,
 void TextService::ApplySnapshot(ITfContext* context,
                                 const protocol::SnapshotResponse& snap) {
   if (context == nullptr) {
+    ipc_client_.NoteCommitFailed(snap.commit_id);
     UpdateCandidateWindow(snap, RECT{});
     return;
   }
@@ -2220,7 +2476,15 @@ void TextService::ApplySnapshot(ITfContext* context,
   auto make_session = [&]() {
     return new (std::nothrow) LambdaEditSession(
         [self = ComRef<TextService>(me), ctx = ComRef<ITfContext>(context),
+         comp = ComRef<ITfComposition>(composition_), closed = composition_closed_,
          snap, shared](TfEditCookie ec) {
+          TextService* const s = self.get();
+          // 排队期间内核停用了，或焦点切走时已放掉那段组字
+          if (!s->active_ || (comp.get() != nullptr && closed && !*closed && s->composition_ != comp.get())) {
+            s->WriteDetachedCommit(ec, ctx.get(), snap, comp.get(), closed);
+            shared->done = true;
+            return;
+          }
           self.get()->ApplySnapshotInEditSession(ec, ctx.get(), snap,
                                                  shared->anchor);
           shared->done = true;
@@ -2243,13 +2507,14 @@ void TextService::ApplySnapshot(ITfContext* context,
   }
 
   shared->update_ui_in_session = true;
+  HRESULT hr_queued = S_OK;
   if (auto* session = make_session()) {
-    HRESULT hr_session = S_OK;
     hr = context->RequestEditSession(client_id_, session,
-                                     TF_ES_ASYNC | TF_ES_READWRITE, &hr_session);
+                                     TF_ES_ASYNC | TF_ES_READWRITE, &hr_queued);
     session->Release();
   }
-  if (FAILED(hr)) {
+  if (FAILED(hr) || FAILED(hr_queued)) {
+    ipc_client_.NoteCommitFailed(snap.commit_id);
     // 连异步都排不进去：至少别让候选窗停在旧内容上。
     candidate_window_.Hide();
   }
@@ -2283,6 +2548,11 @@ void TextService::UpdateCandidateWindow(const protocol::SnapshotResponse& snap,
 void TextService::DropCompositionRef() noexcept {
   composition_caret_offset_ = 0;
   measured_caret_ = false;
+  composition_orphaned_ = false;
+  composition_closed_.reset();
+  shown_preedit_.clear();
+  catching_up_ = false;
+  StopRefreshTimer();
   if (composition_ != nullptr) {
     composition_->Release();
     composition_ = nullptr;
@@ -2303,13 +2573,15 @@ void TextService::EndCompositionIfAny() {
     // 必须用组合所在上下文的编辑会话；宿主可能不允许同步，交给 TSF 决定时机。
     ITfComposition* const comp_raw = composition_;
     auto* session = new (std::nothrow) LambdaEditSession(
-        [comp = ComRef<ITfComposition>(comp_raw)](TfEditCookie ec) {
+        [comp = ComRef<ITfComposition>(comp_raw), closed = composition_closed_](TfEditCookie ec) {
+          if (closed && *closed) return;  // 前面排队的写入已经用掉并结束了它
           ITfRange* range = nullptr;
           if (SUCCEEDED(comp.get()->GetRange(&range)) && range != nullptr) {
             range->SetText(ec, 0, L"", 0);
             range->Release();
           }
           comp.get()->EndComposition(ec);
+          if (closed) *closed = true;
         });
     if (session != nullptr) {
       HRESULT hr_session = S_OK;

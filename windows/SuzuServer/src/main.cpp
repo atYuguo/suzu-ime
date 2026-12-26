@@ -26,6 +26,7 @@
 #include <suzu/win/transport/pipe_server.h>
 
 #include "control_dispatcher.h"
+#include "server_log.h"
 #include "render_service.h"
 #include "core_bridge.h"
 #include "core_queue.h"
@@ -34,6 +35,7 @@
 #include "server_lifecycle.h"
 #include "server_util.h"
 #include "tray_icon.h"
+#include "tray_wiring.h"
 #include "device_sync.h"
 #include "update_check.h"
 
@@ -67,13 +69,13 @@ BOOL WINAPI ConsoleCtrlHandler(DWORD ctrl_type) {
 }
 
 template <typename Fn>
-bool RunOnCoreQueue(CoreQueue& queue, Fn&& fn) {
+bool RunOnCoreQueue(CoreQueue& queue, const char* name, Fn&& fn) {
   auto prom = std::make_shared<std::promise<void>>();
   auto fut = prom->get_future();
   const bool ok = queue.Enqueue([prom, fn = std::forward<Fn>(fn)]() mutable {
     fn();
     prom->set_value();
-  });
+  }, name);
   if (!ok) {
     return false;
   }
@@ -84,6 +86,31 @@ bool RunOnCoreQueue(CoreQueue& queue, Fn&& fn) {
     return false;
   }
   return true;
+}
+
+// 安装程序换上新版之前，用暂存目录里的新程序预建词库索引（SuzuServer --prewarm <安装目录>）。
+// 旧服务照常打字，所以降低优先级，不建管道、不碰用户词库。完成后点亮安装程序等的事件。
+int PrewarmIndex(const std::wstring& install_dir, const std::wstring& data_dir) {
+  SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+  int rc = 1;
+  DataDirs dirs;
+  const std::wstring here = GetServerExeDir();
+  if (!here.empty() && EnsureDataDirs(data_dir, dirs)) {
+    HMODULE mod = LoadLibraryExW((here + L"\\rime_llm.dll").c_str(), nullptr,
+                                 LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    if (mod != nullptr) {
+      const auto prebuild = reinterpret_cast<decltype(&suzu_prebuild_index)>(
+          reinterpret_cast<void*>(GetProcAddress(mod, "suzu_prebuild_index")));
+      std::string user, from, to;
+      if (prebuild != nullptr && WideToUtf8(dirs.rime, user) &&
+          WideToUtf8(GetDefaultSharedDir(), from) &&
+          WideToUtf8((std::filesystem::path(install_dir) / L"share").wstring(), to)) {
+        rc = prebuild(user.c_str(), from.c_str(), to.c_str()) == SUZU_OK ? 0 : 1;
+      }
+    }
+  }
+  suzu::win::server::SignalInstallReady();
+  return rc;
 }
 
 // 设置页的控制请求在核心队列上最多等这么久（比设置程序的 5 秒超时短）。核心线程在部署、同步、
@@ -104,6 +131,16 @@ struct QueuedControl {
   ~QueuedControl() { g_inflight_controls.fetch_sub(1); }
 };
 
+// 没声明 kCapPageCommit 的旧 TIP 会拒绝快照里多出的字段
+ErrorCode EncodeSnapshotFor(uint64_t client_caps, SnapshotResponse& snap,
+                            std::vector<uint8_t>& out_payload) {
+  if ((client_caps & kCapPageCommit) == 0) {
+    snap.page_token = 0;
+    snap.commit_id = 0;
+  }
+  return EncodeSnapshotResponse(snap, out_payload);
+}
+
 void HandleConnection(PipeConnection& conn,
                       ChannelKind allowed_channel,
                       CoreQueue& core_queue,
@@ -113,6 +150,7 @@ void HandleConnection(PipeConnection& conn,
                       const std::string& instance_id,
                       bool stall_ping_for_test) {
   bool handshake_done = false;
+  uint64_t client_caps = kCapNone;  // 握手协商出的能力
   std::unordered_set<uint64_t> owned_sessions;
 
   struct SessionCleanupGuard {
@@ -125,7 +163,7 @@ void HandleConnection(PipeConnection& conn,
       owned.clear();
       // 队列满时稍后重试，否则会话永远不会释放。队列已停止时核心也已销毁，放弃即可。
       for (int attempt = 0; attempt < 100; ++attempt) {
-        if (RunOnCoreQueue(queue, [&]() {
+        if (RunOnCoreQueue(queue, "session.cleanup", [&]() {
               for (uint64_t sid : to_destroy) {
                 bridge.DestroySession(sid);
               }
@@ -154,7 +192,6 @@ void HandleConnection(PipeConnection& conn,
       return;
     }
 
-    const auto start = std::chrono::steady_clock::now();
     const uint16_t msg_type = frame.header.message_type;
     const uint32_t req_id = frame.header.request_id;
 
@@ -199,16 +236,7 @@ void HandleConnection(PipeConnection& conn,
       }
 
       handshake_done = true;
-      const auto elapsed_us =
-          std::chrono::duration_cast<std::chrono::microseconds>(
-              std::chrono::steady_clock::now() - start)
-              .count();
-      std::fprintf(stderr,
-                   "[suzu_server] stage=hello proto=%u.%u req=%u channel=%u "
-                   "status=ok elapsed_us=%lld\n",
-                   hello_resp.protocol_major, hello_resp.negotiated_minor,
-                   req_id, static_cast<unsigned>(allowed_channel),
-                   static_cast<long long>(elapsed_us));
+      client_caps = hello_resp.capabilities;
       continue;
     }
 
@@ -233,7 +261,7 @@ void HandleConnection(PipeConnection& conn,
       }
 
       PingResponse ping_resp;
-      const bool queued = RunOnCoreQueue(core_queue, [&]() {
+      const bool queued = RunOnCoreQueue(core_queue, "ping", [&]() {
         ping_resp.nonce = ping_req.nonce;
         ping_resp.echo_tag = ping_req.echo_tag;
         ping_resp.server_instance_id = instance_id;
@@ -280,22 +308,20 @@ void HandleConnection(PipeConnection& conn,
                                     ctrl_resp.result_json, request_sync,
                                     request_deploy);
         if (request_sync) {
-          (void)RunOnCoreQueue(core_queue,
+          (void)RunOnCoreQueue(core_queue, "sync",
                                [&]() { dispatcher.TriggerSyncUserData(); });
         }
         if (request_deploy) {
-          if (!core_queue.Enqueue([&]() { dispatcher.TriggerDeployAsync(); })) {
-            std::fprintf(stderr, "[suzu_server] stage=control deploy_enqueue_failed action=%s\n",
+          if (!core_queue.Enqueue([&]() { dispatcher.TriggerDeployAsync(); }, "deploy")) {
+            ServerLog("stage=control deploy_enqueue_failed action=%s",
                          ctrl_req.action.c_str());
-            std::fflush(stderr);
           }
         }
       } else {
         if (g_inflight_controls.fetch_add(1) >= kMaxInflightControls) {
           g_inflight_controls.fetch_sub(1);
-          std::fprintf(stderr, "[suzu_server] stage=control inflight_limit action=%s\n",
+          ServerLog("stage=control inflight_limit action=%s",
                        ctrl_req.action.c_str());
-          std::fflush(stderr);
           SendError(conn, req_id, ErrorCode::kServerNotReady,
                     "输入法正忙（正在部署或同步），请稍后重试");
           continue;
@@ -314,15 +340,14 @@ void HandleConnection(PipeConnection& conn,
             job->ran = true;
           }
           done->set_value();
-        });
+        }, "control." + job->action);
         if (!queued) {
           SendError(conn, req_id, ErrorCode::kQueueFull, "core queue full");
           continue;
         }
         if (fut.wait_for(kControlQueueWait) != std::future_status::ready) {
           job->abandoned.store(true);
-          std::fprintf(stderr, "[suzu_server] stage=control queue_busy action=%s\n", job->action.c_str());
-          std::fflush(stderr);
+          ServerLog("stage=control queue_busy action=%s", job->action.c_str());
           SendError(conn, req_id, ErrorCode::kServerNotReady,
                     "输入法正忙（正在部署或同步），请稍后重试");
           continue;
@@ -367,7 +392,7 @@ void HandleConnection(PipeConnection& conn,
     if (mtype == MessageType::kCreateSessionRequest) {
       uint64_t sid = 0;
       ErrorCode ec = ErrorCode::kOk;
-      if (!RunOnCoreQueue(core_queue, [&]() {
+      if (!RunOnCoreQueue(core_queue, "session.create", [&]() {
             ec = core_bridge.CreateSession(sid);
           })) {
         SendError(conn, req_id, ErrorCode::kQueueFull, "core queue full");
@@ -401,7 +426,7 @@ void HandleConnection(PipeConnection& conn,
         continue;
       }
       ErrorCode ec = ErrorCode::kOk;
-      if (!RunOnCoreQueue(core_queue, [&]() {
+      if (!RunOnCoreQueue(core_queue, "session.destroy", [&]() {
             ec = core_bridge.DestroySession(req.session_id);
           })) {
         SendError(conn, req_id, ErrorCode::kQueueFull, "core queue full");
@@ -434,7 +459,7 @@ void HandleConnection(PipeConnection& conn,
       }
       SnapshotResponse snap;
       ErrorCode ec = ErrorCode::kOk;
-      if (!RunOnCoreQueue(core_queue, [&]() {
+      if (!RunOnCoreQueue(core_queue, "session.activate", [&]() {
             ec = core_bridge.ActivateSession(req, snap);
           })) {
         SendError(conn, req_id, ErrorCode::kQueueFull, "core queue full");
@@ -445,7 +470,7 @@ void HandleConnection(PipeConnection& conn,
         continue;
       }
       std::vector<uint8_t> out_payload;
-      if (EncodeSnapshotResponse(snap, out_payload) != ErrorCode::kOk) {
+      if (EncodeSnapshotFor(client_caps, snap, out_payload) != ErrorCode::kOk) {
         SendError(conn, req_id, ErrorCode::kInternalError,
                   "snapshot encode failed");
         continue;
@@ -472,7 +497,7 @@ void HandleConnection(PipeConnection& conn,
       }
       SnapshotResponse snap;
       ErrorCode ec = ErrorCode::kOk;
-      if (!RunOnCoreQueue(core_queue, [&]() {
+      if (!RunOnCoreQueue(core_queue, "session.deactivate", [&]() {
             ec = core_bridge.DeactivateSession(req, snap);
           })) {
         SendError(conn, req_id, ErrorCode::kQueueFull, "core queue full");
@@ -483,7 +508,7 @@ void HandleConnection(PipeConnection& conn,
         continue;
       }
       std::vector<uint8_t> out_payload;
-      if (EncodeSnapshotResponse(snap, out_payload) != ErrorCode::kOk) {
+      if (EncodeSnapshotFor(client_caps, snap, out_payload) != ErrorCode::kOk) {
         SendError(conn, req_id, ErrorCode::kInternalError,
                   "snapshot encode failed");
         continue;
@@ -509,7 +534,7 @@ void HandleConnection(PipeConnection& conn,
       }
       SnapshotResponse snap;
       ErrorCode ec = ErrorCode::kOk;
-      if (!RunOnCoreQueue(core_queue, [&]() {
+      if (!RunOnCoreQueue(core_queue, "key", [&]() {
             ec = core_bridge.ProcessKey(req, snap);
           })) {
         SendError(conn, req_id, ErrorCode::kQueueFull, "core queue full");
@@ -520,7 +545,7 @@ void HandleConnection(PipeConnection& conn,
         continue;
       }
       std::vector<uint8_t> out_payload;
-      if (EncodeSnapshotResponse(snap, out_payload) != ErrorCode::kOk) {
+      if (EncodeSnapshotFor(client_caps, snap, out_payload) != ErrorCode::kOk) {
         SendError(conn, req_id, ErrorCode::kInternalError,
                   "snapshot encode failed");
         continue;
@@ -546,7 +571,7 @@ void HandleConnection(PipeConnection& conn,
       }
       SnapshotResponse snap;
       ErrorCode ec = ErrorCode::kOk;
-      if (!RunOnCoreQueue(core_queue, [&]() {
+      if (!RunOnCoreQueue(core_queue, "command", [&]() {
             ec = core_bridge.Command(req, snap);
           })) {
         SendError(conn, req_id, ErrorCode::kQueueFull, "core queue full");
@@ -557,13 +582,43 @@ void HandleConnection(PipeConnection& conn,
         continue;
       }
       std::vector<uint8_t> out_payload;
-      if (EncodeSnapshotResponse(snap, out_payload) != ErrorCode::kOk) {
+      if (EncodeSnapshotFor(client_caps, snap, out_payload) != ErrorCode::kOk) {
         SendError(conn, req_id, ErrorCode::kInternalError,
                   "snapshot encode failed");
         continue;
       }
       if (conn.SendFrame(static_cast<uint16_t>(MessageType::kSnapshotResponse),
                          req_id, out_payload, 2000) != TransportStatus::kOk) {
+        return;
+      }
+      continue;
+    }
+
+    if (mtype == MessageType::kCommitResultRequest) {
+      CommitResultRequest req;
+      if (DecodeCommitResultRequest(frame.payload, req) != ErrorCode::kOk) {
+        SendError(conn, req_id, ErrorCode::kMalformedPayload,
+                  "invalid commit_result payload");
+        continue;
+      }
+      if (owned_sessions.count(req.session_id) == 0) {
+        SendError(conn, req_id, ErrorCode::kSessionNotFound,
+                  "session not owned by this connection");
+        continue;
+      }
+      ErrorCode ec = ErrorCode::kOk;
+      if (!RunOnCoreQueue(core_queue, "commit_result", [&]() {
+            ec = core_bridge.CommitResult(req);
+          })) {
+        SendError(conn, req_id, ErrorCode::kQueueFull, "core queue full");
+        continue;
+      }
+      if (ec != ErrorCode::kOk) {
+        SendError(conn, req_id, ec, "commit_result failed");
+        continue;
+      }
+      if (conn.SendFrame(static_cast<uint16_t>(MessageType::kAckResponse),
+                         req_id, {}, 2000) != TransportStatus::kOk) {
         return;
       }
       continue;
@@ -582,7 +637,7 @@ void HandleConnection(PipeConnection& conn,
         continue;
       }
       ErrorCode ec = ErrorCode::kOk;
-      if (!RunOnCoreQueue(core_queue, [&]() {
+      if (!RunOnCoreQueue(core_queue, "host_context", [&]() {
             ec = core_bridge.SetHostContext(req);
           })) {
         SendError(conn, req_id, ErrorCode::kQueueFull, "core queue full");
@@ -649,6 +704,7 @@ int RunServerMain(int argc, wchar_t** argv) {
   std::wstring ready_event_name;
   std::wstring stop_event_name;
   std::string instance_id_override;
+  std::wstring prewarm_for;
   bool stall_ping_for_test = false;
   bool disable_tray = false;
 
@@ -672,6 +728,8 @@ int RunServerMain(int argc, wchar_t** argv) {
       stop_event_name = argv[++i];
     } else if (arg == L"--instance-id" && i + 1 < argc) {
       WideToUtf8(argv[++i], instance_id_override);
+    } else if (arg == L"--prewarm" && i + 1 < argc) {
+      prewarm_for = argv[++i];
     } else if (arg == L"--no-tray") {
       disable_tray = true;
 #if defined(SUZU_WIN_ENABLE_TEST_FLAGS)
@@ -681,12 +739,14 @@ int RunServerMain(int argc, wchar_t** argv) {
     } else {
       std::string utf8_arg;
       WideToUtf8(arg, utf8_arg);
-      std::fprintf(stderr,
-                   "[suzu_server] stage=startup status=invalid_arg arg=%s\n",
+      ServerLog("stage=startup status=invalid_arg arg=%s",
                    utf8_arg.c_str());
-      std::fflush(stderr);
       return 2;
     }
+  }
+
+  if (!prewarm_for.empty()) {
+    return PrewarmIndex(prewarm_for, data_dir_override);
   }
 
   if (input_pipe_name.empty()) {
@@ -701,16 +761,14 @@ int RunServerMain(int argc, wchar_t** argv) {
   if (mutex_name.empty()) {
     // 默认身份（由输入法或开机自启拉起）在安装期间不启动，见 InstallHoldActive
     if (suzu::win::server::InstallHoldActive()) {
-      std::fprintf(stderr, "[suzu_server] stage=startup status=install_hold_exit\n");
-      std::fflush(stderr);
+      ServerLog("stage=startup status=install_hold_exit");
       return 0;
     }
     mutex_name = BuildDefaultServerMutexName();
   }
   if (input_pipe_name.empty() || control_pipe_name.empty() ||
       mutex_name.empty()) {
-    std::fprintf(stderr, "[suzu_server] stage=startup status=endpoint_failed\n");
-    std::fflush(stderr);
+    ServerLog("stage=startup status=endpoint_failed");
     return 1;
   }
 
@@ -718,20 +776,16 @@ int RunServerMain(int argc, wchar_t** argv) {
   bool already_exists = false;
   if (!session_mutex.Acquire(mutex_name, already_exists)) {
     if (already_exists) {
-      std::fprintf(stderr,
-                   "[suzu_server] stage=startup status=duplicate_exit\n");
-      std::fflush(stderr);
+      ServerLog("stage=startup status=duplicate_exit");
       return 0;
     }
-    std::fprintf(stderr, "[suzu_server] stage=startup status=mutex_failed\n");
-    std::fflush(stderr);
+    ServerLog("stage=startup status=mutex_failed");
     return 1;
   }
 
   DataDirs dirs;
   if (!EnsureDataDirs(data_dir_override, dirs)) {
-    std::fprintf(stderr, "[suzu_server] stage=startup status=datadir_failed\n");
-    std::fflush(stderr);
+    ServerLog("stage=startup status=datadir_failed");
     return 1;
   }
 
@@ -744,8 +798,15 @@ int RunServerMain(int argc, wchar_t** argv) {
                                : FILE_TYPE_UNKNOWN;
     if (err_type != FILE_TYPE_DISK && err_type != FILE_TYPE_PIPE) {
       const std::wstring log_file = dirs.logs + L"\\suzu_server.log";
-      FILE* fp = nullptr;
-      (void)_wfreopen_s(&fp, log_file.c_str(), L"a", stderr);
+      // 太大时换一份新的，只留上一份
+      WIN32_FILE_ATTRIBUTE_DATA info{};
+      if (GetFileAttributesExW(log_file.c_str(), GetFileExInfoStandard, &info) &&
+          (info.nFileSizeHigh != 0 || info.nFileSizeLow > 1024 * 1024)) {
+        MoveFileExW(log_file.c_str(), (log_file + L".old").c_str(), MOVEFILE_REPLACE_EXISTING);
+      }
+      // 运行时别的程序也要能打开它：反馈问题时要附上。_wfreopen_s 写文件时不许别人同时打开，所以不用
+#pragma warning(suppress : 4996)
+      (void)_wfreopen(log_file.c_str(), L"a", stderr);
     }
   }
 
@@ -782,11 +843,21 @@ int RunServerMain(int argc, wchar_t** argv) {
     }
   }
 
+  TrayIcon tray_icon;  // 比核心事件回调活得久
   CoreBridge core_bridge;
-  RunOnCoreQueue(core_queue, [&]() {
+  struct CoreEvents { TrayIcon* tray; CoreBridge* bridge; } core_events{&tray_icon, &core_bridge};
+  RunOnCoreQueue(core_queue, "core.start", [&]() {
     core_bridge.Initialize(core_dir_override, shared_dir, core_user_dir,
-                           core_state_dir, core_log_dir);
+                           core_state_dir, core_log_dir,
+                           [](void* data, SuzuEventType type, SuzuSession*, const char* detail) {
+                             const auto* to = static_cast<CoreEvents*>(data);
+                             if (type == SUZU_EVENT_DEPLOY_FAILED)
+                               to->tray->NotifyLoadFailure();
+                             else if (type == SUZU_EVENT_CANDIDATES_STALE && detail != nullptr)
+                               to->bridge->NoteCandidatesStale(std::atoi(detail));
+                           }, &core_events);
   });
+  RunOnCoreQueue(core_queue, "english.prefs", [&]() { core_bridge.SetEnglishPrefsPath(dirs.state + L"\\input_prefs.json"); });
   // 候选里画不出的字由 input-core 的字形守卫按 glyph_missing.txt 拦下
   StartGlyphScanIfNeeded(core_user_dir);
 
@@ -794,7 +865,7 @@ int RunServerMain(int argc, wchar_t** argv) {
   policy.protocol_major = kProtocolMajorV1;
   policy.min_minor = kProtocolMinorV0;
   policy.max_minor = kProtocolMinorV2;
-  policy.input_capabilities = kCapPing | kCapInputSession | kCapKeyHostEdit;
+  policy.input_capabilities = kCapPing | kCapInputSession | kCapKeyHostEdit | kCapPageCommit | kCapCatchUp;
   policy.control_capabilities =
       kCapPing | kCapControlStatus | kCapControlManage;
 
@@ -816,16 +887,15 @@ int RunServerMain(int argc, wchar_t** argv) {
   // 只允许写实例同步。本机明确开启过才随服务启动，收到主机的配置后在核心队列上重读设置并部署。
   std::unique_ptr<DeviceSync> device_sync;
   if (is_writer) {
-    device_sync = std::make_unique<DeviceSync>(core_bridge, control_ctx.user_dir_utf8, [&core_queue, &core_bridge, &dispatcher]() {
+    device_sync = std::make_unique<DeviceSync>(core_bridge, control_ctx.state_dir_utf8, [&core_queue, &core_bridge, &dispatcher]() {
       (void)core_queue.Enqueue([&core_bridge, &dispatcher]() {
         const auto* api = core_bridge.management_api();
         SuzuCore* core = core_bridge.raw_core();
         if (api && core && api->reload_settings) api->reload_settings(core);
         dispatcher.TriggerDeployAsync();
-      });
+      }, "sync.reload");
     });
     dispatcher.SetDeviceSync(device_sync.get());
-    device_sync->StartIfEnabled();
   }
 
   PipeServer input_server(256);
@@ -839,9 +909,7 @@ int RunServerMain(int argc, wchar_t** argv) {
   // <install>\SuzuSettings.exe).
   const std::wstring server_dir = GetServerExeDir();
   if (server_dir.empty()) {
-    std::fprintf(stderr,
-                 "[suzu_server] stage=startup status=server_dir_failed\n");
-    std::fflush(stderr);
+    ServerLog("stage=startup status=server_dir_failed");
     return 1;
   }
   control_server.SetAllowedClientImages({
@@ -878,11 +946,28 @@ int RunServerMain(int argc, wchar_t** argv) {
   // input (and holding the pipes, so the new server exits at once) until the
   // next reboot. Exit instead; the next keystroke makes the TIP start the
   // freshly installed server.
-  std::thread upgrade_watcher([stop_watcher_quit]() {
+  // 顺便看一眼按键队列：一个任务两秒还没做完，所有程序都打不了字，记下是哪一个。
+  // 停在英文太久也在这里看：到点了切回中文。
+  std::thread upgrade_watcher([stop_watcher_quit, &core_queue, &core_bridge]() {
+    unsigned long long reported = 0;
+    long long next_ms = 0;
     for (;;) {
       if (stop_watcher_quit == nullptr ||
           WaitForSingleObject(stop_watcher_quit, 2000) != WAIT_TIMEOUT) {
         return;
+      }
+      if (core_bridge.EnglishIdleDue(GetTickCount64())) {
+        (void)core_queue.Enqueue([&core_bridge]() { core_bridge.RevertEnglishIfIdle(); }, "english.idle");
+      }
+      const CoreQueue::Running task = core_queue.Current();
+      if (task.id != reported) {
+        reported = task.id;
+        next_ms = 0;
+      }
+      if (task.ms >= 2000 && task.ms >= next_ms) {
+        ServerLog("stage=queue stalled task=%s ms=%lld waiting=%zu",
+                     task.name.c_str(), task.ms, task.waiting);
+        next_ms = task.ms * 2;
       }
       wchar_t mapped[MAX_PATH * 2]{};
       const DWORD n = K32GetMappedFileNameW(
@@ -890,9 +975,7 @@ int RunServerMain(int argc, wchar_t** argv) {
           mapped, static_cast<DWORD>(std::size(mapped)));
       if (n > 0 && std::wstring_view(mapped, n).find(L"\\Config.Msi\\") !=
                        std::wstring_view::npos) {
-        std::fprintf(stderr,
-                     "[suzu_server] stage=exit reason=image_replaced_by_installer\n");
-        std::fflush(stderr);
+        ServerLog("stage=exit reason=image_replaced_by_installer");
         RequestStopAll();
         return;
       }
@@ -902,13 +985,12 @@ int RunServerMain(int argc, wchar_t** argv) {
   std::atomic<int> ready_count{0};
   auto on_endpoint_ready = [&]() {
     if (ready_count.fetch_add(1, std::memory_order_acq_rel) + 1 == 2) {
-      std::fprintf(stderr,
-                   "[suzu_server] stage=ready instance=%s role=%s userdb=%s "
-                   "core=%s\n",
+      ServerLog("stage=ready instance=%s role=%s userdb=%s "
+                   "core=%s",
                    instance_id.c_str(), is_writer ? "writer" : "readonly",
                    is_writer ? "shared" : "isolated",
                    core_bridge.IsReady() ? "ready" : "unavailable");
-      std::fflush(stderr);
+      if (stop_event_name.empty()) suzu::win::server::SignalInstallReady();
       if (!ready_event_name.empty()) {
         HANDLE ev =
             OpenEventW(EVENT_MODIFY_STATE, FALSE, ready_event_name.c_str());
@@ -923,124 +1005,25 @@ int RunServerMain(int argc, wchar_t** argv) {
   // Show a system tray icon (like Weasel) during normal desktop sessions so
   // users can easily open SuzuSettings, deploy, sync, or exit. Disabled when
   // running under automated tests (--stop-event / --no-tray).
-  TrayIcon tray_icon;
   UpdateCheckTimer update_timer;
   g_shutdown_done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
   if (!disable_tray && stop_event_name.empty()) {
     const std::wstring settings_exe =
         (std::filesystem::path(server_dir) / L"settings" / L"SuzuSettings.exe")
             .wstring();
-    const std::wstring user_dir_w = core_user_dir;
-    TrayCallbacks tc;
-    tc.query_menu_state = [&core_queue, &core_bridge]() -> TrayMenuState {
-      auto prom = std::make_shared<std::promise<TrayMenuState>>();
-      auto fut = prom->get_future();
-      const bool queued = core_queue.Enqueue([prom, &core_bridge]() mutable {
-        TrayMenuState ms{};
-        bool v = false;
-        if (core_bridge.ReadActiveOption("ascii_mode", v)) {
-          ms.has_session = true;
-          ms.ascii_mode = v;
-        }
-        if (core_bridge.ReadActiveOption("traditionalization", v)) {
-          ms.has_session = true;
-          ms.traditionalization = v;
-        }
-        if (core_bridge.ReadActiveOption("ascii_punct", v)) {
-          ms.has_session = true;
-          ms.ascii_punct = v;
-        }
-        if (const auto* api = core_bridge.management_api();
-            api && api->ai_get_status && core_bridge.raw_core()) {
-          SuzuAiStatus ai{};
-          SUZU_STRUCT_INIT(SuzuAiStatus, ai);
-          if (api->ai_get_status(core_bridge.raw_core(), &ai) == SUZU_OK) {
-            ms.has_ai_status = true;
-            ms.ai_state = ai.state;
-            ms.trip_reason = ai.trip_reason;
-          }
-        }
-        prom->set_value(ms);
-      });
-      if (!queued) return TrayMenuState{};
-      if (fut.wait_for(std::chrono::milliseconds(300)) ==
-          std::future_status::ready) {
-        return fut.get();
-      }
-      return TrayMenuState{};
-    };
-    tc.on_toggle_ascii_mode = [&core_queue, &core_bridge]() {
-      core_queue.Enqueue(
-          [&core_bridge]() { core_bridge.ToggleOptionAllSessions("ascii_mode"); });
-    };
-    tc.on_toggle_traditionalization = [&core_queue, &core_bridge]() {
-      core_queue.Enqueue([&core_bridge]() {
-        core_bridge.ToggleOptionAllSessions("traditionalization");
-      });
-    };
-    tc.on_toggle_ascii_punct = [&core_queue, &core_bridge]() {
-      core_queue.Enqueue([&core_bridge]() {
-        core_bridge.ToggleOptionAllSessions("ascii_punct");
-      });
-    };
-    tc.on_toggle_ai = [&core_queue, &core_bridge]() {
-      core_queue.Enqueue([&core_bridge]() {
-        const auto* api = core_bridge.management_api();
-        if (!api || !api->ai_get_status || !api->ai_set_enabled ||
-            !core_bridge.raw_core()) {
-          return;
-        }
-        SuzuAiStatus ai{};
-        SUZU_STRUCT_INIT(SuzuAiStatus, ai);
-        if (api->ai_get_status(core_bridge.raw_core(), &ai) != SUZU_OK) return;
-        const bool enable = (ai.state == SUZU_AI_DISABLED);
-        api->ai_set_enabled(core_bridge.raw_core(), enable);
-      });
-    };
-    tc.on_restore_ai = [&core_queue, &core_bridge]() {
-      core_queue.Enqueue([&core_bridge]() {
-        const auto* api = core_bridge.management_api();
-        if (api && api->ai_reset_breaker && core_bridge.raw_core()) {
-          api->ai_reset_breaker(core_bridge.raw_core());
-        }
-      });
-    };
-    tc.on_open_settings = [settings_exe]() {
-      ShellExecuteW(nullptr, L"open", settings_exe.c_str(), nullptr, nullptr,
-                    SW_SHOWNORMAL);
-    };
-    tc.on_deploy = [&core_queue, &core_bridge]() {
-      RunOnCoreQueue(core_queue, [&]() {
-        if (const auto* api = core_bridge.management_api();
-            api && api->deploy && core_bridge.raw_core()) {
-          api->deploy(core_bridge.raw_core(), true);
-        }
-      });
-    };
-    tc.on_sync = [&core_queue, &dispatcher]() {
-      RunOnCoreQueue(core_queue, [&]() { dispatcher.TriggerSyncUserData(); });
-    };
-    tc.on_notification_click = [settings_exe]() {
-      ShellExecuteW(nullptr, L"open", settings_exe.c_str(), L"--show-update", nullptr,
-                    SW_SHOWNORMAL);
-    };
-    tc.on_open_user_dir = [user_dir_w]() {
-      ShellExecuteW(nullptr, L"open", user_dir_w.c_str(), nullptr, nullptr,
-                    SW_SHOWNORMAL);
-    };
     // 关机、重启、注销：GUI 进程收不到控制台事件，只有托盘窗口能收到
     // WM_ENDSESSION。先标记计划退出（之后被系统结束也不算 AI 崩溃），
     // 再请服务正常退出并等它把用户词库写完，最多等 4 秒。
-    tc.on_session_end = [&core_bridge]() {
-      std::fprintf(stderr, "[suzu_server] stage=exit reason=session_end\n");
-      std::fflush(stderr);
-      core_bridge.MarkPlannedExit();
-      RequestStopAll();
-      if (g_shutdown_done != nullptr) {
-        WaitForSingleObject(g_shutdown_done, 4000);
-      }
-    };
-    tray_icon.Start(std::move(tc));
+    tray_icon.Start(BuildTrayCallbacks(
+        core_queue, core_bridge, dispatcher, settings_exe, core_user_dir,
+        [&core_bridge]() {
+          ServerLog("stage=exit reason=session_end");
+          core_bridge.MarkPlannedExit();
+          RequestStopAll();
+          if (g_shutdown_done != nullptr) {
+            WaitForSingleObject(g_shutdown_done, 4000);
+          }
+        }));
     // 低频更新提醒：只由持有用户数据的实例做，另一个登录会话的只读实例不重复提醒
     if (is_writer) {
       update_timer.Start(settings_exe, dirs.state + L"\\update_state.hardened.json",
@@ -1116,7 +1099,7 @@ int RunServerMain(int argc, wchar_t** argv) {
   }
 
   // Shutdown order: connections stopped & sessions destroyed -> destroy core -> stop queue.
-  RunOnCoreQueue(core_queue, [&]() { core_bridge.Shutdown(); });
+  RunOnCoreQueue(core_queue, "core.shutdown", [&]() { core_bridge.Shutdown(); });
   core_queue.Stop();
   // 托盘最后停：关机时托盘线程正在 WM_ENDSESSION 里等收尾完成。
   if (g_shutdown_done != nullptr) {
@@ -1133,15 +1116,13 @@ int RunServerMain(int argc, wchar_t** argv) {
 
   const bool ok = (input_status == TransportStatus::kOk &&
                    control_status == TransportStatus::kOk);
-  std::fprintf(stderr,
-               "[suzu_server] stage=shutdown instance=%s status=%s input=%.*s "
-               "control=%.*s\n",
+  ServerLog("stage=shutdown instance=%s status=%s input=%.*s "
+               "control=%.*s",
                instance_id.c_str(), ok ? "ok" : "failed",
                static_cast<int>(TransportStatusName(input_status).size()),
                TransportStatusName(input_status).data(),
                static_cast<int>(TransportStatusName(control_status).size()),
                TransportStatusName(control_status).data());
-  std::fflush(stderr);
   return ok ? 0 : 1;
 }
 

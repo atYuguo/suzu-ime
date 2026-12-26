@@ -25,6 +25,7 @@
 #else
 #include <unistd.h>
 #if defined(__APPLE__)
+#include <libproc.h>
 #include <mach/mach.h>
 #endif
 #endif
@@ -118,13 +119,10 @@ inline int self_threads() {
     CloseHandle(snap);
     return n;
 #elif defined(__APPLE__)
-    std::string cmd = "ps -M -p " + std::to_string(getpid()) + " | tail -n +2 | wc -l";
-    FILE * f = popen(cmd.c_str(), "r");
-    if (!f) return -1;
-    int v = -1;
-    if (std::fscanf(f, "%d", &v) != 1) v = -1;
-    pclose(f);
-    return v;
+    // 直接读取本进程的线程数，不依赖 ps 及其在受限环境下的输出。
+    proc_taskinfo info{};
+    if (proc_pidinfo(getpid(), PROC_PIDTASKINFO, 0, &info, sizeof info) != sizeof info) return -1;
+    return info.pti_threadnum;
 #else
     int n = 0;
     std::error_code ec;

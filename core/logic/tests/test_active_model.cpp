@@ -86,6 +86,73 @@ TCASE("active_model") {
     CHECK_EQ(ai.applied.back().model_path.value_or(""), (models / "b.vocab.txt").string());
 }
 
+TCASE("managed_model_check") {
+    const auto root = t::fresh_dir("managed_model_check");
+    const auto ud = root / "user", lib = root / "models";
+    fs::create_directories(ud);
+    fs::create_directories(lib);
+    t::spit(lib / "x.gguf", "X");
+    t::spit(lib / "x.txt", "x");
+    write_active(ud, lib / "x.gguf", lib / "x.txt");
+    t::FakeHost host;
+    host.ud = ud.string();
+    host.sd = (root / "share").string();
+    RecordingBackend ai;
+    RerankProcessor::reset_globals();
+    shared().overrides.reset();
+    int checks = 0;
+    std::string expected = "X";
+    bool ready = false;
+    set_model_checks(nullptr, [&](const SessionHost & h, const std::string & key, const std::string & m, const std::string & v) {
+        ++checks;
+        CHECK_EQ(h.shared_dir(), host.sd);
+        CHECK_EQ(key, expected);
+        CHECK(fs::is_regular_file(m) && fs::is_regular_file(v));
+        return ready;
+    });
+    run_init(host, ai);
+    CHECK(ai.applied.back().model_path == "" && ai.applied.back().vocab_path == "");
+    run_init(host, ai);
+    CHECK_EQ(checks, 1);
+    expected = "PG200-" + std::string(40, 'a');
+    const auto dir = ud / ".suzu-models" / expected;
+    fs::create_directories(dir);
+    t::spit(dir / "suzu.gguf", "M");
+    t::spit(dir / "suzu.vocab.txt", "V");
+    t::spit(ud / ".suzu-models" / "selection", expected + "\n");
+    run_init(host, ai);
+    CHECK_EQ(checks, 2);
+    CHECK(ai.applied.back().model_path == "" && ai.applied.back().vocab_path == "");
+    ready = true;
+    RerankProcessor::reset_globals();
+    run_init(host, ai);
+    CHECK_EQ(checks, 3);
+    CHECK_EQ(ai.applied.back().model_path.value_or(""), ud.string() + "/.suzu-models/" + expected + "/suzu.gguf");
+    set_model_checks(nullptr, nullptr);
+}
+
+TCASE("hw_accel_hot_reload") {
+    const auto ud = t::fresh_dir("hw_accel_hot_reload");
+    t::FakeHost host;
+    host.ud = ud.string();
+    RecordingBackend ai;
+    RerankProcessor::reset_globals();
+    shared().overrides.reset();
+    SessionState state;
+    RerankProcessor proc(host, state, &ai);
+    proc.init();
+    CHECK(ai.applied.size() == 1 && ai.applied.back().hw_accel == false);
+    t::spit(ud / "suzu_settings.yaml", "patch:\n  \"suzu_ai/hw_accel\": true\n");
+    RuntimeOverrides::notify_changed();
+    proc.process_key({"a"});
+    CHECK(ai.applied.size() == 2 && ai.applied.back().hw_accel == true);
+    proc.process_key({"b"});
+    RuntimeOverrides::notify_changed();  // 内容没变时不重载
+    proc.process_key({"c"});
+    CHECK(ai.applied.size() == 2);
+    shared().overrides.reset();
+}
+
 // 组合推理（suzu_pleroma.yaml）：开启时模型 A 取代选中的模型并带上模型 B 与权重；只改权重时下一次按键就重新下发；
 // 关闭或文件不全时清掉模型 B，与原来的单模型相同
 TCASE("pleroma_config") {
@@ -195,12 +262,12 @@ TCASE("pleroma_load_check") {
 
     bool ready = false;
     std::string asked;
-    set_pleroma_check([&](const std::string & d, const RuntimeOverrides::Snapshot & snapshot) {
-        asked = d;
+    set_model_checks([&](const SessionHost & session, const RuntimeOverrides::Snapshot & snapshot) {
+        asked = session.user_dir();
         CHECK_EQ(snapshot.values.at("pleroma/vocab_a"), (lib / "a.vocab.txt").string());
         CHECK_EQ(snapshot.values.at("pleroma/vocab_b"), (lib / "b.vocab.txt").string());
         return ready;
-    });
+    }, nullptr);
     auto write_pl = [&](double w) {
         char wb[32];
         std::snprintf(wb, sizeof wb, "%.4f", w);
@@ -238,6 +305,6 @@ TCASE("pleroma_load_check") {
     CHECK_EQ(ai.applied.back().model_path.value_or(""), (lib / "x.gguf").string());
     CHECK_EQ(ai.applied.back().model_b_path.value_or("?"), std::string());
 
-    set_pleroma_check(nullptr);
+    set_model_checks(nullptr, nullptr);
     shared().overrides.reset();
 }

@@ -509,7 +509,7 @@ const char * kBuilt =
     "llm_rerank:\n"
     "  badge: \"◇\"\n"
     "  max_candidates: 12\n"
-    "  stage2: false\n"
+    "  generate: false\n"
     "  unified:\n"
     "    alpha: 0.05\n"
     "    top_gate: 2.5\n"
@@ -600,14 +600,13 @@ void test_fuzzy_settings() {
     spit(file, "patch:\n  \"llm_rerank/unified/stick\": 1.2\n");
     std::string errors;
     CHECK(read_settings(dir).find("\"llm_rerank/unified/fp\":false") != std::string::npos);
-    CHECK(read_settings(dir).find("\"suzu_ai/fuzzy_penalty\":3") != std::string::npos);
+    CHECK(read_settings(dir).find("suzu_ai/fuzzy_penalty") == std::string::npos);   // 不再列出，只兼容旧文件的读写
     spit(file, "patch:\n  \"llm_rerank/unified/fp\": 2\n  \"suzu_fuzzy/nl\": true\n  \"llm_rerank/unified/stick\": 1.2\n");
     CHECK(read_settings(dir).find("\"llm_rerank/unified/fp\":true") != std::string::npos);
     for (auto value : {"0", "0.5", "3"}) {
         CHECK_EQ(settings::write_json(dir.u8string(), std::string("{\"suzu_ai/fuzzy_penalty\":") + value + "}", &errors), SUZU_OK);
         CHECK(slurp(file).find(std::string("\"llm_rerank/unified/fp\": ") + value) != std::string::npos);
         CHECK(slurp(file).find("derive/^n/l/") != std::string::npos);
-        CHECK(read_settings(dir).find(std::string("\"suzu_ai/fuzzy_penalty\":") + value) != std::string::npos);
     }
     CHECK_EQ(settings::write_json(dir.u8string(), R"({"suzu_ai/fuzzy_penalty":-1})", &errors), SUZU_E_VALIDATION);
     for (int mask = 7; mask >= 0; --mask) {
@@ -637,12 +636,12 @@ void test_fuzzy_settings() {
     CHECK_EQ(settings::write_json(dir.u8string(), R"({"suzu_ai/fuzzy_penalty":0})", &errors), SUZU_OK);
     for (auto on : {"true", "false"}) {
         CHECK_EQ(settings::write_json(dir.u8string(), std::string("{\"llm_rerank/unified/fp\":") + on + "}", &errors), SUZU_OK);
-        CHECK(read_settings(dir).find("\"suzu_ai/fuzzy_penalty\":0") != std::string::npos);
+        CHECK(slurp(file).find("\"llm_rerank/unified/fp\": 0") != std::string::npos);
     }
     // 备份同时指定开关与扣分时，显式数值优先。随后恢复输入功能默认也保留小数。
     CHECK_EQ(settings::write_json(dir.u8string(), R"({"llm_rerank/unified/fp":true,"suzu_ai/fuzzy_penalty":1.5})", &errors), SUZU_OK);
     CHECK_EQ(settings::write_json(dir.u8string(), R"({"llm_rerank/unified/fp":false})", &errors), SUZU_OK);
-    CHECK(read_settings(dir).find("\"suzu_ai/fuzzy_penalty\":1.5") != std::string::npos);
+    CHECK(slurp(file).find("\"llm_rerank/unified/fp\": 1.5") != std::string::npos);
     // 扣分恰好为 2、开关关：仍读作关（旧版 fp==2 推断开关只用于没有 suzu_fuzzy/enabled 的旧文件）
     CHECK_EQ(settings::write_json(dir.u8string(), R"({"suzu_ai/fuzzy_penalty":2})", &errors), SUZU_OK);
     CHECK(read_settings(dir).find("\"llm_rerank/unified/fp\":false") != std::string::npos);
@@ -673,7 +672,6 @@ void test_android_settings_profile() {
     CHECK(j.find("\"llm_rerank/unified/stick\":1.8") != std::string::npos);
     CHECK(j.find("\"llm_rerank/typo\":false") != std::string::npos);
     CHECK(j.find("\"llm_rerank/unified/fp\":true") != std::string::npos);
-    CHECK(j.find("\"suzu_ai/fuzzy_penalty\":2") != std::string::npos);
     CHECK(j.find("\"suzu_fuzzy/nl\":true") != std::string::npos);
     CHECK(j.find("\"llm_rerank/long_sentence_keep\":4") != std::string::npos);
     // 自定扣分后切换开关不改回预设，音对随开关进出拼写规则
@@ -681,13 +679,12 @@ void test_android_settings_profile() {
     CHECK(slurp(file).find("derive/^n/l/") != std::string::npos);
     CHECK_EQ(write(R"({"llm_rerank/unified/fp":false})"), SUZU_OK);
     j = read();
-    CHECK(j.find("\"suzu_ai/fuzzy_penalty\":1.5") != std::string::npos);
+    CHECK(slurp(file).find("\"llm_rerank/unified/fp\": 1.5") != std::string::npos);
     CHECK(j.find("\"llm_rerank/unified/fp\":false") != std::string::npos);
     CHECK(slurp(file).find("speller/algebra/+") == std::string::npos);
     CHECK(j.find("\"llm_rerank/unified/stick\":1.8") != std::string::npos);
     CHECK_EQ(write(R"({"suzu_ai/fuzzy_penalty":3})"), SUZU_OK);
     CHECK_EQ(write(R"({"llm_rerank/unified/fp":true})"), SUZU_OK);
-    CHECK(read().find("\"suzu_ai/fuzzy_penalty\":2") != std::string::npos);
     CHECK(slurp(file).find("derive/^l/n/") != std::string::npos);
     // 核心热更新读的键：fp 是实际扣分，开关另存
     CHECK(slurp(file).find("\"llm_rerank/unified/fp\": 2") != std::string::npos);
@@ -705,7 +702,7 @@ void test_settings_write() {
     spit(dir / "rime_ice.custom.yaml", kCustom);
     std::string errors;
 
-    CHECK_EQ(settings::write_json(dir.u8string(), R"({"llm_rerank/unified/top_gate": 2, "recent_boost_filter/idx": 3, "llm_rerank/stage2": false, "llm_rerank/unified/alpha": 0.1234567})", &errors),
+    CHECK_EQ(settings::write_json(dir.u8string(), R"({"llm_rerank/unified/top_gate": 2, "recent_boost_filter/idx": 3, "llm_rerank/generate": false, "llm_rerank/unified/alpha": 0.1234567})", &errors),
              SUZU_OK);
     CHECK(errors.empty());
     CHECK_EQ(slurp(dir / "suzu_settings.yaml"),
@@ -714,7 +711,7 @@ void test_settings_write() {
                          "  \"llm_rerank/unified/top_gate\": 2.0\n"
                          "  \"llm_rerank/unified/alpha\": 0.123457\n"
                          "  \"recent_boost_filter/idx\": 3\n"
-                         "  \"llm_rerank/stage2\": false\n"));
+                         "  \"llm_rerank/generate\": false\n"));
     // 不再改动 rime_ice.custom.yaml（由方案 __patch 链直接引用 suzu_settings）
     CHECK_EQ(slurp(dir / "rime_ice.custom.yaml"), std::string(kCustom));
     CHECK(!fs::exists(dir / "rime_ice.custom.yaml.bak-before-settings"));
@@ -788,13 +785,13 @@ void test_settings_write() {
     // 校验失败：全部报出，什么都不写
     const std::string before = slurp(dir / "suzu_settings.yaml");
     CHECK_EQ(settings::write_json(dir.u8string(),
-                                  R"({"llm_rerank/unified/top_gate": 11, "llm_rerank/max_candidates": 3.5, "llm_rerank/stage2": 1,
+                                  R"({"llm_rerank/unified/top_gate": 11, "llm_rerank/max_candidates": 3.5, "llm_rerank/generate": 1,
                                       "recent_boost_filter/idx": "2", "bogus": 1, "llm_rerank/unified/fb": 1})",
                                   &errors),
              SUZU_E_VALIDATION);
     CHECK(errors.find(R"("llm_rerank/unified/top_gate":"首位门控 须在 0 到 10 之间")") != std::string::npos);
     CHECK(errors.find(R"("llm_rerank/max_candidates":"词语重排候选数 须为整数")") != std::string::npos);
-    CHECK(errors.find(R"("llm_rerank/stage2":"长句嵌套推理 须为开或关")") != std::string::npos);
+    CHECK(errors.find(R"("llm_rerank/generate":"AI 候选生成 须为开或关")") != std::string::npos);
     CHECK(errors.find(R"("recent_boost_filter/idx":"提升到第几位 须为数字")") != std::string::npos);
     CHECK(errors.find(R"("bogus":"未知设置：bogus")") != std::string::npos);
     CHECK(errors.find("unified/fb") == std::string::npos);
@@ -817,6 +814,10 @@ void test_pleroma() {
     CHECK(out.find(R"("enabled":false)") != std::string::npos);
 
     fs::create_directories(ud / "pleroma");
+    spit(ud / "pleroma" / "library.json", R"({"models":[{"id":"local","file":"a.gguf","vocab":"a.txt"}]})");
+    CHECK_EQ(pleroma::library_json(ud.u8string(), (ud / "missing.json").u8string(), "", &out), SUZU_OK);
+    CHECK(out.find(R"("error":"library_missing")") != std::string::npos);
+    CHECK(out.find(R"("id":"local")") == std::string::npos);
     spit(ud / "pleroma" / "a.gguf", "x");
     spit(ud / "pleroma" / "a.vocab.txt", "x");
     spit(ud / "pleroma" / "b.gguf", "x");
@@ -960,7 +961,9 @@ void test_pleroma_assets() {
     {"id": "pg200", "title": "Suzu-UER6-PG200", "note": "6 层通用模型", "file": "pg200.gguf", "vocab": "pg200.vocab.txt",
      "repo": "r", "revision": "v", "sha256": ")" + pg_sha + R"(", "size": 13, "vocab_sha256": ")" + pv_sha + R"(", "vocab_size": 9},
     {"id": "sophia", "title": "Suzu-Pleroma-Sophia", "note": "通用模型（日常口语）", "file": "sophia.gguf", "vocab": "p.vocab.txt", "vocab_remote": "p.vocab.txt",
-     "repo": "r2", "revision": "v2", "sha256": "", "size": 5, "requires": ["diff_attn"]},
+     "repo": "r2", "revision": "v2", "sha256": "a8006d970f8f7a4bc226ddbed75996bf3082094152ba4ab794b013a0b011cc7e", "size": 5,
+     "vocab_sha256": "fd6641673e7f3bf6e80e4bc5401fcb2821a1e117206c8e1c65cef23a58dc37ff", "vocab_size": 2, "requires": ["diff_attn"]},
+    {"id": "unverified", "file": "sophia.gguf", "vocab": "p.vocab.txt", "size": 5, "vocab_size": 2},
     {"id": "future", "title": "新架构", "file": "f.gguf", "vocab": "p.vocab.txt", "requires": ["diff_attn", "warp_drive"]}
   ],
   "presets": [{"id": "general", "name": "综合增强", "title": "综合增强：PG200 40% + Sophia 60%", "a": "pg200", "b": "sophia", "weight_a": 0.4},
@@ -976,9 +979,10 @@ void test_pleroma_assets() {
     CHECK(out.find(R"("available":true,"owned":false)") != std::string::npos);
     CHECK(out.find(R"("vocab_remote":"p.vocab.txt")") != std::string::npos);
     CHECK(out.find(R"("id":"future")") == std::string::npos);   // 本核心不支持的特性：不列出
+    CHECK(out.find(R"("id":"unverified")") == std::string::npos);
     CHECK(out.find(R"("name":"综合增强","a":"pg200","b":"sophia","weight_a":0.4,"id":"general")") != std::string::npos);
     CHECK(out.find(R"("id":"nope")") == std::string::npos);     // 引用了不列出的模型的组合也去掉
-    CHECK(fs::exists(ud / "pleroma" / ".asset_hashes"));          // 算过的哈希有缓存
+    CHECK(!fs::exists(ud / "pleroma" / ".asset_hashes"));         // 不把校验结果和本地绝对路径写入用户文件
     // 哈希不一致的文件不认
     spit(mdir / "other.gguf", "PG200-WEIGHTX");
     CHECK_EQ(pleroma::library_json(ud.u8string(), cat, md, &out), SUZU_OK);
@@ -1087,6 +1091,17 @@ void test_pleroma_asset_integrity() {
     spit(lib / "a.gguf", "AAAA");
     CHECK(available("a"));
 
+    // 即便还原修改时间、伪造旧版的磁盘缓存，也不能复用同名同大小的错误权重。
+    const auto stamp = fs::last_write_time(lib / "a.gguf");
+    spit(lib / "a.gguf", "AAAX");
+    fs::last_write_time(lib / "a.gguf", stamp);
+    spit(lib / ".asset_hashes", a_sha + "\t4\t" + std::to_string(static_cast<long long>(stamp.time_since_epoch().count())) +
+                                 "\t" + (lib / "a.gguf").generic_u8string() + "\n");
+    CHECK(!available("a") && available("b"));
+    CHECK_EQ(pleroma::write_json(ud.u8string(), cat, md, enable, &errors), SUZU_E_VALIDATION);
+    spit(lib / "a.gguf", "AAAA");
+    CHECK(available("a"));
+
     // 共享词表同体积损坏：用它的两个模型都不可启用
     spit(lib / "s.vocab.txt", "xy\n");
     CHECK(!available("a") && !available("b"));
@@ -1130,7 +1145,7 @@ void test_pleroma_load_check() {
   ]
 })");
     const std::string cat = (share / "pleroma.json").u8string(), md = (root / "无").u8string();
-    // 输入法进程里没有名录：只凭用户目录判断（与 read_json 单参数版、运行时的加载检查相同）
+    // 对比显式指定随包名录与只凭用户目录的本地接口。
     const auto planned = [&](bool with_catalog) {
         if (with_catalog) CHECK_EQ(pleroma::read_json(ud.u8string(), cat, md, &out), SUZU_OK);
         else CHECK_EQ(pleroma::read_json(ud.u8string(), &out), SUZU_OK);
@@ -1147,9 +1162,23 @@ void test_pleroma_load_check() {
     const auto enabled_snapshot =
         suzu::logic::RuntimeOverrides::parse_patch_yaml(slurp(ud / "suzu_pleroma.yaml"));
 
+    // 已保存的选择必须同时带上两份权重的摘要，加载前也要核对。
+    CHECK(enabled_snapshot.at("pleroma/model_a_sha256") == a_sha);
+    CHECK(enabled_snapshot.at("pleroma/model_b_sha256") == b_sha);
+    spit(ud / "suzu_pleroma_status.json", R"({"state":"ready","planned":"fused"})");
+    spit(lib / "a.gguf", "XAAX");
+    CHECK(!planned(true) && !planned(false));
+    CHECK(out.find(R"("status":{"state":"failed")") != std::string::npos);
+    CHECK(out.find(R"("state":"ready")") == std::string::npos);
+    CHECK(!pleroma::load_ready(ud.u8string(), enabled_snapshot));
+    CHECK(selection_kept());
+    spit(lib / "a.gguf", "AAAA");
+    CHECK(planned(true) && planned(false));
+
     // 词表换成同体积的坏文件：文件还在、大小也对，但不能加载
     spit(lib / "s.vocab.txt", "xy\n");
     CHECK(!planned(true));
+    CHECK(out.find(R"("status":{"state":"failed")") != std::string::npos);
     CHECK(!planned(false));
     CHECK(!pleroma::load_ready(ud.u8string()));
     CHECK(!pleroma::load_ready(ud.u8string(), enabled_snapshot));
@@ -1175,6 +1204,13 @@ void test_pleroma_load_check() {
     CHECK(!pleroma::load_ready(ud.u8string()));
     // 磁盘上的选择已变化，运行时检查仍应按传入的快照判断。
     CHECK(pleroma::load_ready(ud.u8string(), enabled_snapshot));
+    CHECK(pleroma::load_ready(ud.u8string(), enabled_snapshot, cat));
+    CHECK(!pleroma::load_ready(ud.u8string(), enabled_snapshot, md));
+    CHECK_EQ(pleroma::read_json(ud.u8string(), md, md, &out), SUZU_OK);
+    CHECK(out.find(R"("load":null)") != std::string::npos);
+    auto unknown = enabled_snapshot;
+    unknown["pleroma/id_b"] = "unknown";
+    CHECK(!pleroma::load_ready(ud.u8string(), unknown, cat));
 
     // 旧版选择有名录时立即校验；读取不写选择文件，显式保存后无名录也能校验。
     const std::string a = (lib / "a.gguf").generic_u8string(), b = (lib / "b.gguf").generic_u8string(),
@@ -1182,7 +1218,20 @@ void test_pleroma_load_check() {
     spit(ud / "suzu_pleroma.yaml", "patch:\n  \"pleroma/enabled\": true\n  \"pleroma/id_a\": \"a\"\n  \"pleroma/id_b\": \"b\"\n"
                                    "  \"pleroma/model_a\": \"" + a + "\"\n  \"pleroma/vocab_a\": \"" + v + "\"\n"
                                    "  \"pleroma/model_b\": \"" + b + "\"\n  \"pleroma/vocab_b\": \"" + v + "\"\n");
+    auto legacy = suzu::logic::RuntimeOverrides::parse_patch_yaml(slurp(ud / "suzu_pleroma.yaml"));
+    CHECK(pleroma::load_ready(ud.u8string(), legacy, cat));
+    spit(lib / "a.gguf", "BAAA");
+    CHECK(!pleroma::load_ready(ud.u8string(), legacy, cat));
+    CHECK(!planned(true));
+    std::string bad_sha;
+    CHECK(models::sha256_file((lib / "a.gguf").u8string(), &bad_sha));
+    legacy["pleroma/model_a_sha256"] = bad_sha;
+    legacy["pleroma/model_a_size"] = "4";
+    CHECK(!pleroma::load_ready(ud.u8string(), legacy, cat));
+    spit(lib / "a.gguf", "AAAA");
+    CHECK(pleroma::load_ready(ud.u8string(), legacy, cat));
     spit(lib / "s.vocab.txt", "xy\n");
+    CHECK(!pleroma::load_ready(ud.u8string(), legacy, cat));
     CHECK(planned(false));
     CHECK(!planned(true));
     CHECK(planned(false));
@@ -1565,9 +1614,7 @@ void test_user_dicts() {
     CHECK(slurp(user / "suzu_ud_1.dict.yaml").find("\nname: suzu_ud_1\n") != std::string::npos);
     CHECK(slurp(user / "suzu_dicts.yaml").find("[suzu_ud_1]") != std::string::npos);
     CHECK(!install_next(U, &p));   // 已有 pending
-    std::string why;
-    CHECK(!check_artifact(U, p, &why) && why == "table_missing");
-    CHECK(rollback_pending(U, why));
+    CHECK(rollback_pending(U, "lookup_failed"));
     CHECK(!is_file(user / "suzu_ud_1.dict.yaml"));
     CHECK(slurp(user / "suzu_dicts.yaml").find("[]") != std::string::npos);
     CHECK_EQ(kv_value(R / "status.txt", "state"), std::string("failed"));
@@ -1578,22 +1625,19 @@ void test_user_dicts() {
     CHECK(update(U, S, id1, "{\"name\":\"改名\"}", &out) == SUZU_OK);   // 用户改动
     CHECK(install_next(U, &p));
     CHECK_EQ(p.gen, (int64_t)2);
-    // 产物齐了（本次构建、表头正确）→ 切换
-    fs::create_directories(user / "build");
-    spit(user / "build" / "suzu_ud_2.table.bin", std::string("Rime::Table/4.0") + std::string(100, '\0'));
-    CHECK(check_artifact(U, p, &why));
+    // 验证通过 → 切换
     commit_pending(U);
     CHECK_EQ(kv_value(R / "active.txt", "pack"), std::string("suzu_ud_2"));
     CHECK_EQ(kv_value(R / "active.txt", "user_entries"), kv_value(R / "active.txt", "entries"));
     CHECK_EQ(suzu::active_user_dict_pack(U), std::string("suzu_ud_2"));
     CHECK(!install_next(U, &p));   // 没变化
-    // 表头不对也算失败
+    // 换成新的一份没通过：退回正在用的那份，旧引擎留下的编译产物一并删掉
+    fs::create_directories(user / "build");
     CHECK(update(U, S, id2, "{\"enabled\":false}", &out) == SUZU_OK);
     CHECK(install_next(U, &p));
     CHECK(p.pack == "suzu_ud_3" && p.prev_pack == "suzu_ud_2");
     spit(user / "build" / "suzu_ud_3.table.bin", std::string(100, 'x'));
-    CHECK(!check_artifact(U, p, &why) && why == "table_bad_header");
-    CHECK(rollback_pending(U, why));
+    CHECK(rollback_pending(U, "lookup_failed"));
     CHECK(slurp(user / "suzu_dicts.yaml").find("[suzu_ud_2]") != std::string::npos);
     CHECK(is_file(user / "suzu_ud_2.dict.yaml") && !is_file(user / "build" / "suzu_ud_3.table.bin"));
     // 重新启用：合并结果与生效的那份相同，不重装
@@ -1610,7 +1654,6 @@ void test_user_dicts() {
     CHECK(!fs::exists(R / id1));
     CHECK(install_next(U, &p));
     CHECK(p.pack.empty() && p.prev_pack == "suzu_ud_2");
-    CHECK(check_artifact(U, p, &why));
     commit_pending(U);
     CHECK(!is_file(user / "suzu_ud_2.dict.yaml"));
     CHECK(suzu::active_user_dict_pack(U).empty());
@@ -1643,6 +1686,7 @@ void test_user_dicts() {
     CHECK(has_line(next, "行星\thang xing\t9") && next.find("星宫荔枝") == std::string::npos);
     CHECK_EQ(slurp(R / "enabled.txt"), std::string("colloquial\n"));
     // 换用别的词库包：原权重按节点表换算，重新合并后生效
+    std::string why;
     set_source_weight_map({{0, 0}, {9, 900}, {100, 1000}});
     CHECK(compose(U, S, &why) == SUZU_OK);
     CHECK(has_line(slurp(R / "next.dict.yaml"), "行星\thang xing\t900"));
@@ -1886,6 +1930,11 @@ int run_all_tests(const fs::path & root, const std::string & only = std::string(
         CHECK(suzu::input::models::sha256_file(staged_model.u8string(), &model_sha, &model_sz));
         CHECK(suzu::input::models::sha256_file(staged_vocab.u8string(), &vocab_sha, &vocab_sz));
         CHECK_EQ(model_sha.size(), (size_t)64);
+        CHECK_EQ(model_sha, "ccc96f865a6776e98c1840a4a6bed4913ac5d45c8c84df9c07c35dec0049a454");
+        std::string digest;
+        spit(stage_dir / "multi-block", std::string(1000000, 'a'));
+        CHECK(models::sha256_file((stage_dir / "multi-block").u8string(), &digest));
+        CHECK_EQ(digest, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
 
         fs::path catalog = d / "models.json";
         {
@@ -1901,6 +1950,12 @@ int run_all_tests(const fs::path & root, const std::string & only = std::string(
         fs::path bad_model = stage_dir / "bad.gguf";
         { std::ofstream(bad_model, std::ios::binary) << "suzu-test-model-payload-99999"; }
         std::string err_json;
+        const auto incomplete = d / "incomplete.json";
+        spit(incomplete, R"({"models":[{"id":"TEST1","file":"test1.gguf","size":29,"vocab_size":26}]})");
+        CHECK_EQ(models::install_staged(incomplete.u8string(), "TEST1", staged_model.u8string(), staged_vocab.u8string(),
+                                        models_dir.u8string(), user_dir.u8string(), &err_json), SUZU_E_VALIDATION);
+        CHECK(err_json.find("catalog_invalid") != std::string::npos);
+        CHECK(fs::is_empty(models_dir));
         CHECK_EQ(suzu::input::models::install_staged(
                      catalog.u8string(), "TEST1", bad_model.u8string(), staged_vocab.u8string(),
                      models_dir.u8string(), user_dir.u8string(), &err_json),
@@ -1959,6 +2014,29 @@ int run_all_tests(const fs::path & root, const std::string & only = std::string(
                  SUZU_OK);
         CHECK(list_json.find("\"installed\":true") != std::string::npos);
         CHECK(list_json.find("\"active\":true") != std::string::npos);
+
+        const auto loadable = [&](const std::string & key) {
+            return models::managed_ready(catalog.u8string(), key, installed_model.u8string(), installed_vocab.u8string());
+        };
+        CHECK(loadable("TEST1") && loadable("TEST1-abc"));
+        CHECK(!loadable("TEST2") && !loadable("TEST1-def"));
+        spit(installed_vocab, "vocab-line-2\nvocab-line-1\n");
+        CHECK(!loadable("TEST1"));
+        spit(installed_vocab, slurp(staged_vocab));
+        CHECK(loadable("TEST1"));
+        // 模型被同长度内容替换后，列表不再认作已安装，不能复用或激活。
+        const auto stamp = fs::last_write_time(installed_model);
+        spit(installed_model, slurp(bad_model));
+        fs::last_write_time(installed_model, stamp);
+        CHECK(!loadable("TEST1") && !loadable("TEST1-abc"));
+        CHECK_EQ(suzu::input::models::catalog_json(
+                     catalog.u8string(), models_dir.u8string(), user_dir.u8string(), &list_json),
+                 SUZU_OK);
+        CHECK(list_json.find("\"installed\":false") != std::string::npos);
+        CHECK_EQ(suzu::input::models::activate(catalog.u8string(), "TEST1", models_dir.u8string(),
+                     user_dir.u8string(), &err_json), SUZU_E_VALIDATION);
+        CHECK(err_json.find("model_corrupted") != std::string::npos);
+        spit(installed_model, slurp(staged_model));
 
         // 删除：正在使用的不删；换掉激活模型后删得掉，再删一次也成功；名录里没有的报找不到
         err_json.clear();

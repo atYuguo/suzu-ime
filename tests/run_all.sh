@@ -3,17 +3,27 @@
 # 用法：tests/run_all.sh <构建目录> <suzu.gguf> <suzu.vocab.txt> [--quick] [--serial | --parallel]
 #   路径可以是相对路径（相对于当前目录），脚本会先转成绝对路径并检查文件存在。
 #   <构建目录>：core/ 的 CMake 构建目录，用 -DSUZU_BUILD_TOOLS=ON 构建，需要 suzu_engine_test 与 suzu_parity_cases；
-#     有 rimellmd 时一并测守护进程（只在 Linux 上构建）
+#     有 suzud 时一并测守护进程（只在 Linux 上构建）
 #   --quick：跳过守护进程的破坏性测试
 #   --serial / --parallel：三组测试依次或并行运行。引擎测试、留出集对照、守护进程测试互不依赖，各用各的进程、端口与临时目录；
 #   默认在 6 核及以上的机器上并行，核数更少时依次运行（CPU 不够时，计时检查会因为超时而失败）。
 #   每个测试后面的括号是它的耗时。引擎测试组里有计时检查，组内始终依次运行。
+#   同时设置 SUZU_TEST_MODEL_B 和 SUZU_TEST_VOCAB_B 时加测组合推理，SUZU_TEST_LEXICON 可指向 cn_dicts。
 #   业务层、方案工具与管线的单测不需要模型，见 tests/README.md。
 set -u
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 [[ $# -ge 3 ]] || { sed -n 3,9p "$0"; exit 64; }
 abspath() { [[ -e "$1" ]] || { echo "找不到 $1" >&2; exit 2; }; (cd "$(dirname "$1")" && echo "$(pwd -W 2>/dev/null || pwd)/$(basename "$1")"); }   # Git Bash: C:/...
-B="$(abspath "$1")"; MODEL="$(abspath "$2")"; VOCAB="$(abspath "$3")"; shift 3
+B="$(abspath "$1")" || exit 2
+MODEL="$(abspath "$2")" || exit 2
+VOCAB="$(abspath "$3")" || exit 2
+shift 3
+if [[ -n "${SUZU_TEST_MODEL_B:-}" || -n "${SUZU_TEST_VOCAB_B:-}" ]]; then
+  [[ -n "${SUZU_TEST_MODEL_B:-}" && -n "${SUZU_TEST_VOCAB_B:-}" ]] || { echo "组合测试需同时指定模型 B 与对应词表" >&2; exit 2; }
+  SUZU_TEST_MODEL_B="$(abspath "$SUZU_TEST_MODEL_B")" || exit 2
+  SUZU_TEST_VOCAB_B="$(abspath "$SUZU_TEST_VOCAB_B")" || exit 2
+  if [[ -n "${SUZU_TEST_LEXICON:-}" ]]; then SUZU_TEST_LEXICON="$(abspath "$SUZU_TEST_LEXICON")" || exit 2; fi
+fi
 EXE=""; [[ -f "$B/suzu_engine_test.exe" ]] && EXE=".exe"
 ET="$B/suzu_engine_test$EXE"
 [[ -x "$ET" ]] || { echo "$B 里没有 suzu_engine_test：用 -DSUZU_BUILD_TOOLS=ON 构建（见 core/README.md）"; exit 2; }
@@ -53,6 +63,7 @@ engine_tests() {
   for c in gen ctx_miss idle race loading reinit toggles exit_wait exit_window; do
     run "engine $c" "$ET" "$c" "$MODEL" "$VOCAB" "$T/e_$c"
   done
+  if [[ -n "${SUZU_TEST_MODEL_B:-}" ]]; then run "engine fusion" "$ET" fusion "$MODEL" "$VOCAB" "$T/fusion"; fi
 }
 # 第二组：留出集与固定基准逐题核对（首选一致率不低于 99.9%），按权重的 sha256 前 16 位挑基准。
 # 新增模型或有意改动打分时重新生成基准（见 tests/README.md），并在这里登记
@@ -72,9 +83,11 @@ parity() {
   [[ -n "$PARITY_BASE" ]] || { echo "skip  holdout parity（没有 sha256 前缀 ${sha} 的基准）"; return; }
   [[ -f "$REF/cases.tsv" && -f "$REF/$PARITY_BASE" ]] || { echo "skip  holdout parity（${REF} 里没有 cases.tsv 或 ${PARITY_BASE}）"; return; }
   local t0=$SECONDS
-  "$B/suzu_parity_cases$EXE" "$MODEL" "$VOCAB" "$REF/cases.tsv" "$T/parity.tsv" 2 >/dev/null 2>&1
+  if ! "$B/suzu_parity_cases$EXE" "$MODEL" "$VOCAB" "$REF/cases.tsv" "$T/parity.tsv" 2 >/dev/null 2>&1; then
+    echo "FAIL  holdout parity（打分失败）"; echo parity >> "$T/failed"; return
+  fi
   local line pct
-  line="$(python3 -I parity/compare.py "$REF/$PARITY_BASE" "$T/parity.tsv" | grep "top-1 agreement")"
+  line="$(python3 -I parity/compare.py "$REF/$PARITY_BASE" "$T/parity.tsv" --require-all | grep "top-1 agreement")"
   pct="$(sed -E 's/.*= ([0-9.]+)%.*/\1/' <<<"$line")"
   if python3 -c "import sys; sys.exit(0 if float('${pct:-0}') >= 99.9 else 1)"; then echo "ok    holdout parity ($line, $((SECONDS - t0))s)"
   else echo "FAIL  holdout parity ($line)"; echo parity >> "$T/failed"; fi
@@ -82,12 +95,12 @@ parity() {
 
 # 第三组：守护进程（主机构建）
 daemon_tests() {
-  [[ -x "$B/rimellmd" ]] || { echo "skip  test_daemon.py（构建目录里没有 rimellmd）"; return; }
+  [[ -x "$B/suzud" ]] || { echo "skip  test_daemon.py（构建目录里没有 suzud）"; return; }
   local chaos="--chaos"; [[ $QUICK -eq 1 ]] && chaos=""
-  run "test_daemon.py --host $chaos" python3 -I daemon/test_daemon.py --host "$B/rimellmd" "$MODEL" "$VOCAB" $chaos
+  run "test_daemon.py --host $chaos" python3 -I daemon/test_daemon.py --host "$B/suzud" "$MODEL" "$VOCAB" $chaos
   # 嵌入方式（Android 应用自己的推理服务走的路径）
-  if [[ -x "$B/rimellm_embedded" ]]; then run "test_embedded.py" python3 -I daemon/test_embedded.py "$B/rimellm_embedded" "$MODEL" "$VOCAB"
-  else echo "skip  test_embedded.py（构建目录里没有 rimellm_embedded）"; fi
+  if [[ -x "$B/suzu_ai_embedded" ]]; then run "test_embedded.py" python3 -I daemon/test_embedded.py "$B/suzu_ai_embedded" "$MODEL" "$VOCAB"
+  else echo "skip  test_embedded.py（构建目录里没有 suzu_ai_embedded）"; fi
 }
 
 cd "$REPO/tests"

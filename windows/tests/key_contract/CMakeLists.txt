@@ -10,10 +10,12 @@ set(_tip "${CMAKE_CURRENT_SOURCE_DIR}/../../SuzuTIP")
 
 add_executable(suzu_win_key_contract_test
   key_contract_test.cpp
+  ../../../input-core/src/util/json_lite.cpp
+  ${_srv}/src/appearance_store.cpp
   ${_srv}/src/core_bridge.cpp
   ${_tip}/src/key_flow.cpp
   ${_tip}/src/key_translator.cpp
-  # 进程代码页设为 UTF-8：librime 按系统代码页解释路径
+  # 进程代码页设为 UTF-8：核心与 llama.cpp 用窄字符路径
   ../../../input-core/cmake/utf8_codepage.manifest
 )
 target_compile_features(suzu_win_key_contract_test PRIVATE cxx_std_17)
@@ -22,11 +24,13 @@ target_include_directories(suzu_win_key_contract_test
     "${_srv}/src"
     "${_tip}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../input-core/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../input-core/src"
 )
 target_link_libraries(suzu_win_key_contract_test
   PRIVATE
     suzu_win_pipe
     suzu_win_protocol
+    suzu_render_core
     user32
 )
 if(MSVC)

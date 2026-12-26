@@ -11,7 +11,7 @@ internal static class AccessSwitch
         bool binding = false;
         if (feature == HardenedAccess.Feature.Internet)
         {
-            // 在“状态与诊断”上方打开向导时，同步向导里给出的授权。
+            // 在“高级与诊断”上方打开向导时，同步向导里给出的授权。
             void Refresh(bool enabled)
             {
                 binding = true;

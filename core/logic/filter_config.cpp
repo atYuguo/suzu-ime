@@ -27,11 +27,7 @@ FilterConfig FilterConfig::load(const ConfigReader & sc) {
     if (auto v = sc.get_int("llm_rerank/sentence_max_candidates")) c.sentence_max_candidates = *v;
     if (auto v = number(sc, "llm_rerank/fuzzy_penalty")) c.fuzzy_penalty = std::max(0.0, *v);
     if (auto v = sc.get_int("llm_rerank/scan_limit")) c.scan_limit = *v;
-    if (auto v = sc.get_bool("llm_rerank/stage2")) c.stage2 = *v;
-    if (auto v = sc.get_int("llm_rerank/stage2_context_chars")) c.stage2_context_chars = *v;
-    if (auto v = sc.get_int("llm_rerank/stage2_min_rest")) c.stage2_min_rest = *v;
     if (auto v = sc.get_string("llm_rerank/badge")) c.badge = *v;
-    if (auto v = sc.get_string("llm_rerank/badge2")) c.badge2 = *v;
     if (auto v = sc.get_bool("llm_rerank/badge_dim")) c.badge_dim = *v;
     if (auto v = sc.get_bool("llm_rerank/generate")) c.generate = *v;
     if (auto v = sc.get_int("llm_rerank/gen_k")) c.gen_k = std::max(1, *v);
@@ -66,6 +62,7 @@ FilterConfig FilterConfig::load(const ConfigReader & sc) {
     }
     if (auto v = sc.get_bool("llm_rerank/typo")) c.typo = *v;
     if (auto v = sc.get_double("llm_rerank/typo_threshold")) c.typo_threshold = *v;
+    if (auto v = sc.get_double("llm_rerank/typo_first")) c.typo_first = *v;
     if (auto v = sc.get_int("llm_rerank/typo_budget_ms")) c.typo_budget_ms = std::max(1, *v);
     if (auto v = sc.get_int("llm_rerank/typo_min_chars")) c.typo_min_chars = std::max(2, *v);
     if (auto v = sc.get_int("llm_rerank/typo_keep")) c.typo_keep = std::max(0, std::min(30, *v));
@@ -74,9 +71,8 @@ FilterConfig FilterConfig::load(const ConfigReader & sc) {
     if (auto v = sc.get_bool("llm_rerank/mixed_lower_base")) c.mixed_lower_base = *v;
     if (auto v = sc.get_double("llm_rerank/mixed_lower_extra")) c.mixed_opts.lower_extra = *v;
     if (auto v = sc.get_int("llm_rerank/mixed_ctx_mode")) c.mixed_opts.ctx_mode = *v;
-    for (const auto & k : UnifiedParams::names()) {
-        if (auto v = sc.get_double("llm_rerank/unified/" + k); v && !std::isnan(*v)) c.uni.set(k, *v);
-    }
+    for (const auto & f : UnifiedParams::fields())
+        if (auto v = sc.get_double(std::string("llm_rerank/unified/") + f.name); v && !std::isnan(*v)) c.uni.*f.at = *v;
     if (auto v = sc.get_bool("llm_rerank/debug_latency")) c.debug_latency = *v;
     return c;
 }

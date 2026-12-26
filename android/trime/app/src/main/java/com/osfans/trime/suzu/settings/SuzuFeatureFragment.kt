@@ -102,7 +102,7 @@ abstract class FeatureSettingsFragment(private val inputPage: Boolean) : Padding
                     }
                 }
             addPreference(aiSwitch)
-            addFeatures(Feature.Stage2, Feature.Generate)
+            addFeatures(Feature.Generate)
             // 长句后台补算：方案配置 llm_rerank/lattice_async，与桌面设置页同一个键，存在 suzu_rank.yaml，运行时热更新
             latticeAsyncSwitch =
                 SwitchPreferenceCompat(ctx).apply {
@@ -140,6 +140,7 @@ abstract class FeatureSettingsFragment(private val inputPage: Boolean) : Padding
                 current = { RankSettings.loadAll()[info.key] ?: info.meta.def },
                 save = { v ->
                     runCatching { RankSettings.saveAll(mapOf(info.key to v)) }
+                        .onSuccess { SettingsDeploy.fuzzy.request() }
                         .onFailure { ctx.toast(ctx.getString(R.string.suzu_save_failed, it.message)) }
                 },
                 deploy = {
@@ -155,6 +156,7 @@ abstract class FeatureSettingsFragment(private val inputPage: Boolean) : Padding
                 },
                 saveT9 = { on ->
                     runCatching { RankSettings.saveAll(mapOf(ShuangpinPrefs.KEY_T9 to if (on) 1.0 else 0.0)) }
+                        .onSuccess { SettingsDeploy.fuzzy.request() }
                         .onFailure { ctx.toast(ctx.getString(R.string.suzu_save_failed, it.message)) }
                 },
                 rawInfo = RankSettings.fields.firstOrNull { it.key == ShuangpinPrefs.KEY_RAW },

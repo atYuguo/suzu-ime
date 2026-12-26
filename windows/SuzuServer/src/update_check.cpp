@@ -1,4 +1,5 @@
 #include "update_check.h"
+#include "server_log.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -6,6 +7,7 @@
 #include <windows.h>
 
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <utility>
@@ -28,6 +30,12 @@ std::wstring Utf8ToWide(const std::string& s) {
 }
 
 }  // namespace
+
+bool HasUpdateInternetPermission(const std::wstring& state_file) {
+  const auto dir = std::filesystem::path(state_file).parent_path();
+  std::error_code ec;
+  return !dir.empty() && std::filesystem::is_regular_file(dir / L"hardened.Internet.enabled", ec);
+}
 
 std::wstring ReadNotifiedVersion(const std::string& json) {
   const std::string key = "\"lastNotifiedVersion\"";
@@ -77,6 +85,8 @@ void UpdateCheckTimer::ThreadProc() {
 }
 
 void UpdateCheckTimer::RunOnce() {
+  // 离线时不必每小时冷启动一次设置程序。真正发请求前由 HardenedAccess 再核对授权。
+  if (!HasUpdateInternetPermission(state_file_)) return;
   if (GetFileAttributesW(settings_exe_.c_str()) == INVALID_FILE_ATTRIBUTES) return;
   std::wstring cmd = L"\"" + settings_exe_ + L"\" --background-update-check";
   STARTUPINFOW si{};
@@ -98,10 +108,9 @@ void UpdateCheckTimer::RunOnce() {
     TerminateProcess(pi.hProcess, 1);
   }
   CloseHandle(pi.hProcess);
-  std::fprintf(stderr, "[suzu_server] stage=update_check exit=%lu\n", code);
-  std::fflush(stderr);
+  ServerLog("stage=update_check exit=%lu", code);
   if (code != kExitNotify || !on_notify_) return;
-  std::ifstream in(state_file_, std::ios::binary);
+  std::ifstream in(std::filesystem::path(state_file_), std::ios::binary);
   const std::string json((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   const std::wstring version = ReadNotifiedVersion(json);
   if (!version.empty()) on_notify_(version);

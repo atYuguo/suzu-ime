@@ -11,6 +11,17 @@
 #include <sstream>
 #include <vector>
 
+#if defined(__APPLE__)
+#include <CommonCrypto/CommonDigest.h>
+#elif defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <bcrypt.h>
+#endif
+
+#include "settings/assets.h"
 #include "settings/pleroma.h"
 #include "settings/settings.h"
 #include "util/json_lite.h"
@@ -29,7 +40,58 @@ std::string path_to_utf8(const fs::path & p) {
     return p.u8string();
 }
 
-// ------------------------------------------------------------------ 纯 C++17 SHA-256
+// 桌面首次加载要校验几十到上百 MB 的权重。使用系统的流式 SHA-256，其他平台沿用便携实现。
+#if defined(__APPLE__) || defined(_WIN32)
+class Sha256 {
+ public:
+    Sha256(const Sha256 &) = delete;
+    Sha256 & operator=(const Sha256 &) = delete;
+#ifdef __APPLE__
+    Sha256() : ok_(CC_SHA256_Init(&ctx_) == 1) {}
+    void update(uint8_t * data, size_t len) {
+        ok_ = ok_ && CC_SHA256_Update(&ctx_, data, static_cast<CC_LONG>(len)) == 1;
+    }
+#else
+    Sha256() {
+        ok_ = BCryptOpenAlgorithmProvider(&provider_, BCRYPT_SHA256_ALGORITHM, nullptr, 0) >= 0 &&
+              BCryptCreateHash(provider_, &hash_, nullptr, 0, nullptr, 0, 0) >= 0;
+    }
+    ~Sha256() {
+        if (hash_) BCryptDestroyHash(hash_);
+        if (provider_) BCryptCloseAlgorithmProvider(provider_, 0);
+    }
+    void update(uint8_t * data, size_t len) {
+        ok_ = ok_ && BCryptHashData(hash_, data, static_cast<ULONG>(len), 0) >= 0;
+    }
+#endif
+
+    std::string final_hex() {
+        std::array<uint8_t, 32> digest{};
+#ifdef __APPLE__
+        if (!ok_ || CC_SHA256_Final(digest.data(), &ctx_) != 1) return {};
+#else
+        if (!ok_ || BCryptFinishHash(hash_, digest.data(), static_cast<ULONG>(digest.size()), 0) < 0) return {};
+#endif
+        constexpr char hex[] = "0123456789abcdef";
+        std::string out;
+        out.reserve(64);
+        for (auto b : digest) {
+            out.push_back(hex[b >> 4]);
+            out.push_back(hex[b & 15]);
+        }
+        return out;
+    }
+
+ private:
+#ifdef __APPLE__
+    CC_SHA256_CTX ctx_{};
+#else
+    BCRYPT_ALG_HANDLE provider_ = nullptr;
+    BCRYPT_HASH_HANDLE hash_ = nullptr;
+#endif
+    bool ok_ = false;
+};
+#else
 
 class Sha256 {
  public:
@@ -141,6 +203,7 @@ class Sha256 {
     size_t buf_len_ = 0;
     uint64_t total_bits_ = 0;
 };
+#endif
 
 // ------------------------------------------------------------------ models.json 解析
 
@@ -198,14 +261,17 @@ bool atomic_write_text(const fs::path & target, const std::string & content) {
     return true;
 }
 
-bool atomic_copy_file(const fs::path & src, const fs::path & dst) {
+bool atomic_copy_file(const fs::path & src, const fs::path & dst, uint64_t size, const std::string & sha256) {
     std::error_code ec;
     fs::create_directories(dst.parent_path(), ec);
     fs::path tmp = dst;
     tmp += ".tmp";
     fs::remove(tmp, ec);
     ec.clear();
-    if (!fs::copy_file(src, tmp, fs::copy_options::overwrite_existing, ec)) {
+    // 最终发布的是副本。复制期间暂存文件被替换时，不能只依赖复制前的校验。
+    if (!fs::copy_file(src, tmp, fs::copy_options::none, ec)) return false;
+    if (!assets::verified(path_to_utf8(tmp), size, sha256)) {
+        fs::remove(tmp, ec);
         return false;
     }
     fs::rename(tmp, dst, ec);
@@ -271,12 +337,12 @@ bool parse_catalog(const std::string & catalog_path, std::vector<CatalogEntry> *
                         else if (item.first == "revision" && item.second.kind == json::Value::String) e.revision = item.second.str;
                         else if (item.first == "file" && item.second.kind == json::Value::String) e.file = item.second.str;
                         else if (item.first == "sha256" && item.second.kind == json::Value::String) e.sha256 = to_lower_ascii(item.second.str);
-                        else if (item.first == "size" && item.second.kind == json::Value::Number) e.size = static_cast<uint64_t>(item.second.num);
+                        else if (item.first == "size" && item.second.kind == json::Value::Number) e.size = assets::byte_count(item.second.num);
                         else if (item.first == "vocab_sha256" && item.second.kind == json::Value::String) e.vocab_sha256 = to_lower_ascii(item.second.str);
-                        else if (item.first == "vocab_size" && item.second.kind == json::Value::Number) e.vocab_size = static_cast<uint64_t>(item.second.num);
+                        else if (item.first == "vocab_size" && item.second.kind == json::Value::Number) e.vocab_size = assets::byte_count(item.second.num);
                         else if (item.first == "top_gate" && item.second.kind == json::Value::String) e.top_gate = item.second.str;
                     }
-                    if (!e.id.empty() && !e.file.empty()) {
+                    if (assets::plain_name(e.id) && assets::plain_name(e.file)) {
                         out->push_back(std::move(e));
                     }
                 }
@@ -310,30 +376,22 @@ fs::path vocab_target_path(const fs::path & models_dir, const CatalogEntry & ent
     return models_dir / (entry.id + ".vocab.txt");
 }
 
-bool requires_vocab(const CatalogEntry & entry) {
-    return entry.vocab_size != 0 || !entry.vocab_sha256.empty();
+bool complete(const CatalogEntry & entry) {
+    return assets::complete(entry.size, entry.sha256, entry.vocab_size, entry.vocab_sha256);
 }
 
 bool valid_vocab(const CatalogEntry & entry, const fs::path & path) {
-    std::error_code ec;
-    if (!fs::is_regular_file(path, ec)) return false;
-    if (entry.vocab_size != 0 && fs::file_size(path, ec) != entry.vocab_size) return false;
-    if (entry.vocab_sha256.empty()) return true;
-    std::string sha;
-    uint64_t size = 0;
-    return sha256_file(path_to_utf8(path), &sha, &size) && sha == entry.vocab_sha256;
+    return assets::verified(path_to_utf8(path), entry.vocab_size, entry.vocab_sha256);
 }
 
 struct InstalledModel {
     fs::path weights, vocab;
     uint64_t size = 0;
     bool weights_exist = false;
-    bool size_ok = false;
+    bool weights_ok = false;
     bool vocab_ok = false;
 
-    bool ready(const CatalogEntry & entry) const {
-        return size_ok && (!requires_vocab(entry) || vocab_ok);
-    }
+    bool ready() const { return weights_ok && vocab_ok; }
 };
 
 InstalledModel inspect_model(const fs::path & directory, const CatalogEntry & entry) {
@@ -344,7 +402,8 @@ InstalledModel inspect_model(const fs::path & directory, const CatalogEntry & en
         uint64_t size = fs::file_size(result.weights, ec);
         if (!ec) {
             result.size = size;
-            result.size_ok = entry.size == 0 || result.size == entry.size;
+            result.weights_ok = complete(entry) && result.size == entry.size &&
+                                assets::verified(path_to_utf8(result.weights), entry.size, entry.sha256);
         }
     }
     result.vocab_ok = valid_vocab(entry, result.vocab);
@@ -376,10 +435,23 @@ bool sha256_file(const std::string & utf8_path, std::string * out_hex, uint64_t 
             total += static_cast<uint64_t>(n);
         }
     }
-    if (!in.eof() && in.fail()) return false;
+    if (in.bad() || !in.eof()) return false;
     *out_hex = hasher.final_hex();
+    if (out_hex->size() != 64) return false;
     if (out_size) *out_size = total;
     return true;
+}
+
+bool managed_ready(const std::string & catalog, const std::string & key,
+                   const std::string & weights, const std::string & vocab) {
+    std::vector<CatalogEntry> entries;
+    if (key.empty() || !parse_catalog(catalog, &entries)) return false;
+    for (const auto & entry : entries) {
+        if (key != entry.id && key != entry.id + "-" + entry.revision) continue;
+        return complete(entry) && assets::verified(weights, entry.size, entry.sha256) &&
+               assets::verified(vocab, entry.vocab_size, entry.vocab_sha256);
+    }
+    return false;
 }
 
 SuzuStatus catalog_json(const std::string & catalog_path,
@@ -407,7 +479,7 @@ SuzuStatus catalog_json(const std::string & catalog_path,
         if (i > 0) oss << ",";
         const auto & e = entries[i];
         const InstalledModel model = inspect_model(mdir, e);
-        const bool installed = model.ready(e);
+        const bool installed = model.ready();
         const bool active = installed && (!active_id.empty() && active_id == e.id);
 
         oss << "{"
@@ -463,17 +535,21 @@ SuzuStatus install_staged(const std::string & catalog_path,
         return SUZU_E_NOT_FOUND;
     }
 
+    if (!complete(*entry)) {
+        set_error_json(out_error_json, "catalog_invalid", "名录缺少有效的模型或词表长度与 SHA-256，已拒绝安装");
+        return SUZU_E_VALIDATION;
+    }
     std::string actual_sha;
     uint64_t actual_size = 0;
     if (!sha256_file(staged_model_path, &actual_sha, &actual_size)) {
         set_error_json(out_error_json, "model_file_unreadable", "无法读取暂存模型文件");
         return SUZU_E_IO;
     }
-    if (entry->size > 0 && actual_size != entry->size) {
+    if (actual_size != entry->size) {
         set_error_json(out_error_json, "size_mismatch", "模型文件大小与名录不符，已拒绝安装");
         return SUZU_E_VALIDATION;
     }
-    if (!entry->sha256.empty() && actual_sha != entry->sha256) {
+    if (actual_sha != entry->sha256) {
         set_error_json(out_error_json, "sha256_mismatch", "模型文件 SHA-256 校验失败，文件可能已损坏或被篡改");
         return SUZU_E_VALIDATION;
     }
@@ -485,11 +561,11 @@ SuzuStatus install_staged(const std::string & catalog_path,
             set_error_json(out_error_json, "vocab_file_unreadable", "无法读取暂存词表文件");
             return SUZU_E_IO;
         }
-        if (entry->vocab_size > 0 && vocab_size != entry->vocab_size) {
+        if (vocab_size != entry->vocab_size) {
             set_error_json(out_error_json, "vocab_size_mismatch", "词表文件大小与名录不符，已拒绝安装");
             return SUZU_E_VALIDATION;
         }
-        if (!entry->vocab_sha256.empty() && vocab_sha != entry->vocab_sha256) {
+        if (vocab_sha != entry->vocab_sha256) {
             set_error_json(out_error_json, "vocab_sha256_mismatch", "词表文件 SHA-256 校验失败");
             return SUZU_E_VALIDATION;
         }
@@ -498,13 +574,13 @@ SuzuStatus install_staged(const std::string & catalog_path,
     const fs::path mdir = path_from_utf8(models_dir);
     const fs::path dst_vocab = vocab_target_path(mdir, *entry);
     const bool vocab_ok = valid_vocab(*entry, dst_vocab);
-    if (staged_vocab_path.empty() && requires_vocab(*entry) && !vocab_ok) {
+    if (staged_vocab_path.empty() && !vocab_ok) {
         set_error_json(out_error_json, "vocab_required", "目标模型需要完整的词表");
         return SUZU_E_VALIDATION;
     }
 
     // 已校验的词表可复用。先就绪词表，再发布权重。
-    const bool publish_vocab = !staged_vocab_path.empty() && (!vocab_ok || entry->vocab_sha256.empty());
+    const bool publish_vocab = !staged_vocab_path.empty() && !vocab_ok;
     std::error_code ec;
     fs::path previous_vocab = dst_vocab;
     previous_vocab += ".previous";
@@ -513,12 +589,14 @@ SuzuStatus install_staged(const std::string & catalog_path,
         set_error_json(out_error_json, "vocab_io_failed", "备份模型词表失败");
         return SUZU_E_IO;
     }
-    if (publish_vocab && !atomic_copy_file(path_from_utf8(staged_vocab_path), dst_vocab)) {
+    if (publish_vocab && !atomic_copy_file(path_from_utf8(staged_vocab_path), dst_vocab,
+                                          entry->vocab_size, entry->vocab_sha256)) {
         if (had_vocab) fs::remove(previous_vocab, ec);
         set_error_json(out_error_json, "vocab_io_failed", "原子写入词表文件失败");
         return SUZU_E_IO;
     }
-    if (!atomic_copy_file(path_from_utf8(staged_model_path), mdir / fs::u8path(entry->file))) {
+    if (!atomic_copy_file(path_from_utf8(staged_model_path), mdir / fs::u8path(entry->file),
+                          entry->size, entry->sha256)) {
         if (publish_vocab) {
             if (had_vocab) fs::rename(previous_vocab, dst_vocab, ec);
             else fs::remove(dst_vocab, ec);
@@ -572,11 +650,11 @@ SuzuStatus activate(const std::string & catalog_path,
         set_error_json(out_error_json, "model_not_installed", "目标模型尚未安装，无法切换");
         return SUZU_E_NOT_FOUND;
     }
-    if (!model.size_ok) {
-        set_error_json(out_error_json, "model_corrupted", "已安装的模型文件大小异常");
+    if (!model.weights_ok) {
+        set_error_json(out_error_json, "model_corrupted", "已安装的模型文件大小或 SHA-256 与名录不符");
         return SUZU_E_VALIDATION;
     }
-    if (!model.ready(*entry)) {
+    if (!model.ready()) {
         set_error_json(out_error_json, "vocab_required", "模型词表缺失或未通过校验");
         return SUZU_E_VALIDATION;
     }

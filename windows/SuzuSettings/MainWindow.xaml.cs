@@ -26,6 +26,7 @@ namespace SuzuSettings;
 public sealed partial class MainWindow : Window
 {
     private bool _initialized;
+    private bool _startupDismissed;
     private bool _guideOpen;
     private readonly SetupGuideState _guideState = new();
     private readonly SettingsThemeState _themeState = new();
@@ -48,6 +49,7 @@ public sealed partial class MainWindow : Window
         ViewModel.PropertyChanged += OnViewModelPropertyChanged;
         ConfigureWindowSize();
         InitTheme();
+        StartStartupAnimation();
         SyzygyTheme.Changed += OnSyzygyChanged;
         SyzygyTheme.ModeReported += OnSyzygyModeReported;
         OnSyzygyChanged();
@@ -55,8 +57,19 @@ public sealed partial class MainWindow : Window
         {
             SyzygyTheme.Changed -= OnSyzygyChanged;
             SyzygyTheme.ModeReported -= OnSyzygyModeReported;
+            ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
+            _closed = true;
+            _toastTimer?.Stop();
+            // 关窗口不会触发 OnNavigatedFrom。换成空白页，让当前页停掉定时器和后台出图，
+            // 否则晚到的回调会去改已销毁的控件，进程随之崩溃。
+            ContentFrame.Navigate(typeof(Page), null, new SuppressNavigationTransitionInfo());
         };
         Activated += OnFirstActivated;
+        Activated += (_, e) =>
+        {
+            if (e.WindowActivationState != WindowActivationState.Deactivated && ContentFrame.Content is Pages.GalleryPage { ViewModel: { } gallery })
+                _ = gallery.ReloadIfChangedAsync();
+        };
     }
 
     private void OnShellPointerPressed(object sender, PointerRoutedEventArgs e)
@@ -100,8 +113,8 @@ public sealed partial class MainWindow : Window
             uint dpi = GetDpiForWindow(WindowHandle);
             double scale = dpi >= 48 ? dpi / 96.0 : 1.0;
 
-            int width = (int)Math.Round(1200 * scale);
-            int height = (int)Math.Round(860 * scale);
+            int width = (int)Math.Round(1320 * scale);
+            int height = (int)Math.Round(946 * scale);
 
             DisplayArea? displayArea = DisplayArea.GetFromWindowId(windowId, DisplayAreaFallback.Primary);
             if (displayArea != null)
@@ -151,7 +164,61 @@ public sealed partial class MainWindow : Window
         {
             ErrorLog.Write(nameof(MainWindow), ex);
             ViewModel.Show(FeedbackSeverity.Error, "操作未能完成", ErrorLog.FirstLine(ex.Message));
+            DismissStartupOverlay();
         }
+    }
+
+    /// <summary>首屏加载动画：双轨道反向旋转 + 中心菱形呼吸。</summary>
+    private void StartStartupAnimation()
+    {
+        try
+        {
+            void Spin(UIElement el, float size, float toDeg, double seconds)
+            {
+                Visual v = ElementCompositionPreview.GetElementVisual(el);
+                v.CenterPoint = new Vector3(size / 2f, size / 2f, 0);
+                ScalarKeyFrameAnimation anim = v.Compositor.CreateScalarKeyFrameAnimation();
+                anim.InsertKeyFrame(0f, 0f);
+                anim.InsertKeyFrame(1f, toDeg, v.Compositor.CreateLinearEasingFunction());
+                anim.Duration = TimeSpan.FromSeconds(seconds);
+                anim.IterationBehavior = AnimationIterationBehavior.Forever;
+                v.StartAnimation("RotationAngleInDegrees", anim);
+            }
+            Spin(StartupOuterOrbit, 64f, 360f, 2.6);
+            Spin(StartupInnerOrbit, 44f, -360f, 1.9);
+
+            Visual dv = ElementCompositionPreview.GetElementVisual(StartupDiamond);
+            ScalarKeyFrameAnimation pulse = dv.Compositor.CreateScalarKeyFrameAnimation();
+            pulse.InsertKeyFrame(0f, 0.45f);
+            pulse.InsertKeyFrame(0.5f, 1f);
+            pulse.InsertKeyFrame(1f, 0.45f);
+            pulse.Duration = TimeSpan.FromSeconds(1.4);
+            pulse.IterationBehavior = AnimationIterationBehavior.Forever;
+            dv.StartAnimation("Opacity", pulse);
+        }
+        catch { }
+    }
+
+    private void DismissStartupOverlay()
+    {
+        if (_startupDismissed) return;
+        _startupDismissed = true;
+        StartupOverlay.Opacity = 0;
+        var timer = DispatcherQueue.CreateTimer();
+        timer.Interval = TimeSpan.FromMilliseconds(260);
+        timer.IsRepeating = false;
+        timer.Tick += (_, _) =>
+        {
+            StartupOverlay.Visibility = Visibility.Collapsed;
+            try
+            {
+                ElementCompositionPreview.GetElementVisual(StartupOuterOrbit).StopAnimation("RotationAngleInDegrees");
+                ElementCompositionPreview.GetElementVisual(StartupInnerOrbit).StopAnimation("RotationAngleInDegrees");
+                ElementCompositionPreview.GetElementVisual(StartupDiamond).StopAnimation("Opacity");
+            }
+            catch { }
+        };
+        timer.Start();
     }
 
     /// <summary>--preview-update：切到“关于”，用内置说明打开更新弹窗。</summary>
@@ -309,10 +376,12 @@ public sealed partial class MainWindow : Window
         {
             // 启动时（安装后 --page guide、升级后自动弹出）窗口刚激活，界面还没加载，XamlRoot 为空：等加载完再开
             XamlRoot root = await LoadedXamlRootAsync();
-            // 推理模式那一步借用“模型”页的视图模型：先读一遍模型和组合，不等读完就打开对话框
+            // 推理模式、输入方案借用“模型”页和“输入功能”页的视图模型：先读一遍，不等读完就打开对话框
             var models = ViewModel.PageFor("models") as ModelsViewModel;
             if (models != null) _ = models.ActivateAsync(CancellationToken.None);
-            var guide = new SetupGuideDialog(root, models, startStep);
+            var input = ViewModel.PageFor("features") as DynamicSettingsViewModel;
+            if (input != null) _ = input.ActivateAsync(CancellationToken.None);
+            var guide = new SetupGuideDialog(root, models, input, startStep);
             _guideState.MarkShown();
             await AppDialog.ShowAsync(guide, queue: true);
             if (guide.OpenModels) SelectPage("models");
@@ -347,10 +416,12 @@ public sealed partial class MainWindow : Window
         if (args.SelectedItem is not NavigationViewItem item) return;
         // 切页后整窗点不动时，最后几行能看出切到哪页、当时有没有对话框开着
         if (Models.DiagnosticsLog.Enabled) Models.DiagnosticsLog.Write("nav", $"{item.Tag}｜{Services.PopupGuard.Describe(this)}");
+        Services.ClickWatch.Page = item.Tag?.ToString() ?? "";
         _ = ViewModel.SelectSectionAsync(item.Tag?.ToString());
     }
 
     private DispatcherQueueTimer? _toastTimer;
+    private bool _closed;
 
     /// <summary>
     /// 浮动通知：淡入并从下方滑上来，停留 2.5 秒起、每多 20 个字加 1 秒、最多 6 秒后淡出（同 Mac AppToast）。
@@ -359,7 +430,7 @@ public sealed partial class MainWindow : Window
     private void ShowToast()
     {
         string text = ViewModel.ToastText;
-        if (string.IsNullOrEmpty(text)) return;
+        if (_closed || string.IsNullOrEmpty(text)) return;
         ToastLabel.Text = text;
         (string glyph, string brushKey)? icon = ViewModel.ToastSeverity switch
         {
@@ -379,6 +450,11 @@ public sealed partial class MainWindow : Window
             ToastIcon.Visibility = Visibility.Collapsed;
         }
 
+        bool hasAction = ViewModel.ToastAction != null;
+        ToastButton.Content = ViewModel.ToastActionText;
+        ToastButton.Visibility = hasAction ? Visibility.Visible : Visibility.Collapsed;
+        ToastHost.IsHitTestVisible = hasAction;
+
         bool wasHidden = ToastHost.Visibility != Visibility.Visible || ToastHost.Opacity == 0;
         ToastHost.Visibility = Visibility.Visible;
         if (wasHidden) ToastHost.Translation = new System.Numerics.Vector3(0, 16, 32);
@@ -391,14 +467,34 @@ public sealed partial class MainWindow : Window
         _toastTimer ??= DispatcherQueue.CreateTimer();
         _toastTimer.Stop();
         _toastTimer.IsRepeating = false;
-        _toastTimer.Interval = TimeSpan.FromSeconds(Math.Min(6, 2.5 + text.Length / 20.0));
+        _toastTimer.Interval = TimeSpan.FromSeconds(hasAction ? 6 : Math.Min(6, 2.5 + text.Length / 20.0));
         _toastTimer.Tick -= OnToastTimeout;
         _toastTimer.Tick += OnToastTimeout;
         _toastTimer.Start();
     }
 
-    private void OnToastTimeout(DispatcherQueueTimer sender, object args)
+    private async void ToastButton_Click(object sender, RoutedEventArgs e)
     {
+        Func<Task>? action = ViewModel.ToastAction;
+        _toastTimer?.Stop();
+        HideToast();
+        if (action == null) return;
+        try
+        {
+            await action();
+        }
+        catch (Exception ex)
+        {
+            ViewModel.Show(FeedbackSeverity.Error, "操作未能完成", ErrorLog.FirstLine(ex.Message));
+        }
+    }
+
+    private void OnToastTimeout(DispatcherQueueTimer sender, object args) => HideToast();
+
+    private void HideToast()
+    {
+        ToastHost.IsHitTestVisible = false;
+        ToastButton.Visibility = Visibility.Collapsed;   // 淡出后不留在 Tab 顺序里
         ToastHost.Opacity = 0;
         ToastHost.Translation = new System.Numerics.Vector3(0, 10, 32);
     }
@@ -419,7 +515,7 @@ public sealed partial class MainWindow : Window
             DynamicSettingsViewModel => typeof(DynamicSettingsPage),
             ModelsViewModel => typeof(ModelsPage),
             DictsViewModel => typeof(DictsPage),
-            CandidateMappingViewModel => typeof(CandidateMappingPage),
+            PersonalWordsViewModel => typeof(PersonalWordsPage),
             FormulaWorkshopViewModel => typeof(FormulaWorkshopPage),
             MigrationViewModel => typeof(MigrationPage),
             StatusViewModel => typeof(StatusPage),
@@ -433,11 +529,16 @@ public sealed partial class MainWindow : Window
         bool selfScroll = pageType == typeof(AppearancePage);
         PageScroller.VerticalScrollMode = selfScroll ? ScrollMode.Disabled : ScrollMode.Enabled;
         PageScroller.VerticalScrollBarVisibility = selfScroll ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
-        ContentGrid.Padding = selfScroll ? new Thickness(36, 20, 36, 12) : new Thickness(36, 20, 36, 40);
+        ContentGrid.MaxWidth = selfScroll ? 1680 : 1000;   // 绘境左边是画布、右边是属性栏，用足宽度
+        ContentGrid.Padding = selfScroll ? new Thickness(24, 12, 24, 14) : new Thickness(36, 20, 36, 40);
+        ContentGrid.RowSpacing = selfScroll ? 8 : 12;
+        PageTitleBlock.FontSize = selfScroll ? 22 : 26;
+        PageHeaderGrid.Margin = selfScroll ? new Thickness(0, 0, 0, 0) : new Thickness(0, 0, 0, 4);
         if (!selfScroll) PageScroller.ChangeView(null, 0, null, disableAnimation: true);
         if (ContentFrame.Navigate(pageType, page, new SuppressNavigationTransitionInfo()) &&
             ContentFrame.Content is UIElement content)
         {
+            DismissStartupOverlay();
             PlayEntrance(content);
         }
     }

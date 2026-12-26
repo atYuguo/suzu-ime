@@ -1,0 +1,89 @@
+# 共享外观配置
+
+外观文件的键表、校验、默认值与迁移，以及场景的编辑规则。Windows 和 Mac 用同一份，设置界面只负责显示、传递操作。这里不画东西，也不读写文件。
+
+接口在 `suzu/appearance/c_api.h`：`suzu_appearance_call(method, args_json)`，JSON 进、JSON 出，没有状态，可以在任何线程调用。出错时返回 `{"error":"…"}`。Windows 的设置程序经 `SuzuControl.dll` 的 `suzu_win_control_appearance` 调用；服务端直接用 `suzu/appearance/appearance.h`。
+
+## 边界
+
+- 每页候选数归输入核心（`suzu_settings.yaml` 的 `menu/page_size`）。外观文件里仍有这一项，由服务端在它变化时写给核心。
+- 外观文件留在用户目录里，不收进引擎：可以备份、导出，也方便排查。
+- 普通候选框（“无”）用平台自己的 2D 绘制，改材质或添加部件时才起一份场景。
+- 安卓暂不接。
+
+## 外观
+
+外观文件是一层的键值（`flat`），键表在 `schema.cpp`。`sparse` 的键取默认值时不写出，这样没用到新功能的外观，内容和指纹都与旧版相同。
+
+| 方法 | 参数 | 返回 |
+| --- | --- | --- |
+| `schema` | | 键表：每个键的类型、分组、默认值 |
+| `nodes` | | 候选框的节点、每种节点能用的属性、各状态下存在哪个键、没设时跟随谁。界面与 MCP 照它列出属性 |
+| `coerce` | `key`、`value` | `value`：收进范围，不合法时取默认值 |
+| `normalize` | `flat` | 补全缺的键、整理每一项 |
+| `set_decorations` | `flat`、`on` | 显示或隐藏装饰图片，其余样式不变 |
+| `adopt` | `imported`、`current` | 换上导入的外观，本机的使用习惯和另一套样式留着 |
+| `from_package` | `package` | 外观包里的 `appearance.json` 换成 `flat` |
+| `to_package` | `flat`、`colors`、`names` | 反过来。用到旧版不认识的描边时带 `minAppVersion` |
+| `border_mode` | `flat`、`name`（`border`、`highlight_border`）、`mode`（`whole`、`segments`、`left_bar`） | 要改的键 |
+
+## 场景
+
+场景文件的格式见 `core/render/themes/README.md`。`scene` 是文件内容，`view` 是界面要显示的取值（没写的按引擎默认值补上）。
+
+| 方法 | 参数 | 返回 |
+| --- | --- | --- |
+| `scene.view` | `scene` | `view` |
+| `scene.edit` | `scene`、`ops` | `scene`、`view`，新增了部件时有 `added`（`[种类, 序号]`） |
+| `scene.blank` | `name`、`style`（`flat`） | 一份看上去和普通样式一样的场景 |
+| `scene.identity` | `id` | `kind`、`base`、`draft`、`own_prefix` |
+
+`view.needs` 是能完整显示它的最低版本，空串表示不限。
+
+`view.layers` 从前到后列出除灯光以外的部件，`[0, 0]` 是候选框。`view.parts` 里这些部件带 `z`、`frontmost`、`backmost`。
+
+### 编号
+
+编号就是不含扩展名的文件名。
+
+- `draft-<来源>`：对只读场景的修改，每个场景最多一份。“无”的来源是 `blank`。
+- `my-<来源>-<六位十六进制>`：自己保存的，直接改。
+- 其他：内置的或别人的，只读。
+
+草稿的编号只在本机有意义，打进外观包时换成 `my-` 开头的。
+
+### 操作
+
+`ops` 里每一项是 `{"op": 名称, …}`，依次执行，有一项做不了就整批不改。`part` 是 `[种类, 序号]`（1 灯光、2 模型、3 光环、4 光晕），`slot` 是 `panel`、`item`、`header`、`selected`、`base`（实体边框）、`pager`（翻页箭头的底板）。
+
+| 操作 | 参数 |
+| --- | --- |
+| `part.set` | `part`、`key`、`value`；`null` 或 `false` 即删掉这个键 |
+| `part.set_item` | `part`、`key`、`index`、`value`、`defaults` |
+| `part.move` | `part`、`x`、`y`、`w`、`h` |
+| `part.center` | `part`、`axis` |
+| `part.depth` | `part`、`value`：前后位置，灯光没有 |
+| `part.arrange` | `part`、`to`（`front`、`forward`、`backward`、`back`）：置顶、上移、下移、置底 |
+| `part.place` | `part`、`row`：放到 `view.layers` 的第几行 |
+| `part.animate` | `part`、`group`（`pulse`、`motion`）、`on` |
+| `part.animate_number` | `part`、`group`、`key`、`value`、`index` |
+| `part.light`、`part.light_color`、`part.light_number`、`part.light_pulse`、`part.light_pulse_number` | 模型和光环自带的灯：`part`、`on`；`color`；`key`、`value`；`on`；`key`、`value` |
+| `part.add`、`part.add_model` | `kind`；`file`、`name` |
+| `part.duplicate`、`part.delete` | `part`、`suffix`；`part` |
+| `main_light` | `name`。已经有灯时不动 |
+| `effect` | `name`（`glow`、`gradient`、`texture`、`reflect`、`outline`、`shadow`，选中项还有 `lift`）、`on`。加上或移除一种效果。改强度的操作带 `keep` 时，调到 0 也保留 |
+| `slot.enable`、`slot.number`、`slot.chamfer`、`slot.pager`、`slot.side` | `slot`、`on`；`key`、`value`；`on`；`on`（仅 `base`，右边框把箭头包进去）；`index`（上、右、下、左）、`value`（仅 `base`） |
+| `slot.fill` | `slot`（只能是 `base`）、`on`。边框填满候选卡片之间的缝 |
+| `slot.corner` | `slot`（只能是 `base`）、`value`。边框外沿的圆角或切角，负数为自动 |
+| `slot.align`、`outline.align` | `slot`、`value`（`inside`、`center`、`outside`）。描边方式，前者用于实体边框 |
+| `outline.width`、`outline.number`、`outline.color`、`outline.middle` | `slot`、`value`；`key`、`value`；`end`、`color`；`colors` |
+| `outline.segmented`、`outline.segment`、`outline.round`、`outline.left_bar` | `slot`、`on`；`group`、`index`、`value`；`on`；无 |
+| `material.number`、`material.color` | `slot`、`key`、`value`；`color` |
+| `material.glow`、`material.glow_color` | `slot`、`value`；`color` |
+| `material.gradient`、`material.gradient_color`、`material.gradient_angle` | `slot`、`on`、`color`；`color`；`value` |
+| `material.lit`、`part.lit` | 受不受光：`slot`、`on`；`part`（仅模型）、`on` |
+| `material.dots_color` | `slot`、`color`。纹理的颜色，空字符串为不着色 |
+| `material.dots`、`material.texture`、`material.texture_layer`、`material.dots_number` | `slot`、`on`；`shape`（`none`、`dot`、`square`、`hex`）；`layer`（`back`、`front`）；`key`、`value` |
+| `name`、`template`、`ambient`、`ambient_color`、`glare`、`layout`、`text_color` | 整个场景：`name`；`template`；`value`；`color`；`value`；`key`、`value`；`key`、`color` |
+| `select.style`、`select.feel`、`select.number`、`select.pulse`、`select.tremor` | 换选动效：`style`；`feel`；其余为 `key`、`value`。`tremor` 是选中后的微颤：`amount`（pt）、`flicker`、`rate` |
+| `pour.number` | 像素装置换选时药液的动法：`key`、`value`。视图里的 `pour` 没有像素装置时为 null |

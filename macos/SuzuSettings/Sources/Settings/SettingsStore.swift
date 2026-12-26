@@ -32,7 +32,20 @@ final class SettingsStore: ObservableObject {
     private let draft: AppearanceDraft
     var appearance: AppearanceSettings {
         get { draft.value }
-        set { draft.value = newValue }
+        set {
+            draft.value = newValue
+            // 一步步的修改走 updateAppearance；直接赋值的都是换图片、导入、应用画廊外观这类整体替换
+            if !editingAppearance { loadedStudio?.appearanceReplaced() }
+        }
+    }
+    private var editingAppearance = false
+    private var loadedStudio: SceneStudio?
+    /// 方寸绘境的编辑状态，第一次打开外观页时建立
+    var studio: SceneStudio {
+        if let loadedStudio { return loadedStudio }
+        let s = SceneStudio(store: self)
+        loadedStudio = s
+        return s
     }
     /// 外观相关操作的最近一条提示。显示交给 AppToast；不为 nil 也表示刚才的保存出了问题（SkinStore 据此回滚）
     @Published var appearanceToast: String?
@@ -46,7 +59,14 @@ final class SettingsStore: ObservableObject {
     @Published var skinFrame: SkinFrame.Pieces = [:]     // 图片边框的八块（见 SkinStore.swift）
     @Published var skinBusy = false
     @Published var themeBusy = false
+    @Published private(set) var isRebuildingIndex = false
+    private var rebuildTimeoutTask: Task<Void, Never>?
     @Published var previousAppearance: AppearanceSettings?
+    var previousCanvas: PreviousCanvas?
+    /// 主题库。画布存盘后告诉它，由它存回“我的主题”，见 ThemeAutosave
+    weak var themes: ThemeLibraryStore?
+    /// 最近一次套用的主题，恢复之后清空
+    var appliedTheme: AppliedTheme?
 
     @Published var emojiEntries: [SettingsBridge.EmojiEntry] = []
     private var savedEmojiEntries: [SettingsBridge.EmojiEntry] = []
@@ -168,25 +188,31 @@ final class SettingsStore: ObservableObject {
         var next = appearance
         mutate(&next)
         guard next != appearance else { return }
-        appearance = next
+        editAppearance(next)
+        loadedStudio?.noteEdit()
         scheduleAppearanceSave()
     }
 
-    /// 套用样式预设：只换基础样式，装饰和另一套基础样式保持不变
-    func applyPreset(_ preset: AppearanceSettings) {
-        var next = appearance
-        BasicStyle(preset).apply(to: &next)
+    private func editAppearance(_ next: AppearanceSettings) {
+        editingAppearance = true
+        defer { editingAppearance = false }
         appearance = next
-        saveAppearanceImmediately()
     }
 
-    /// 开关个性装饰，同时换成这种状态下的那套基础样式
+    /// 撤销和重做：换回某一步的外观，不再记成新的一步
+    func restoreAppearance(_ next: AppearanceSettings) {
+        editAppearance(next)
+        reloadSkinPreview()
+        scheduleAppearanceSave()
+    }
+
+    /// 显示或隐藏装饰图片。配色、排版和场景不变，图片和参数也都保留
     func setDecorationsEnabled(_ on: Bool) {
-        updateAppearance { $0.setDecorations(on) }
+        updateAppearance { $0.decorationsEnabled = on }
         reloadSkinPreview()
     }
 
-    private func scheduleAppearanceSave() {
+    func scheduleAppearanceSave() {
         saveWorkItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
             self?.saveAppearanceImmediately()
@@ -195,14 +221,24 @@ final class SettingsStore: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: item)
     }
 
-    func saveAppearanceImmediately() {
+    /// 打包或另存外观前，把还没写进文件的改动写完
+    func flushPendingAppearance() { if saveWorkItem != nil { saveAppearanceImmediately() } }
+
+    @discardableResult
+    func saveAppearanceImmediately() -> Bool {
         saveWorkItem?.cancel()
+        saveWorkItem = nil
         do {
+            try loadedStudio?.flushScenes()
             try appearance.save(to: userDataDir)
-            AppearanceSettings.notifyChanged()
+            loadedStudio?.finishSave()
+            AppearanceSettings.notifyChanged(in: userDataDir)
             if appearanceToast != nil { appearanceToast = nil }
+            themes?.canvasSaved()
+            return true
         } catch {
             notice(String(localized: "保存外观失败：\(error.localizedDescription)"), .error)
+            return false
         }
     }
 
@@ -423,12 +459,14 @@ final class SettingsStore: ObservableObject {
         alert.addButton(withTitle: String(localized: "取消"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         do {
+            themes?.saveCard()
             let summary = try SettingsBackup.apply(contents, userDataDir: userDataDir)
             reload()
             reloadEmoji()
             appearance = AppearanceSettings.load(from: userDataDir)
-            AppearanceSettings.notifyChanged()
+            AppearanceSettings.notifyChanged(in: userDataDir)
             reloadSkinPreview()
+            themes?.identify()
             if summary.fuzzyRulesChanged { SettingsBridge.notifyDeploy(fuzzyPairsChanged: true) }
             else { SettingsBridge.notifySettingsChanged() }
             refreshStatus()
@@ -523,6 +561,12 @@ final class SettingsStore: ObservableObject {
                     }
                 }
                 guard !Task.isCancelled else { return }
+                guard let digest = release.assetSHA256 else { throw AppUpdaterError.integrityMismatch }
+                let app = UpdateHandoff.suzuApp(containing: Bundle.main.bundleURL)
+                let request = UpdateHandoff.Request(package: fileURL, app: app, version: release.version.description, sha256: digest)
+                if await store.handOffToUpdater(request) { return }
+                guard await request.verified() else { throw AppUpdaterError.integrityMismatch }
+                try Task.checkCancellation()
                 store.updatePhase = .readyToInstall(release: release, fileURL: fileURL)
                 NSWorkspace.shared.open(fileURL)
             } catch {
@@ -531,6 +575,41 @@ final class SettingsStore: ObservableObject {
                 store.updatePhase = .failed(error.localizedDescription)
             }
         }
+    }
+
+    func reopenInstaller() {
+        guard case .readyToInstall(let release, let url) = updatePhase,
+              AppUpdater.accepts(release), let digest = release.assetSHA256 else { return }
+        let request = UpdateHandoff.Request(package: url, app: UpdateHandoff.suzuApp(containing: Bundle.main.bundleURL),
+                                            version: release.version.description, sha256: digest)
+        updateTask?.cancel()
+        updateTask = Task { [weak self] in
+            let ok = await request.verified()
+            guard !Task.isCancelled, let self else { return }
+            if ok { NSWorkspace.shared.open(url) }
+            else { updatePhase = .failed(AppUpdaterError.integrityMismatch.localizedDescription) }
+        }
+    }
+
+    /// 装在用户目录时交给独立的更新程序装回原位置，本应用退出，装完由它重新打开。
+    /// 装在 /Library（要管理员授权）、开发构建，或更新程序启动不了时返回 false，改用系统安装器。
+    private func handOffToUpdater(_ request: UpdateHandoff.Request) async -> Bool {
+        let app = request.app
+        guard UpdateHandoff.isInstalledForCurrentUser(app) else { return false }
+        do {
+            let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            let updater = try UpdateHandoff.stageUpdater(from: app, caches: caches)
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            config.arguments = request.arguments
+            _ = try await NSWorkspace.shared.openApplication(at: updater, configuration: config)
+        } catch {
+            return false
+        }
+        // 更新弹窗还开着，默认会拦住退出
+        NSApp.windows.forEach { $0.preventsApplicationTerminationWhenModal = false }
+        NSApp.terminate(nil)
+        return true
     }
 
     /// 用内置的发布说明展示更新弹窗，供查看界面；不改更新状态文件
@@ -564,14 +643,39 @@ final class SettingsStore: ObservableObject {
         AppUpdater.postStateChanged()
     }
 
-    func triggerDeployFromStatus() {
-        SettingsBridge.notifyDeploy()
-        AppToast.shared.show(String(localized: "已通知输入法重新部署"), .success)
-    }
-
     func triggerSyncFromStatus() {
         SettingsBridge.notifySync()
         AppToast.shared.show(String(localized: "已通知输入法同步用户数据"), .success)
+    }
+
+    func triggerRebuildIndex() {
+        guard !isRebuildingIndex else { return }
+        let source = Bundle.main.object(forInfoDictionaryKey: "SuzuInputSourceID") as? String
+        let id = source.map { String($0.dropLast(".Hans".count)) } ?? "izumiii.suzu.inputmethod.Suzu"
+        guard !NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty else {
+            AppToast.shared.show("请先切换到 Suzu 输入法", .error)
+            return
+        }
+        isRebuildingIndex = true
+        rebuildTimeoutTask?.cancel()
+        rebuildTimeoutTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(60))
+            guard !Task.isCancelled else { return }
+            self?.isRebuildingIndex = false
+        }
+        SettingsBridge.notifyDeploy(rebuildIndex: true)
+    }
+
+    func finishIndexRebuild(failed: Bool) {
+        let wasRebuilding = isRebuildingIndex
+        rebuildTimeoutTask?.cancel()
+        rebuildTimeoutTask = nil
+        isRebuildingIndex = false
+        if failed {
+            AppToast.shared.show(wasRebuilding ? "词库索引重建失败，请检查日志" : "更改未生效，请检查日志", .error)
+        } else if wasRebuilding {
+            AppToast.shared.show("词库索引已重建", .success)
+        }
     }
 
     func runMigration() {

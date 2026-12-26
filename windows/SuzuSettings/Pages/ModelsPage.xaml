@@ -47,7 +47,7 @@
                           Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
                           Visibility="{x:Bind ui:UiConverters.ToVisibility(NeedsDownload)}"
                           AutomationProperties.Name="未下载"
-                          ToolTipService.ToolTip="未下载，选中后可下载" />
+                          ToolTipService.ToolTip="未下载" />
             </StackPanel>
         </DataTemplate>
         <!-- 组合预设下拉框的一项：预设名，缺模型的后面跟下载图标（选中后下载再启用） -->
@@ -58,7 +58,7 @@
                           Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
                           Visibility="{x:Bind ui:UiConverters.ToVisibility(NeedsDownload)}"
                           AutomationProperties.Name="需下载"
-                          ToolTipService.ToolTip="缺模型，选中后下载" />
+                          ToolTipService.ToolTip="缺模型" />
             </StackPanel>
         </DataTemplate>
         <!-- 整张卡片可点的行（“管理已下载的模型”）：卡片外观，悬停时变色 -->
@@ -247,7 +247,7 @@
                                                                 <ColumnDefinition Width="*" />
                                                             </Grid.ColumnDefinitions>
                                                             <TextBlock Text="组合权重" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
-                                                            <TextBlock Grid.Column="1" Text="预设配置已针对组合调优，通常情况下无需修改。"
+                                                            <TextBlock Grid.Column="1" Text="已针对组合调优，一般不用改。"
                                                                        FontSize="12" TextWrapping="Wrap" TextAlignment="Right" VerticalAlignment="Center"
                                                                        Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                                                         </Grid>
@@ -293,10 +293,10 @@
                         <ProgressBar Minimum="0" Maximum="100" VerticalAlignment="Center"
                                      Value="{x:Bind ViewModel.LibraryDownloadPercent, Mode=OneWay}" />
                         <Button Grid.Column="1" Content="停止"
-                                ToolTipService.ToolTip="已下载的部分会保留，之后点“继续下载”接着下。"
+                                ToolTipService.ToolTip="已下载的部分会保留"
                                 Command="{x:Bind ViewModel.CancelLibraryDownloadCommand}" />
                     </Grid>
-                    <TextBlock Text="按设定的权重融合两个模型的评分。权重为 0% 的模型不参与计算。" Style="{StaticResource FooterTextStyle}" />
+                    <TextBlock Text="权重为 0% 的模型不参与计算。" Style="{StaticResource FooterTextStyle}" />
                 </StackPanel>
             </ContentControl>
 
@@ -346,7 +346,7 @@
                                                 Command="{x:Bind DownloadCommand}" />
                                             <Button
                                                 Content="停止"
-                                                ToolTipService.ToolTip="已下载的部分会保留，之后点“继续下载”接着下。"
+                                                ToolTipService.ToolTip="已下载的部分会保留"
                                                 Visibility="{x:Bind ui:UiConverters.ToVisibility(ShowCancelButton), Mode=OneWay}"
                                                 Command="{x:Bind CancelDownloadCommand}" />
                                             <Button
@@ -413,14 +413,38 @@
                         </DataTemplate>
                     </ItemsRepeater.ItemTemplate>
                 </ItemsRepeater>
-                <TextBlock Text="根据设备性能与输入需求选择模型。" Style="{StaticResource FooterTextStyle}" />
             </StackPanel>
 
-            <!-- ================= 语法模型 ================= -->
-            <TextBlock Text="语法模型" Style="{StaticResource SectionTitleStyle}" Margin="0,20,0,6" AutomationProperties.HeadingLevel="Level2" />
+            <!-- ================= 语法模型（不再提供下载，装了才显示） ================= -->
+            <StackPanel Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.GrammarInstalled), Mode=OneWay}">
+                <TextBlock Text="语法模型" Style="{StaticResource SectionTitleStyle}" Margin="0,20,0,6" AutomationProperties.HeadingLevel="Level2" />
 
-            <Border Style="{StaticResource SettingsCardStyle}">
-                <StackPanel Spacing="8">
+                <!-- 黄色提示：已无收益，可保留或移除 -->
+                <Border Style="{StaticResource SettingsCardStyle}" Background="{ThemeResource SystemFillColorCautionBackgroundBrush}"
+                        Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.ShowGrammarNotice), Mode=OneWay}">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon Glyph="&#xE8D2;" FontSize="18" VerticalAlignment="Center"
+                                  Foreground="{ThemeResource SystemFillColorCautionBrush}" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="万象 LTS 简体中文" Style="{StaticResource CardTitleStyle}" />
+                            <TextBlock Text="{x:Bind ViewModel.GrammarDetail, Mode=OneWay}" Style="{StaticResource CardDescriptionStyle}" />
+                            <TextBlock Text="经过实验发现，万象对于 Suzu 来说已无收益，可安全移除。" Style="{StaticResource CardDescriptionStyle}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Button Content="保留" Command="{x:Bind ViewModel.KeepGrammarCommand}" />
+                            <Button Content="移除" Command="{x:Bind ViewModel.RemoveGrammarCommand}" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- 选了保留：开关和删除 -->
+                <Border Style="{StaticResource SettingsCardStyle}"
+                        Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.ShowGrammarSwitch), Mode=OneWay}">
                     <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
@@ -434,42 +458,32 @@
                             <TextBlock Text="{x:Bind ViewModel.GrammarDetail, Mode=OneWay}" Style="{StaticResource CardDescriptionStyle}" />
                         </StackPanel>
                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                            <!-- 已安装时是开关（同 Mac / 安卓），没下载时是下载按钮 -->
                             <ToggleSwitch
                                 IsOn="{x:Bind ViewModel.GrammarEnabled, Mode=TwoWay}"
                                 OnContent="" OffContent="" MinWidth="0"
-                                AutomationProperties.Name="启用语法模型"
-                                Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.ShowGrammarSwitch), Mode=OneWay}" />
-                            <Button
-                                Content="下载"
-                                Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.ShowGrammarDownloadButton), Mode=OneWay}"
-                                Command="{x:Bind ViewModel.DownloadGrammarCommand}" />
+                                AutomationProperties.Name="启用语法模型" />
                             <Button
                                 Style="{StaticResource SubtleButtonStyle}"
                                 Padding="8"
-                                AutomationProperties.Name="更多操作"
-                                ToolTipService.ToolTip="更多操作">
-                                <FontIcon Glyph="&#xE712;" FontSize="14" />
+                                AutomationProperties.Name="删除语法模型"
+                                ToolTipService.ToolTip="删除">
+                                <FontIcon Glyph="&#xE74D;" FontSize="14" />
                                 <Button.Flyout>
                                     <MenuFlyout Placement="BottomEdgeAlignedRight">
-                                        <MenuFlyoutItem
-                                            Text="重新下载"
-                                            Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.GrammarInstalled), Mode=OneWay}"
-                                            Command="{x:Bind ViewModel.DownloadGrammarCommand}" />
-                                        <MenuFlyoutItem Text="从文件导入…" Command="{x:Bind ViewModel.ImportGrammarCommand}" />
+                                        <MenuFlyoutItem Text="Suzu 不再提供这个模型的下载。" IsEnabled="False" />
+                                        <MenuFlyoutSeparator />
+                                        <MenuFlyoutItem Text="删除" Command="{x:Bind ViewModel.RemoveGrammarCommand}">
+                                            <MenuFlyoutItem.Icon>
+                                                <FontIcon Glyph="&#xE74D;" />
+                                            </MenuFlyoutItem.Icon>
+                                        </MenuFlyoutItem>
                                     </MenuFlyout>
                                 </Button.Flyout>
                             </Button>
                         </StackPanel>
                     </Grid>
-                    <ProgressBar
-                        Minimum="0"
-                        Maximum="100"
-                        Value="{x:Bind ViewModel.GrammarDownloadPercent, Mode=OneWay}"
-                        Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.IsGrammarDownloading), Mode=OneWay}" />
-                </StackPanel>
-            </Border>
-            <TextBlock Text="改善整句组词效果，可与任意 AI 推理模式同时使用。" Style="{StaticResource FooterTextStyle}" />
+                </Border>
+            </StackPanel>
 
             <!-- ================= 存储 ================= -->
             <TextBlock Text="存储" Style="{StaticResource SectionTitleStyle}" Margin="0,20,0,6" AutomationProperties.HeadingLevel="Level2" />
@@ -495,7 +509,6 @@
                 <x:Double x:Key="ContentDialogMaxWidth">640</x:Double>
             </ContentDialog.Resources>
             <StackPanel Spacing="4" MinWidth="480">
-                <TextBlock Text="模型文件独立于当前推理模式管理。" Style="{StaticResource CardDescriptionStyle}" Margin="0,0,0,8" />
                 <ItemsRepeater ItemsSource="{x:Bind ViewModel.Items, Mode=OneWay}">
                     <ItemsRepeater.Layout>
                         <StackLayout Orientation="Vertical" Spacing="4" />
@@ -525,7 +538,7 @@
                                                     Visibility="{x:Bind ui:UiConverters.ToVisibility(ShowDownloadButton), Mode=OneWay}"
                                                     Command="{x:Bind DownloadCommand}" />
                                             <Button Content="停止"
-                                                    ToolTipService.ToolTip="已下载的部分会保留，之后点“继续下载”接着下。"
+                                                    ToolTipService.ToolTip="已下载的部分会保留"
                                                     Visibility="{x:Bind ui:UiConverters.ToVisibility(ShowCancelButton), Mode=OneWay}"
                                                     Command="{x:Bind CancelDownloadCommand}" />
                                             <!-- 对话框里不能再开对话框，删除用菜单确认 -->
@@ -606,7 +619,7 @@
                     <ProgressBar Minimum="0" Maximum="100" VerticalAlignment="Center"
                                  Value="{x:Bind ViewModel.LibraryDownloadPercent, Mode=OneWay}" />
                     <Button Grid.Column="1" Content="停止"
-                            ToolTipService.ToolTip="已下载的部分会保留，之后点“继续下载”接着下。"
+                            ToolTipService.ToolTip="已下载的部分会保留"
                             Command="{x:Bind ViewModel.CancelLibraryDownloadCommand}" />
                 </Grid>
                 <TextBlock Text="{x:Bind ViewModel.ManagerMessage, Mode=OneWay}" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"

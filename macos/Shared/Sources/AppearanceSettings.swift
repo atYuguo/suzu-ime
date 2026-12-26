@@ -17,6 +17,13 @@ enum SkinFrameEdge: String, Codable, CaseIterable, Sendable {
     case tile, stretch   // 平铺、拉伸
 }
 
+/// 候选框的排版模板，rawValue 存进外观文件。顺序同 SuzuRenderBuildConfig.template_kind
+enum CandidateTemplate: String, CaseIterable, Sendable {
+    case classic, pill, cardGrid = "card_grid", minimalInline = "minimal_inline"
+
+    var kind: UInt8 { UInt8(Self.allCases.firstIndex(of: self)!) }
+}
+
 /// 八块边框的位置，rawValue 存进外观文件
 enum FramePiece: String, CaseIterable, Sendable {
     case topLeft, top, topRight, left, right, bottomLeft, bottom, bottomRight
@@ -90,6 +97,13 @@ struct AppearanceSettings: Codable, Equatable, Sendable {
     var panelPaddingX: Double = 5
     var panelPaddingY: Double = 3
     var showPagination: Bool = true
+    // 翻页箭头：颜色、大小、粗细、两个箭头的间距。旧外观没有 pagerColorHex，取序号颜色，样子不变
+    var pagerColorHex: String = "#7A7A7A"
+    var pagerFontSize: Double = 14
+    var pagerFontWeight: Double = 500
+    var pagerSpacing: Double = 2
+    static let pagerSizeRange: ClosedRange<Double> = 8...28
+    static let pagerSpacingRange: ClosedRange<Double> = 0...24
     // 候选注释：拼音等文字与 AI 标志（◇、◈、❖）分开开关。属于使用习惯，不随外观包切换（见 adoptingOtherStyle）
     var showCommentText: Bool = true
     var showModelBadge: Bool = true
@@ -103,6 +117,33 @@ struct AppearanceSettings: Codable, Equatable, Sendable {
     var borderBottom: Double = 0
     var borderLeft: Double = 0
     static let borderRange: ClosedRange<Double> = 0...8
+    // 四边、四角分别设置的描边，以及选中框的描边，见 PanelBorder.swift。没用到时为 nil，不写进文件：旧外观的内容和指纹都不变
+    var borderSegmented: Bool?
+    var borderRoundCaps: Bool?
+    var borderCornerTopLeft: Double?
+    var borderCornerTopRight: Double?
+    var borderCornerBottomRight: Double?
+    var borderCornerBottomLeft: Double?
+    var borderSpanTop: Double?
+    var borderSpanRight: Double?
+    var borderSpanBottom: Double?
+    var borderSpanLeft: Double?
+    var highlightBorderColorHex: String?
+    var highlightBorderWidth: Double?
+    var highlightBorderTop: Double?
+    var highlightBorderRight: Double?
+    var highlightBorderBottom: Double?
+    var highlightBorderLeft: Double?
+    var highlightBorderSegmented: Bool?
+    var highlightBorderRoundCaps: Bool?
+    var highlightBorderCornerTopLeft: Double?
+    var highlightBorderCornerTopRight: Double?
+    var highlightBorderCornerBottomRight: Double?
+    var highlightBorderCornerBottomLeft: Double?
+    var highlightBorderSpanTop: Double?
+    var highlightBorderSpanRight: Double?
+    var highlightBorderSpanBottom: Double?
+    var highlightBorderSpanLeft: Double?
 
     // 阴影：system 用系统窗口阴影，custom 按下面的颜色、模糊和偏移自己画，none 不画。偏移的 y 为正时向下
     var shadowMode: String = PanelShadowMode.system.rawValue
@@ -128,6 +169,107 @@ struct AppearanceSettings: Codable, Equatable, Sendable {
     var badgeScale: Double = 1            // 相对注释字号的倍数，缩放时标志中心高度不变
     static let badgeOffsetRange: ClosedRange<Double> = -8...8
     static let badgeScaleRange: ClosedRange<Double> = 0.5...2
+    // 序号、候选文字、注释的平移，x 向右、y 向上为正，不影响候选框大小。没动过时为 nil，不写进文件
+    var labelOffsetX: Double?
+    var labelOffsetY: Double?
+    var textOffsetX: Double?
+    var textOffsetY: Double?
+    var commentOffsetX: Double?
+    var commentOffsetY: Double?
+    // 其余的基础属性，与外观文件里的同名键一致。没动过时为 nil（跟随别处的值），不写进文件
+    var highlightFontSize: Double?
+    var commentFontSize: Double?
+    var commentFontWeight: Double?
+    var badgeStroke: Double?
+    var badgeShiftX: Double?
+    var pagerOffsetX: Double?
+    var pagerOffsetY: Double?
+    var labelSpacing: Double?
+    var commentSpacing: Double?
+    var panelPaddingTop: Double?
+    var panelPaddingRight: Double?
+    var panelPaddingBottom: Double?
+    var panelPaddingLeft: Double?
+    var itemPaddingLeft: Double?
+    var itemPaddingRight: Double?
+    var highlightCornerRadius: Double?
+    var highlightHeight: Double?
+    var panelMinWidth: Double?
+    var panelMaxWidth: Double?
+    // 文字背后的光：颜色没设就是不发光，强度 1 以上光更实。选中的候选用自己的一组
+    var textGlowColorHex: String?
+    var textGlowSize: Double?
+    var textGlowStrength: Double?
+    var highlightTextGlowColorHex: String?
+    var highlightTextGlowSize: Double?
+    var highlightTextGlowStrength: Double?
+    /// 各个节点的其余属性，键和范围见 core/render/src/appearance/schema.cpp。新属性只加在那边
+    /// 有这一项（哪怕是空的）就是新规则：选中没设的跟随平时
+    var nodeStyles: [String: NodeValue]?
+    var labelFontFamily: String?
+    var commentFontFamily: String?
+    var pagerFontFamily: String?
+    var markerColorHex: String?
+    var highlightLabelColorHex: String?
+    var highlightCommentColorHex: String?
+    var highlightMarkerColorHex: String?
+    // 排版模板、渐变和玻璃高光。渐变从背景颜色到 GradientEnd，角度 0 向右、90 向下；没设结束颜色就是纯色
+    var renderTemplate: String?
+    var panelGradientEndHex: String?
+    var panelGradientAngle: Double?
+    var highlightGradientEndHex: String?
+    var highlightGradientAngle: Double?
+    var glassSheen: Bool?
+    // Mac 用不到的设置：候选不换行，也没有拼音行和 AI 状态。读入后原样留着，外观包再带回 Windows 时不丢
+    var lineSpacing: Double?
+    var preeditFontSize: Double?
+    var preeditFontWeight: Double?
+    var preeditOffsetX: Double?
+    var preeditOffsetY: Double?
+    var preeditSpacing: Double?
+    var preeditPaddingX: Double?
+    var preeditHeight: Double?
+    var aiBadgeFontSize: Double?
+    var aiBadgeFontWeight: Double?
+    var aiBadgeOffsetX: Double?
+    var aiBadgeOffsetY: Double?
+    var aiBadgeSpacing: Double?
+    var preeditFontFamily: String?
+    var preeditColorHex: String?
+    var aiBadgeFontFamily: String?
+    var aiBadgeColorHex: String?
+    /// 标记的上下平移，写法与其他文字的偏移一致
+    var badgeShiftY: Double? {
+        get { badgeOffsetY == 0 ? nil : badgeOffsetY }
+        set { badgeOffsetY = (newValue ?? 0).clamped(to: Self.badgeOffsetRange) }
+    }
+    static let textOffsetRange: ClosedRange<Double> = -20...20
+    static let ownSizeRange: ClosedRange<Double> = 8...28
+    static let ownSpacingRange: ClosedRange<Double> = 0...24
+    static let ownPaddingRange: ClosedRange<Double> = 0...60
+    static let highlightHeightRange: ClosedRange<Double> = 8...60
+    static let panelMinWidthRange: ClosedRange<Double> = 40...800
+    static let panelMaxWidthRange: ClosedRange<Double> = 200...1600
+    static let glowSizeRange: ClosedRange<Double> = 1...12
+    static let glowStrengthRange: ClosedRange<Double> = 0...2
+    static let glowSizeDefault = 4.0
+    static let badgeStrokeRange: ClosedRange<Double> = 0.5...3
+    /// 底色较亮：玻璃高光换成浅色底的画法，与 Windows 一致
+    var lightPanel: Bool {
+        guard let c = Self.nsColor(hex: panelBackgroundHex, fallback: .white).usingColorSpace(.sRGB) else { return true }
+        return 0.299 * c.redComponent + 0.587 * c.greenComponent + 0.114 * c.blueComponent > 0.6
+    }
+    static let gradientAngleRange: ClosedRange<Double> = -360...360
+    static let panelGradientAngleDefault = 135.0
+
+    // 场景主题：不含扩展名的文件名，空字符串为不用场景（见 SceneThemes.swift）。启用后背景图、描边和阴影由场景决定。
+    // sceneCustomColors 打开时用上面的配色代替场景自己的颜色；其余三项是倍数，1 为主题原样。键名与 Windows 外观包一致
+    var sceneTheme: String = ""
+    var sceneCustomColors: Bool = false
+    var sceneLight: Double = 1
+    var sceneShadow: Double = 1
+    var sceneSpeed: Double = 1
+    static let sceneScaleRange: ClosedRange<Double> = 0...2
 
     /// 实际生效的四边粗细（上、右、下、左）
     var borderInsets: (top: Double, right: Double, bottom: Double, left: Double) {
@@ -136,7 +278,7 @@ struct AppearanceSettings: Codable, Equatable, Sendable {
 
     // 背景图片与小挂件：图片存在用户目录的 skins/ 下，这里只记文件名，空字符串表示不用（见 SkinImages.swift）
     var decorationsEnabled = false
-    // 开关个性装饰时各用一套基础样式：这里存另一种状态下的那套，切换时互换（见 setDecorations）
+    // 旧版开关装饰时会换一套基础样式，这里是当时存下的另一套。现在只原样保留
     var otherBasicStyle: BasicStyle?
     var backgroundImage: String = ""
     var backgroundFit: String = SkinFit.height.rawValue
@@ -206,6 +348,8 @@ struct AppearanceSettings: Codable, Equatable, Sendable {
 
     init() {}
 
+    private enum LegacyKey: String, CodingKey { case experimentalShader }
+
     // 逐项读取，缺的键用默认值：新版本加了字段，旧的 appearance.json 照样能读，不会整份退回默认
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -222,17 +366,65 @@ struct AppearanceSettings: Codable, Equatable, Sendable {
         read(.cornerRadius, &cornerRadius); read(.itemHeight, &itemHeight); read(.itemPaddingX, &itemPaddingX)
         read(.itemSpacing, &itemSpacing); read(.panelPaddingX, &panelPaddingX); read(.panelPaddingY, &panelPaddingY)
         read(.showPagination, &showPagination)
+        pagerColorHex = labelColorHex
+        read(.pagerColorHex, &pagerColorHex); read(.pagerFontSize, &pagerFontSize)
+        read(.pagerFontWeight, &pagerFontWeight); read(.pagerSpacing, &pagerSpacing)
         read(.showCommentText, &showCommentText); read(.showModelBadge, &showModelBadge)
         read(.borderColorHex, &borderColorHex); read(.borderWidth, &borderWidth); read(.borderPerSide, &borderPerSide)
         read(.borderTop, &borderTop); read(.borderRight, &borderRight)
         read(.borderBottom, &borderBottom); read(.borderLeft, &borderLeft)
+        read(.borderSegmented, &borderSegmented); read(.borderRoundCaps, &borderRoundCaps)
+        read(.borderCornerTopLeft, &borderCornerTopLeft); read(.borderCornerTopRight, &borderCornerTopRight)
+        read(.borderCornerBottomRight, &borderCornerBottomRight); read(.borderCornerBottomLeft, &borderCornerBottomLeft)
+        read(.borderSpanTop, &borderSpanTop); read(.borderSpanRight, &borderSpanRight)
+        read(.borderSpanBottom, &borderSpanBottom); read(.borderSpanLeft, &borderSpanLeft)
+        read(.highlightBorderColorHex, &highlightBorderColorHex); read(.highlightBorderWidth, &highlightBorderWidth)
+        read(.highlightBorderTop, &highlightBorderTop); read(.highlightBorderRight, &highlightBorderRight)
+        read(.highlightBorderBottom, &highlightBorderBottom); read(.highlightBorderLeft, &highlightBorderLeft)
+        read(.highlightBorderSegmented, &highlightBorderSegmented); read(.highlightBorderRoundCaps, &highlightBorderRoundCaps)
+        read(.highlightBorderCornerTopLeft, &highlightBorderCornerTopLeft); read(.highlightBorderCornerTopRight, &highlightBorderCornerTopRight)
+        read(.highlightBorderCornerBottomRight, &highlightBorderCornerBottomRight); read(.highlightBorderCornerBottomLeft, &highlightBorderCornerBottomLeft)
+        read(.highlightBorderSpanTop, &highlightBorderSpanTop); read(.highlightBorderSpanRight, &highlightBorderSpanRight)
+        read(.highlightBorderSpanBottom, &highlightBorderSpanBottom); read(.highlightBorderSpanLeft, &highlightBorderSpanLeft)
         read(.shadowMode, &shadowMode); read(.shadowColorHex, &shadowColorHex); read(.shadowRadius, &shadowRadius)
         read(.shadowOffsetX, &shadowOffsetX); read(.shadowOffsetY, &shadowOffsetY)
         read(.highlightShadow, &highlightShadow); read(.highlightShadowColorHex, &highlightShadowColorHex)
         read(.highlightShadowRadius, &highlightShadowRadius)
         read(.highlightShadowOffsetX, &highlightShadowOffsetX); read(.highlightShadowOffsetY, &highlightShadowOffsetY)
+        read(.labelOffsetX, &labelOffsetX); read(.labelOffsetY, &labelOffsetY)
+        read(.textOffsetX, &textOffsetX); read(.textOffsetY, &textOffsetY)
+        read(.commentOffsetX, &commentOffsetX); read(.commentOffsetY, &commentOffsetY)
+        read(.highlightFontSize, &highlightFontSize); read(.commentFontSize, &commentFontSize); read(.commentFontWeight, &commentFontWeight)
+        read(.badgeStroke, &badgeStroke); read(.badgeShiftX, &badgeShiftX); read(.pagerOffsetX, &pagerOffsetX)
+        read(.pagerOffsetY, &pagerOffsetY); read(.labelSpacing, &labelSpacing); read(.commentSpacing, &commentSpacing)
+        read(.panelPaddingTop, &panelPaddingTop); read(.panelPaddingRight, &panelPaddingRight); read(.panelPaddingBottom, &panelPaddingBottom)
+        read(.panelPaddingLeft, &panelPaddingLeft); read(.itemPaddingLeft, &itemPaddingLeft); read(.itemPaddingRight, &itemPaddingRight)
+        read(.highlightCornerRadius, &highlightCornerRadius); read(.highlightHeight, &highlightHeight); read(.panelMinWidth, &panelMinWidth)
+        read(.panelMaxWidth, &panelMaxWidth); read(.labelFontFamily, &labelFontFamily); read(.commentFontFamily, &commentFontFamily)
+        read(.pagerFontFamily, &pagerFontFamily); read(.markerColorHex, &markerColorHex); read(.highlightLabelColorHex, &highlightLabelColorHex)
+        read(.highlightCommentColorHex, &highlightCommentColorHex); read(.highlightMarkerColorHex, &highlightMarkerColorHex)
+        read(.textGlowColorHex, &textGlowColorHex); read(.textGlowSize, &textGlowSize); read(.textGlowStrength, &textGlowStrength)
+        read(.highlightTextGlowColorHex, &highlightTextGlowColorHex); read(.highlightTextGlowSize, &highlightTextGlowSize)
+        read(.highlightTextGlowStrength, &highlightTextGlowStrength)
+        read(.nodeStyles, &nodeStyles)
+        // 以前选中文字没设发光就是不发光，现在是跟随平时：旧文件里写明不要
+        if nodeStyles == nil, textGlowColorHex?.isEmpty == false, highlightTextGlowColorHex ?? "" == "" { highlightTextGlowColorHex = "none" }
+        read(.renderTemplate, &renderTemplate); read(.panelGradientEndHex, &panelGradientEndHex); read(.panelGradientAngle, &panelGradientAngle)
+        read(.highlightGradientEndHex, &highlightGradientEndHex); read(.highlightGradientAngle, &highlightGradientAngle); read(.glassSheen, &glassSheen)
+        read(.lineSpacing, &lineSpacing); read(.preeditFontSize, &preeditFontSize); read(.preeditFontWeight, &preeditFontWeight)
+        read(.preeditOffsetX, &preeditOffsetX); read(.preeditOffsetY, &preeditOffsetY); read(.preeditSpacing, &preeditSpacing)
+        read(.preeditPaddingX, &preeditPaddingX); read(.preeditHeight, &preeditHeight); read(.aiBadgeFontSize, &aiBadgeFontSize)
+        read(.aiBadgeFontWeight, &aiBadgeFontWeight); read(.aiBadgeOffsetX, &aiBadgeOffsetX); read(.aiBadgeOffsetY, &aiBadgeOffsetY)
+        read(.aiBadgeSpacing, &aiBadgeSpacing); read(.preeditFontFamily, &preeditFontFamily); read(.preeditColorHex, &preeditColorHex)
+        read(.aiBadgeFontFamily, &aiBadgeFontFamily); read(.aiBadgeColorHex, &aiBadgeColorHex)
         read(.badgeOffsetX, &badgeOffsetX); read(.badgeOffsetY, &badgeOffsetY); read(.badgeScale, &badgeScale)
         read(.shadowSpread, &shadowSpread); read(.highlightShadowSpread, &highlightShadowSpread)
+        read(.sceneTheme, &sceneTheme); read(.sceneCustomColors, &sceneCustomColors)
+        read(.sceneLight, &sceneLight); read(.sceneShadow, &sceneShadow); read(.sceneSpeed, &sceneSpeed)
+        // Windows 早期外观包用 experimentalShader 记同名的场景
+        if sceneTheme.isEmpty, let old = try? decoder.container(keyedBy: LegacyKey.self).decodeIfPresent(String.self, forKey: .experimentalShader) {
+            sceneTheme = old
+        }
         read(.backgroundImage, &backgroundImage); read(.backgroundFit, &backgroundFit); read(.backgroundMaskHex, &backgroundMaskHex)
         read(.backgroundMaskOpacity, &backgroundMaskOpacity)
         read(.backgroundSource, &backgroundSource); read(.backgroundRestorePixels, &backgroundRestorePixels)
@@ -290,6 +482,7 @@ struct AppearanceSettings: Codable, Equatable, Sendable {
         s.textColorHex = "#1D1D1F"
         s.highlightTextColorHex = "#FFFFFF"
         s.labelColorHex = "#86868B"
+        s.pagerColorHex = "#86868B"
         s.commentColorHex = "#86868B"
         s.cornerRadius = 7
         return s
@@ -302,6 +495,7 @@ struct AppearanceSettings: Codable, Equatable, Sendable {
         s.textColorHex = "#EAECEF"
         s.highlightTextColorHex = "#FFFFFF"
         s.labelColorHex = "#9A9FA8"
+        s.pagerColorHex = "#9A9FA8"
         s.commentColorHex = "#8E949E"
         s.cornerRadius = 7
         return s
@@ -333,15 +527,6 @@ struct AppearanceSettings: Codable, Equatable, Sendable {
         try data.write(to: Self.fileURL(in: userDataDir), options: .atomic)
     }
 
-    /// 开关个性装饰时交换两套基础样式。另一套还没记过时，开启沿用当前样式，关闭换回 Suzu 默认。
-    mutating func setDecorations(_ on: Bool) {
-        guard on != decorationsEnabled else { return }
-        let current = BasicStyle(self)
-        (otherBasicStyle ?? (on ? current : BasicStyle(.suzuDefault))).apply(to: &self)
-        otherBasicStyle = current
-        decorationsEnabled = on
-    }
-
     /// 导入外观包后保留本机另一种状态的基础样式；包里带的那套属于作者，不用。
     func adoptingOtherStyle(from current: AppearanceSettings) -> AppearanceSettings {
         var next = self
@@ -352,7 +537,9 @@ struct AppearanceSettings: Codable, Equatable, Sendable {
         return next
     }
 
-    static func notifyChanged() {
+    /// 让正在运行的输入法重新读取外观。改的不是本机在用的目录（自检等）时不通知
+    static func notifyChanged(in dir: URL = defaultUserDataDir) {
+        guard dir.standardizedFileURL == defaultUserDataDir.standardizedFileURL else { return }
         DistributedNotificationCenter.default().postNotificationName(
             changedNotification,
             object: nil,
@@ -368,6 +555,9 @@ struct AppearanceSettings: Codable, Equatable, Sendable {
         c.fontWeight = min(max(c.fontWeight, 100), 900)
         c.highlightFontWeight = c.highlightFontWeight <= 0 ? 0 : min(max(c.highlightFontWeight, 100), 900)
         c.labelFontWeight = c.labelFontWeight <= 0 ? 0 : min(max(c.labelFontWeight, 100), 900)
+        c.pagerFontSize = c.pagerFontSize.clamped(to: Self.pagerSizeRange)
+        c.pagerFontWeight = c.pagerFontWeight.clamped(to: 100...900)
+        c.pagerSpacing = c.pagerSpacing.clamped(to: Self.pagerSpacingRange)
         c.cornerRadius = min(max(c.cornerRadius, 0), 16)
         c.itemHeight = min(max(c.itemHeight, 18), 44)
         c.itemPaddingX = min(max(c.itemPaddingX, 4), 28)
@@ -377,6 +567,7 @@ struct AppearanceSettings: Codable, Equatable, Sendable {
         for kp in [\AppearanceSettings.borderWidth, \.borderTop, \.borderRight, \.borderBottom, \.borderLeft] {
             c[keyPath: kp] = c[keyPath: kp].clamped(to: Self.borderRange)
         }
+        c.clampStrokes()
         if PanelShadowMode(rawValue: c.shadowMode) == nil { c.shadowMode = PanelShadowMode.system.rawValue }
         for kp in [\AppearanceSettings.shadowRadius, \.highlightShadowRadius] {
             c[keyPath: kp] = c[keyPath: kp].clamped(to: Self.shadowRadiusRange)
@@ -384,11 +575,50 @@ struct AppearanceSettings: Codable, Equatable, Sendable {
         for kp in [\AppearanceSettings.shadowOffsetX, \.shadowOffsetY, \.highlightShadowOffsetX, \.highlightShadowOffsetY] {
             c[keyPath: kp] = c[keyPath: kp].clamped(to: Self.shadowOffsetRange)
         }
+        for kp in [\AppearanceSettings.labelOffsetX, \.labelOffsetY, \.textOffsetX, \.textOffsetY, \.commentOffsetX, \.commentOffsetY,
+                   \.badgeShiftX, \.pagerOffsetX, \.pagerOffsetY, \.preeditOffsetX, \.preeditOffsetY, \.aiBadgeOffsetX, \.aiBadgeOffsetY] {
+            c[keyPath: kp] = c[keyPath: kp].map { $0.clamped(to: Self.textOffsetRange) }
+        }
+        // 0 或负数表示跟随，其余收进范围
+        func own(_ keys: [WritableKeyPath<AppearanceSettings, Double?>], _ range: ClosedRange<Double>, follows: (Double) -> Bool) {
+            for kp in keys {
+                guard let v = c[keyPath: kp] else { continue }
+                c[keyPath: kp] = !v.isFinite || follows(v) ? nil : v.clamped(to: range)
+            }
+        }
+        own([\.highlightFontSize, \.commentFontSize, \.preeditFontSize, \.aiBadgeFontSize], Self.ownSizeRange) { $0 <= 0 }
+        own([\.commentFontWeight, \.preeditFontWeight, \.aiBadgeFontWeight], 100...900) { $0 <= 0 }
+        own([\.highlightHeight], Self.highlightHeightRange) { $0 <= 0 }
+        own([\.panelMinWidth], Self.panelMinWidthRange) { $0 <= 0 }
+        own([\.panelMaxWidth], Self.panelMaxWidthRange) { $0 <= 0 }
+        own([\.badgeStroke], Self.badgeStrokeRange) { $0 == 1 }
+        own([\.textGlowSize, \.highlightTextGlowSize], Self.glowSizeRange) { $0 <= 0 }
+        own([\.textGlowStrength, \.highlightTextGlowStrength], Self.glowStrengthRange) { $0 < 0 }
+        own([\.labelSpacing, \.commentSpacing, \.lineSpacing, \.preeditSpacing], Self.ownSpacingRange) { $0 < 0 }
+        own([\.highlightCornerRadius], Self.ownSpacingRange) { $0 < 0 }
+        own([\.panelPaddingTop, \.panelPaddingRight, \.panelPaddingBottom, \.panelPaddingLeft, \.itemPaddingLeft, \.itemPaddingRight],
+            Self.ownPaddingRange) { $0 < 0 }
+        own([\.preeditPaddingX, \.aiBadgeSpacing], Self.ownPaddingRange) { $0 < 0 }
+        own([\.preeditHeight], 16...60) { $0 <= 0 }
+        own([\.panelGradientAngle], Self.gradientAngleRange) { $0 == Self.panelGradientAngleDefault }
+        own([\.highlightGradientAngle], Self.gradientAngleRange) { $0 == 0 }
+        if c.glassSheen == false { c.glassSheen = nil }
+        if CandidateTemplate(rawValue: c.renderTemplate ?? "") ?? .classic == .classic { c.renderTemplate = nil }
+        for kp in [\AppearanceSettings.labelFontFamily, \.commentFontFamily, \.pagerFontFamily, \.markerColorHex,
+                   \.highlightLabelColorHex, \.highlightCommentColorHex, \.highlightMarkerColorHex, \.panelGradientEndHex, \.highlightGradientEndHex,
+                   \.textGlowColorHex, \.highlightTextGlowColorHex,
+                   \.preeditFontFamily, \.preeditColorHex, \.aiBadgeFontFamily, \.aiBadgeColorHex] where c[keyPath: kp]?.isEmpty == true {
+            c[keyPath: kp] = nil
+        }
         c.badgeOffsetX = c.badgeOffsetX.clamped(to: Self.badgeOffsetRange)
         c.badgeOffsetY = c.badgeOffsetY.clamped(to: Self.badgeOffsetRange)
         c.badgeScale = c.badgeScale.clamped(to: Self.badgeScaleRange)
         c.shadowSpread = c.shadowSpread.clamped(to: Self.shadowSpreadRange)
         c.highlightShadowSpread = c.highlightShadowSpread.clamped(to: Self.shadowSpreadRange)
+        if !SceneFiles.isPlainName(c.sceneTheme) { c.sceneTheme = "" }
+        for kp in [\AppearanceSettings.sceneLight, \.sceneShadow, \.sceneSpeed] {
+            c[keyPath: kp] = c[keyPath: kp].isFinite ? c[keyPath: kp].clamped(to: Self.sceneScaleRange) : 1
+        }
         c.backgroundMaskOpacity = c.backgroundMaskOpacity.clamped(to: 0...0.95)
         if SkinFit(rawValue: c.backgroundFit) == nil { c.backgroundFit = SkinFit.height.rawValue }
         c.backgroundAlign = c.backgroundAlign < 0.25 ? 0 : (c.backgroundAlign > 0.75 ? 1 : 0.5)
@@ -443,9 +673,9 @@ struct AppearanceSettings: Codable, Equatable, Sendable {
     }
 
     /// 按字体名（或字族名）取指定字重的字体：字族里没有这一档时取最近的一档
-    private func resolvedFont(size: CGFloat, weight css: Double) -> NSFont {
+    private func resolvedFont(size: CGFloat, weight css: Double, family own: String? = nil) -> NSFont {
         let weight = Self.nsWeight(css)
-        let trimmed = fontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = (own ?? fontFamily).trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             return NSFont.systemFont(ofSize: size, weight: weight)
         }
@@ -465,9 +695,25 @@ struct AppearanceSettings: Codable, Equatable, Sendable {
         resolvedFont(size: CGFloat(fontSize), weight: weight ?? fontWeight)
     }
 
-    /// 序号与标志字体，字重为 labelWeight
+    /// 选中文字的字体
+    func resolvedHighlightFont() -> NSFont {
+        resolvedFont(size: CGFloat(highlightFontSize ?? fontSize), weight: highlightWeight)
+    }
+
+    /// 注释和标记的字体，没有单独设的与序号相同
+    func resolvedCommentFont() -> NSFont {
+        resolvedFont(size: CGFloat(commentFontSize ?? labelFontSize), weight: commentFontWeight ?? labelWeight, family: commentFontFamily)
+    }
+
+    /// 序号字体，字重为 labelWeight
     func resolvedLabelFont() -> NSFont {
-        resolvedFont(size: CGFloat(labelFontSize), weight: labelWeight)
+        resolvedFont(size: CGFloat(labelFontSize), weight: labelWeight, family: labelFontFamily)
+    }
+
+    /// 翻页箭头的字体。没有单独选时用系统字体，换候选字体时形状不变
+    func resolvedPagerFont() -> NSFont {
+        if let pagerFontFamily { return resolvedFont(size: CGFloat(pagerFontSize), weight: pagerFontWeight, family: pagerFontFamily) }
+        return NSFont.systemFont(ofSize: CGFloat(pagerFontSize), weight: Self.nsWeight(pagerFontWeight))
     }
 
     /// 支持 #RRGGBB 和带透明度的 #RRGGBBAA
@@ -493,116 +739,6 @@ struct AppearanceSettings: Codable, Equatable, Sendable {
     }
 }
 
-/// 外观页“基础样式”一页的全部设置：字体、配色、描边、尺寸与间距
-struct BasicStyle: Codable, Equatable, Sendable {
-    var fontFamily: String
-    var fontSize: Double
-    var labelFontSize: Double
-    var boldHighlight: Bool
-    var fontWeight: Double
-    var highlightFontWeight: Double
-    var labelFontWeight: Double
-    var panelBackgroundHex: String
-    var highlightBackgroundHex: String
-    var textColorHex: String
-    var highlightTextColorHex: String
-    var labelColorHex: String
-    var commentColorHex: String
-    var cornerRadius: Double
-    var itemHeight: Double
-    var itemPaddingX: Double
-    var itemSpacing: Double
-    var panelPaddingX: Double
-    var panelPaddingY: Double
-    var showPagination: Bool
-    var borderColorHex: String
-    var borderWidth: Double
-    var borderPerSide: Bool
-    var borderTop: Double
-    var borderRight: Double
-    var borderBottom: Double
-    var borderLeft: Double
-    var shadowMode: String
-    var shadowColorHex: String
-    var shadowRadius: Double
-    var shadowOffsetX: Double
-    var shadowOffsetY: Double
-    var highlightShadow: Bool
-    var highlightShadowColorHex: String
-    var highlightShadowRadius: Double
-    var highlightShadowOffsetX: Double
-    var highlightShadowOffsetY: Double
-    var badgeOffsetX: Double
-    var badgeOffsetY: Double
-    var badgeScale: Double
-    var shadowSpread: Double
-    var highlightShadowSpread: Double
-
-    init(_ s: AppearanceSettings) {
-        fontFamily = s.fontFamily; fontSize = s.fontSize; labelFontSize = s.labelFontSize; boldHighlight = s.boldHighlight
-        fontWeight = s.fontWeight; highlightFontWeight = s.highlightFontWeight; labelFontWeight = s.labelFontWeight
-        panelBackgroundHex = s.panelBackgroundHex; highlightBackgroundHex = s.highlightBackgroundHex
-        textColorHex = s.textColorHex; highlightTextColorHex = s.highlightTextColorHex
-        labelColorHex = s.labelColorHex; commentColorHex = s.commentColorHex
-        cornerRadius = s.cornerRadius; itemHeight = s.itemHeight; itemPaddingX = s.itemPaddingX; itemSpacing = s.itemSpacing
-        panelPaddingX = s.panelPaddingX; panelPaddingY = s.panelPaddingY; showPagination = s.showPagination
-        borderColorHex = s.borderColorHex; borderWidth = s.borderWidth; borderPerSide = s.borderPerSide
-        borderTop = s.borderTop; borderRight = s.borderRight; borderBottom = s.borderBottom; borderLeft = s.borderLeft
-        shadowMode = s.shadowMode; shadowColorHex = s.shadowColorHex; shadowRadius = s.shadowRadius
-        shadowOffsetX = s.shadowOffsetX; shadowOffsetY = s.shadowOffsetY
-        highlightShadow = s.highlightShadow; highlightShadowColorHex = s.highlightShadowColorHex
-        highlightShadowRadius = s.highlightShadowRadius
-        highlightShadowOffsetX = s.highlightShadowOffsetX; highlightShadowOffsetY = s.highlightShadowOffsetY
-        badgeOffsetX = s.badgeOffsetX; badgeOffsetY = s.badgeOffsetY; badgeScale = s.badgeScale
-        shadowSpread = s.shadowSpread; highlightShadowSpread = s.highlightShadowSpread
-    }
-
-    // 与外观文件同名的键，缺的键取默认值
-    init(from decoder: Decoder) throws {
-        self.init(try AppearanceSettings(from: decoder))
-    }
-
-    func apply(to s: inout AppearanceSettings) {
-        s.fontFamily = fontFamily; s.fontSize = fontSize; s.labelFontSize = labelFontSize; s.boldHighlight = boldHighlight
-        s.fontWeight = fontWeight; s.highlightFontWeight = highlightFontWeight; s.labelFontWeight = labelFontWeight
-        s.panelBackgroundHex = panelBackgroundHex; s.highlightBackgroundHex = highlightBackgroundHex
-        s.textColorHex = textColorHex; s.highlightTextColorHex = highlightTextColorHex
-        s.labelColorHex = labelColorHex; s.commentColorHex = commentColorHex
-        s.cornerRadius = cornerRadius; s.itemHeight = itemHeight; s.itemPaddingX = itemPaddingX; s.itemSpacing = itemSpacing
-        s.panelPaddingX = panelPaddingX; s.panelPaddingY = panelPaddingY; s.showPagination = showPagination
-        s.borderColorHex = borderColorHex; s.borderWidth = borderWidth; s.borderPerSide = borderPerSide
-        s.borderTop = borderTop; s.borderRight = borderRight; s.borderBottom = borderBottom; s.borderLeft = borderLeft
-        s.shadowMode = shadowMode; s.shadowColorHex = shadowColorHex; s.shadowRadius = shadowRadius
-        s.shadowOffsetX = shadowOffsetX; s.shadowOffsetY = shadowOffsetY
-        s.highlightShadow = highlightShadow; s.highlightShadowColorHex = highlightShadowColorHex
-        s.highlightShadowRadius = highlightShadowRadius
-        s.highlightShadowOffsetX = highlightShadowOffsetX; s.highlightShadowOffsetY = highlightShadowOffsetY
-        s.badgeOffsetX = badgeOffsetX; s.badgeOffsetY = badgeOffsetY; s.badgeScale = badgeScale
-        s.shadowSpread = shadowSpread; s.highlightShadowSpread = highlightShadowSpread
-    }
-}
-
 extension Comparable {
     func clamped(to range: ClosedRange<Self>) -> Self { min(max(self, range.lowerBound), range.upperBound) }
-}
-
-enum PanelBorder {
-    /// 边框区域：外框圆角矩形减去按四边粗细内缩后的圆角矩形（奇偶填充）。四边相同时与普通描边一致。
-    /// flipped 为 true 时 y 向下（SwiftUI），否则 y 向上（AppKit 图层）。没有边框时返回 nil。
-    static func path(size: CGSize, radius: CGFloat, insets s: AppearanceSettings, flipped: Bool) -> CGPath? {
-        let b = s.borderInsets
-        guard max(b.top, b.right, b.bottom, b.left) > 0, size.width > 0, size.height > 0 else { return nil }
-        let outer = CGRect(origin: .zero, size: size)
-        let topInset = CGFloat(flipped ? b.top : b.bottom), bottomInset = CGFloat(flipped ? b.bottom : b.top)
-        let inner = CGRect(x: CGFloat(b.left), y: topInset,
-                           width: size.width - CGFloat(b.left + b.right), height: size.height - topInset - bottomInset)
-        let r = min(radius, size.width / 2, size.height / 2)
-        let path = CGMutablePath()
-        path.addRoundedRect(in: outer, cornerWidth: r, cornerHeight: r)
-        if inner.width > 0, inner.height > 0 {
-            let ir = max(0, min(r - CGFloat(max(b.top, b.right, b.bottom, b.left)), inner.width / 2, inner.height / 2))
-            path.addRoundedRect(in: inner, cornerWidth: ir, cornerHeight: ir)
-        }
-        return path
-    }
 }

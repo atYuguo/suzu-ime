@@ -17,6 +17,9 @@ public static class UiConverters
 
     public static bool Not(bool value) => !value;
 
+    /// <summary>页面标题同行的小字，前面空一格。</summary>
+    public static string TitleNote(string note) => note.Length > 0 ? "  " + note : "";
+
     /// <summary>图片行的按钮文字：没图时“选择图片…”，有图时“更换…”（与 Mac 相同）。</summary>
     public static string PickImageText(bool hasImage) => hasImage ? "更换…" : "选择图片…";
 
@@ -38,9 +41,6 @@ public static class UiConverters
     /// <summary>实验功能卡片左侧竖条的颜色（橙色），非实验项透明。</summary>
     private static readonly SolidColorBrush ExperimentalBrush = new(Color.FromArgb(0xFF, 0xF7, 0x63, 0x0C));
     public static Brush AccentBrush(bool experimental) => experimental ? ExperimentalBrush : TransparentBrush;
-
-    public static Orientation PreviewOrientation(bool vertical) =>
-        vertical ? Orientation.Vertical : Orientation.Horizontal;
 
     private static readonly SolidColorBrush TransparentBrush = new(Colors.Transparent);
     private static readonly Dictionary<string, SolidColorBrush> HexBrushes = new(StringComparer.OrdinalIgnoreCase);
@@ -65,18 +65,6 @@ public static class UiConverters
     /// <summary>不透明时写成 #RRGGBB，带透明度时写成 #RRGGBBAA（与外观文件相同）。</summary>
     public static string ColorToHex(Color c) =>
         c.A == 255 ? $"#{c.R:X2}{c.G:X2}{c.B:X2}" : $"#{c.R:X2}{c.G:X2}{c.B:X2}{c.A:X2}";
-
-    /// <summary>颜色按 opacity（0～1）再乘一次透明度，用于背景蒙版。</summary>
-    public static Brush HexBrushWithOpacity(string? hex, double opacity)
-    {
-        Color c = HexColor(hex);
-        c.A = (byte)Math.Clamp(Math.Round(c.A * opacity), 0, 255);
-        return new SolidColorBrush(c);
-    }
-
-    public static CornerRadius Radius(double r) => new(Math.Max(0, r));
-
-    public static Thickness Pad(double x, double y) => new(x, y, x, y);
 
     /// <summary>空串用默认字体，与候选框一致：安装目录 share\fonts 里内置的霞鹜新晰黑，没有这个文件时用微软雅黑 UI。</summary>
     public static FontFamily Font(string? family) =>
@@ -103,12 +91,6 @@ public static class UiConverters
 
     /// <summary>字重数值（100～900）转 FontWeight。</summary>
     public static FontWeight Weight(int weight) => new() { Weight = (ushort)Math.Clamp(weight, 1, 999) };
-
-    public static Brush CandidateWordBrush(bool isFirst) =>
-        Resource(isFirst ? "AccentTextFillColorPrimaryBrush" : "TextFillColorPrimaryBrush");
-
-    public static FontWeight CandidateWordWeight(bool isFirst) =>
-        isFirst ? Microsoft.UI.Text.FontWeights.Normal : Microsoft.UI.Text.FontWeights.Normal;
 
     public static Brush PleromaStatusForeground(bool success) =>
         Resource(success ? "SystemFillColorSuccessBrush" : "TextFillColorSecondaryBrush");

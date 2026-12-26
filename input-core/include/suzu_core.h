@@ -1,8 +1,8 @@
 /*
- * suzu_core.h：Suzu Input Core 的窄 C ABI（ABI 版本 1）。
+ * suzu_core.h：Suzu Input Core 的窄 C ABI（ABI 版本 2）。
  *
- * 平台前端（macOS 的 Swift IMK，以后 Windows 的 TSF）只通过本文件调用输入核心。
- * 核心用 C++ 实现，封装 librime 会话、进程内推理、AI 熔断与配置读写，Rime 是唯一数据源。
+ * 平台前端（macOS 的 Swift IMK、Windows 的服务进程）只通过本文件调用输入核心。
+ * 核心用 C++ 实现，封装输入引擎、进程内推理、AI 熔断与配置读写。
  *
  * 约定
  *   - 纯 C：只有不透明句柄、平坦结构体、定宽整数、bool 和 UTF-8 字符串，不出现 C++ 类型。
@@ -17,7 +17,7 @@
  *                     有效期分别为快照释放前、进程生命期、回调返回前。
  *
  * 线程
- *   - SuzuCore 的函数可在任意线程调用，核心内部串行化对 librime 和用户词库的访问。
+ *   - SuzuCore 的函数可在任意线程调用，核心内部串行化对引擎和用户词库的访问。
  *   - 同一个 SuzuSession 同一时刻只能有一个线程调用（通常是前端主线程）。不同会话可以并发。
  *   - suzu_session_process_key 可能为 AI 重排同步等待，等待受配置的时限约束（默认 40/70 ms）。
  *     模型加载、下载和读取宿主上文从不在这条路径上等待。
@@ -49,7 +49,7 @@ extern "C" {
 /* ------------------------------------------------------------------ 版本与握手 */
 
 /* 主版本不同即不兼容。只在结构体末尾追加字段、追加函数或枚举值时不改版本。 */
-#define SUZU_CORE_ABI_VERSION 1
+#define SUZU_CORE_ABI_VERSION 2
 
 #define SUZU_STRUCT_INIT(type, var) \
   do { memset(&(var), 0, sizeof(type)); (var).struct_size = (uint32_t)sizeof(type); } while (0)
@@ -71,8 +71,6 @@ typedef struct SuzuBuildInfo {
   uint32_t abi_version;          /* 核心实现的 SUZU_CORE_ABI_VERSION */
   const char *core_version;      /* 例如 "0.1.0" */
   const char *git_commit;        /* 构建时的 suzu-ime 提交，可能是 "unknown" */
-  const char *librime_version;   /* librime 报告的版本，未链接 librime 时为 NULL */
-  bool has_rime;                 /* 本构建链接了 librime */
   bool has_ai;                   /* 本构建链接了进程内推理核心（core/runtime） */
 } SuzuBuildInfo;
 
@@ -112,7 +110,7 @@ typedef struct SuzuCoreConfig {
   const char *user_data_dir;     /* 用户目录（补丁、用户词库），必填 */
   const char *log_dir;           /* 日志目录，NULL 时用 user_data_dir 下的默认位置 */
   const char *state_dir;         /* 熔断计数等需要跨进程保留的状态，NULL 时同 user_data_dir */
-  const char *app_name;          /* 写入 Rime traits，例如 "rime.suzu" */
+  const char *app_name;          /* 宿主标识，例如 "rime.suzu" */
   const char *distribution_name; /* 例如 "Suzu" */
   const char *distribution_code_name;
   const char *distribution_version;
@@ -120,11 +118,11 @@ typedef struct SuzuCoreConfig {
   void *event_user_data;
 } SuzuCoreConfig;
 
-/* 创建核心：初始化 Rime、读入熔断状态并在后台开始部署检查，不等待部署完成。
+/* 创建核心：初始化 Suzu 输入引擎、读入熔断状态并在后台开始部署检查，不等待部署完成。
  * 一个进程只应创建一个核心。部署完成前创建的会话可以使用，按键会返回未处理。 */
 SUZU_CORE_API SuzuStatus suzu_core_create(const SuzuCoreConfig *config, SuzuCore **out_core);
 
-/* 正常退出：停止推理线程，结束 Rime，并记为“干净退出”（不计入崩溃熔断）。NULL 无操作。
+/* 正常退出：停止推理线程，释放输入引擎，并记为“干净退出”（不计入崩溃熔断）。NULL 无操作。
  * 调用前须先销毁全部会话。 */
 SUZU_CORE_API void suzu_core_destroy(SuzuCore *core);
 
@@ -140,16 +138,24 @@ typedef enum SuzuDeployState {
   SUZU_DEPLOY_FAILED = 2      /* 上一次部署失败，仍在使用上一套可用配置 */
 } SuzuDeployState;
 
-/* 在后台重新部署。full_check 为 true 时检查全部方案与词典（对应“重新部署”菜单）。
- * 立即返回，进度通过事件回调和 suzu_core_deploy_state 获得。 */
+/* 在后台重新读入配置与词库，立即返回。
+ * 平时不必调用：用过的文件变了，核心会自己在后台换上，并发 detail 为 "auto" 的 SUZU_EVENT_DEPLOY_SUCCEEDED；
+ * 新配置有误时继续用原来的，发 SUZU_EVENT_DEPLOY_FAILED，detail 为文件、行号与原因。
+ * full_check 不再起作用。 */
 SUZU_CORE_API SuzuStatus suzu_core_deploy(SuzuCore *core, bool full_check);
+/* 显式重建词库索引。日常配置更新仍用 suzu_core_deploy，结果沿用部署事件。 */
+SUZU_CORE_API SuzuStatus suzu_core_rebuild_index(SuzuCore *core);
+/* 预建词库索引：安装程序换上新版之前，在单独的进程里调用，不需要 SuzuCore。
+ * shared_dir 是新版现在所在的共享目录，installed_dir 是它装好后的位置。只写索引文件，不动用户的设置与词库；
+ * 与正在运行的旧版互不影响。失败时照常安装，首次启动再建。 */
+SUZU_CORE_API SuzuStatus suzu_prebuild_index(const char *user_dir, const char *shared_dir, const char *installed_dir);
 SUZU_CORE_API SuzuDeployState suzu_core_deploy_state(SuzuCore *core);
 
 /* 同步用户词库与用户数据（对应“同步”菜单）。SUZU_OK 只表示已启动，
  * 最终结果通过 SUZU_EVENT_SYNC_SUCCEEDED / SUZU_EVENT_SYNC_FAILED 通知。 */
 SUZU_CORE_API SuzuStatus suzu_core_sync_user_data(SuzuCore *core);
 
-/* Rime 是否处在维护期（部署或同步用户词库正在后台运行）。维护期内按键没有候选。
+/* 输入核心是否正在后台准备方案或同步用户词库。已有的引擎在准备期间可继续提供候选。
  * 同步不会改变 suzu_core_deploy_state，要知道同步何时结束请用这个函数。 */
 SUZU_CORE_API bool suzu_core_is_maintaining(SuzuCore *core);
 
@@ -169,7 +175,7 @@ typedef enum SuzuAiState {
   SUZU_AI_NO_MODEL = 1,   /* 未配置模型、文件缺失或加载失败 */
   SUZU_AI_LOADING = 2,
   SUZU_AI_READY = 3,
-  SUZU_AI_TRIPPED = 4,    /* 已熔断：停发模型请求，按纯 Rime 输入，原因见 trip_reason */
+  SUZU_AI_TRIPPED = 4,    /* 已熔断：停发模型请求，继续使用词库候选，原因见 trip_reason */
   SUZU_AI_BUSY = 5        /* 机器忙：暂停模型请求，模型仍在内存里，到 busy_until_unix_ms 后自动试探恢复 */
 } SuzuAiState;
 
@@ -255,7 +261,9 @@ typedef struct SuzuSnapshot {
   bool simplified;
   bool ascii_punct;
   int32_t ai_state;                /* SuzuAiState */
-  const char *raw_input;           /* Rime 原始输入，用于把可映射的预编辑位置换算成字节；可能为 NULL */
+  const char *raw_input;           /* 原始输入，用于把可映射的预编辑位置换算成字节；可能为 NULL */
+  uint64_t page_token;             /* 本页候选的身份，交给 suzu_session_page_command；旧引擎恒为 0 */
+  uint64_t commit_id;              /* commit_text 的提交号，交给 suzu_session_commit_result；没有上屏或旧引擎时为 0 */
 } SuzuSnapshot;
 
 /* 释放快照。NULL 无操作。每份快照只释放一次。 */
@@ -296,6 +304,8 @@ typedef enum SuzuCommand {
   SUZU_CMD_SET_CARET = 8,            /* arg：输入串内的位置（字节，按 Rime 的 caret_pos） */
   SUZU_CMD_REFRESH = 9,              /* arg：SUZU_EVENT_CANDIDATES_STALE 的令牌。按原输入重算候选；令牌过期、超出时限、
                                         用户已翻页、移动高亮、移动光标或部分选词时不重算，快照的 handled 为 false */
+  SUZU_CMD_KEY_LATE = 11,            /* arg：紧接着的那个按键从按下到现在已过了多少毫秒，在 process_key 之前调用。按键已经排队时，
+                                        核心先不等模型，手停下来后发 SUZU_EVENT_CANDIDATES_STALE 补排。不调用则每个按键都等模型 */
   SUZU_CMD_HOST_EDIT = 10            /* arg：SUZU_HOST_EDIT_ARG(SuzuHostEdit, 次数)。宿主里发生了组字之外的编辑（按键没交给核心，
                                         或前端看到了选区、点击等核心看不到的变化）。核心按它维护会话历史，并让宿主快照作废到
                                         前端推来新快照为止。连续的同类编辑合成一条，只在最后预热一次 */
@@ -314,6 +324,15 @@ typedef enum SuzuHostEdit {
 /* 非按键的操作，参数含义见 SuzuCommand。 */
 SUZU_CORE_API SuzuStatus suzu_session_command(SuzuSession *session, int32_t command,
                                               int32_t arg, const SuzuSnapshot **out_snapshot);
+
+/* 带页令牌的 SUZU_CMD_SELECT、SUZU_CMD_HIGHLIGHT、SUZU_CMD_FORGET：page_token 取自用户看到的那份快照。候选已经换过时
+ * 不执行，快照的 handled 为 false。旧引擎没有令牌，按当前页执行。其余命令返回 SUZU_E_INVALID_ARGUMENT。 */
+SUZU_CORE_API SuzuStatus suzu_session_page_command(SuzuSession *session, int32_t command, uint64_t page_token,
+                                                   int32_t index, const SuzuSnapshot **out_snapshot);
+
+/* 回报 commit_text 是否真的进了宿主。ok 为 false 时核心撤回这次学习。不回报时，会话的下一次操作视为成功。
+ * 不认识或已经结清的提交号忽略。 */
+SUZU_CORE_API SuzuStatus suzu_session_commit_result(SuzuSession *session, uint64_t commit_id, bool ok);
 
 /* 不改变状态，只取当前快照（例如重绘）。 */
 SUZU_CORE_API SuzuStatus suzu_session_snapshot(SuzuSession *session,
@@ -336,7 +355,7 @@ SUZU_CORE_API SuzuStatus suzu_core_cursor_swap(SuzuCore *core, const char *text,
 SUZU_CORE_API void suzu_core_cursor_swap_cancel(SuzuCore *core);
 
 typedef enum SuzuContextSource {
-  SUZU_CONTEXT_NONE = 0,   /* 读不到，核心回落到 Rime 的上屏历史 */
+  SUZU_CONTEXT_NONE = 0,   /* 读不到，核心回落到当前会话的上屏历史 */
   SUZU_CONTEXT_AX = 1,     /* macOS 辅助功能接口 */
   SUZU_CONTEXT_UIA = 2,    /* Windows UI Automation */
   SUZU_CONTEXT_TSF = 3     /* Windows TSF 文本存储 */
@@ -356,7 +375,7 @@ SUZU_CORE_API SuzuStatus suzu_session_set_host_context(SuzuSession *session,
 
 /* ------------------------------------------------------------------ 设置（不需要核心实例） */
 
-/* 设置函数只读写 user_data_dir 里的 Suzu 设置覆盖文件，不启动 Rime，
+/* 设置函数只读写 user_data_dir 里的 Suzu 设置覆盖文件，不启动输入引擎，
  * 独立的设置 App 和过渡期的设置页都直接调用。写入后业务层自动热重载，无需重新部署。 */
 
 /* 字段定义 JSON：每个字段的键、类型、默认值、取值范围与说明。 */
@@ -374,7 +393,7 @@ SUZU_CORE_API SuzuStatus suzu_settings_write_json(const char *user_data_dir,
                                                   char **out_errors_json);
 
 /* 通知核心设置文件已更新（例如跨进程设置 App 写入 suzu_settings.yaml 后）：
- * 业务层组件在下一次按键时立即重读覆盖文件并清缓存，不触发 Rime 重新部署。 */
+ * 业务层组件在下一次按键时立即重读覆盖文件并清缓存，不触发方案重新部署。 */
 SUZU_CORE_API SuzuStatus suzu_core_reload_settings(SuzuCore *core);
 
 /* ------------------------------------------------------------------ 组合推理（Pleroma 预览，不需要核心实例） */
@@ -534,12 +553,47 @@ SUZU_CORE_API SuzuStatus suzu_core_deleted_word_restore_json(SuzuCore *core, con
                                                              const char *raw_code, const char *text,
                                                              char **out_json);
 
+/* ------------------------------------------------------------------ 动态个人词汇（ABI v1 追加） */
+
+/* 连续上屏的几段拼成的短语，只存在本机。日期写成 20261224 这样的整数，取最近一次学到的那天。 */
+typedef enum SuzuPhraseSort {
+    SUZU_PHRASE_SORT_RECENT = 0,   /* 最近学到的在前 */
+    SUZU_PHRASE_SORT_COUNT = 1     /* 次数多的在前 */
+} SuzuPhraseSort;
+
+typedef struct SuzuPhraseFilter {
+    uint32_t struct_size;
+    const char *query;             /* 文字或拼音；空串与 NULL 不筛 */
+    int32_t day_from, day_to;      /* 含两端；0 为不限。不知道日期的算作第 0 天 */
+    int32_t sort;                  /* SuzuPhraseSort；有 query 时先按匹配程度排 */
+} SuzuPhraseFilter;
+
+/* filter 为 NULL 时列出全部，分页同 suzu_core_deleted_words_list_json。返回 JSON：
+ * {"entries": [{"code", "pinyin", "text", "count", "day"}], "days": [{"day", "count"}],
+ *  "activity": [{"day", "count"}], "total", "all_total"}。
+ * code 供删除时传回，pinyin 用于显示；days 是符合 query 的每天有几条，不受日期范围影响，新的在前。
+ * activity 是每天学了多少次，不受筛选影响，词后来被清理掉的也算，旧的在前。
+ * 引擎还没准备好时返回 SUZU_E_NOT_READY。结果由 suzu_string_free 释放。 */
+SUZU_CORE_API SuzuStatus suzu_core_phrases_list_json(SuzuCore *core, const SuzuPhraseFilter *filter,
+                                                     int32_t offset, int32_t limit, char **out_json);
+
+/* 删除若干条，以后拼到也不再学。items 每行一条“code<Tab>text”，已经没有的跳过。
+ * out_removed 可为 NULL。写不进磁盘返回 SUZU_E_IO，本次运行里已经生效。 */
+SUZU_CORE_API SuzuStatus suzu_core_phrases_remove(SuzuCore *core, const char *items, int32_t *out_removed);
+
+/* 删除符合 filter 的全部，keep 里的除外（格式同 items，可为 NULL）。用于全选。 */
+SUZU_CORE_API SuzuStatus suzu_core_phrases_remove_matching(SuzuCore *core, const SuzuPhraseFilter *filter,
+                                                           const char *keep, int32_t *out_removed);
+
+/* 全部清空，连同删除过的记录，之后重新学起。 */
+SUZU_CORE_API SuzuStatus suzu_core_phrases_clear(SuzuCore *core);
+
 /* ------------------------------------------------------------------ 设备同步（ime-201，ABI v1 追加） */
 
-/* 局域网里已配对的设备之间同步：词频（Rime 用户词典）双向合并；配置从主机单向整份覆盖连接方。
+/* 已配对的设备之间经蓝牙同步：用户词频双向合并；配置从主机单向整份覆盖连接方。
  * 主机和连接方在配对时由发起方选定，之后不变（要换就重新配对）。
  * 首次配对时两端显示同一个 6 位短码，用户在两端都确认后才互相信任；之后只与信任列表里的设备同步，全程加密。
- * 发现附近设备由前端用系统的 DNS-SD（服务类型 _suzu-sync._tcp）做，这里只用给出的地址与端口。
+ * 扫描、广播、连接由前端做，每接上一台调用 suzu_sync_link_open，之后只收发包。
  *
  * 事件在核心的内部线程上回调，detail 为一层 JSON：
  *   "pair_code"   {"peer","name","platform","code","incoming","role"}  请用户核对短码后调用 suzu_sync_confirm
@@ -549,35 +603,59 @@ SUZU_CORE_API SuzuStatus suzu_core_deleted_word_restore_json(SuzuCore *core, con
  *   "sync_progress" {"peer","stage"}                           prepare / transfer / merge / wait
  *   "synced"      {"peer","ok","error","note","userdb_sent","userdb_received","config_sent","config_received",
  *                  "config_applied"}                             config_applied 为写入的配置项（JSON 数组的字符串），
- *                                                                非 "[]" 时前端按设置页的规则决定是否重新部署 */
+ *                                                                非 "[]" 时前端按设置页的规则决定是否重新部署
+ *   "link"        {"peer","name","platform","up"}               蓝牙接上（up 为 true）或断开了一台设备，不一定已配对。
+ *                                                                断开时只有 peer 和 up */
 typedef struct SuzuSync SuzuSync;
 typedef void (*SuzuSyncCallback)(void *user_data, const char *event, const char *detail_json);
 
 /* device_name 为显示给对方的名称，platform 为 "macos" / "windows" / "android"。本机身份保存在用户目录的 suzu_sync/。 */
 SUZU_CORE_API SuzuStatus suzu_sync_create(SuzuCore *core, const char *device_name, const char *platform,
                                           SuzuSyncCallback callback, void *user_data, SuzuSync **out);
-/* 停止监听并等进行中的配对、同步结束。 */
+/* 断开所有连接，等进行中的配对、同步结束。 */
 SUZU_CORE_API void suzu_sync_destroy(SuzuSync *sync);
-/* 开始监听。优先用 port（建议固定的 SUZU_SYNC_PORT），为 0 时由系统选。指定的端口被占用时 Windows 返回错误，其他平台改由系统选，*out_port 为实际端口（供 DNS-SD 广播）。 */
-#define SUZU_SYNC_PORT 47321
-SUZU_CORE_API SuzuStatus suzu_sync_start(SuzuSync *sync, int32_t port, int32_t *out_port);
-/* {"id","name","platform","port"}；结果由 suzu_string_free 释放。 */
+/* {"id","name","platform"}；结果由 suzu_string_free 释放。 */
 SUZU_CORE_API SuzuStatus suzu_sync_identity_json(SuzuSync *sync, char **out_json);
-/* [{"id","name","platform","userdb","cold","recent","mapping","role","config","paired_ms","last_ms","last_ok","last_error","addr"}]：role 为本机的角色
+/* [{"id","name","platform","userdb","cold","recent","mapping","role","config","paired_ms","last_ms","last_ok","last_error"}]：role 为本机的角色
  * （"host" / "client"），config 为主机是否把配置同步给连接方。结果由 suzu_string_free 释放。 */
 SUZU_CORE_API SuzuStatus suzu_sync_peers_json(SuzuSync *sync, char **out_json);
-/* 向对方发起配对，后台进行，结果见事件。as_host 为真时本机做主机（本机的配置同步给对方），否则对方做主机。 */
-SUZU_CORE_API SuzuStatus suzu_sync_pair(SuzuSync *sync, const char *host, int32_t port, bool as_host);
+/* 向已接上的设备（见 "link" 事件）发起配对，后台进行，结果见事件。as_host 为真时本机做主机（本机的配置同步给对方），
+ * 否则对方做主机。没接上时返回 SUZU_E_NOT_FOUND。 */
+SUZU_CORE_API SuzuStatus suzu_sync_pair_linked(SuzuSync *sync, const char *peer_id, bool as_host);
 /* 用户核对短码后确认或拒绝。没有等待确认的配对时返回 SUZU_E_NOT_FOUND。 */
 SUZU_CORE_API SuzuStatus suzu_sync_confirm(SuzuSync *sync, const char *peer_id, bool accept);
-/* 立即与已配对设备同步，结果见 "synced" 事件。依次尝试给定地址、上次连通的地址和已知的 .local 主机名。
- * 没有可用地址时返回 SUZU_E_NOT_FOUND。 */
-SUZU_CORE_API SuzuStatus suzu_sync_now(SuzuSync *sync, const char *peer_id, const char *host, int32_t port);
+/* 立即与已配对设备同步，结果见 "synced" 事件。没接上时返回 SUZU_E_NOT_FOUND。 */
+SUZU_CORE_API SuzuStatus suzu_sync_now(SuzuSync *sync, const char *peer_id);
 /* 只改给出的布尔项。userdb、cold、recent、mapping 须双方开启，mapping 在 Hardened 桌面端默认关闭。
  * config 只有主机能改，连接方改返回 SUZU_E_VALIDATION。 */
 SUZU_CORE_API SuzuStatus suzu_sync_set_peer(SuzuSync *sync, const char *peer_id, const char *prefs_json);
 /* 取消配对：从信任列表删掉，之后对方连不进来。 */
 SUZU_CORE_API SuzuStatus suzu_sync_forget(SuzuSync *sync, const char *peer_id);
+
+/* 一条蓝牙连接。只在同步页打开时扫描、广播和连接，任一端离开就断开。
+ * 服务 7062DE7D-EDB9-4225-A2E3-C54371B9714C，两个特征都不要求加密，不做系统配对：
+ *   3EA2051B-9A9B-47B3-A120-DC1ED327CCB1  中心 → 外设，无响应写
+ *   FC49797B-D17A-431C-AA87-F11A28C2C029  外设 → 中心，通知
+ * Windows 当外设时服务改用 D747AC2E-9D2A-4E0F-99DF-FF430EA79630，特征不变，只有 Windows 会去连。
+ * 中心订阅通知后两端各开一条。包的格式见 input-core/src/sync/packet_stream.h，前端原样收发，不用解析。 */
+typedef struct SuzuSyncLink SuzuSyncLink;
+#define SUZU_SYNC_LINK_DUPLICATE 6   /* closed 的原因：两台设备之间已有另一条连接，一分钟内不要再连这个地址 */
+/* 送出一个包，不能阻塞：返回 1 已交给系统；0 系统队列已满，腾出后调用 suzu_sync_link_ready；-1 链路断了。 */
+typedef int32_t (*SuzuSyncLinkSend)(void *user_data, const uint8_t *data, int32_t size);
+/* 连接用完了，恰好回调一次，之后不再用 user_data。中心收到后立即断开；还在同步页时，可以重新连。
+ * reason 见 packet_stream.h 的 LinkClose。与 send 一样在核心的内部线程上回调，不能在里面等 suzu_sync_destroy。 */
+typedef void (*SuzuSyncLinkClosed)(void *user_data, int32_t reason);
+/* central：本机是中心。max_packet：协商后一个包最多多少字节（至少 20，Windows 为 MaxPduSize - 3，且不超过 512）。 */
+SUZU_CORE_API SuzuStatus suzu_sync_link_open(SuzuSync *sync, bool central, int32_t max_packet, SuzuSyncLinkSend send,
+                                             SuzuSyncLinkClosed closed, void *user_data, SuzuSyncLink **out);
+/* 能收发后调用，此后才会回调 send。 */
+SUZU_CORE_API void suzu_sync_link_start(SuzuSyncLink *link);
+SUZU_CORE_API void suzu_sync_link_packet(SuzuSyncLink *link, const uint8_t *data, int32_t size);
+SUZU_CORE_API void suzu_sync_link_ready(SuzuSyncLink *link);
+/* 离开同步页（link_down 为 false，会先告诉对方）或链路已断（true）。之后仍要等 closed。 */
+SUZU_CORE_API void suzu_sync_link_close(SuzuSyncLink *link, bool link_down);
+/* 释放句柄，在 closed 之后调用；suzu_sync_destroy 之后也可以。 */
+SUZU_CORE_API void suzu_sync_link_free(SuzuSyncLink *link);
 
 /* ------------------------------------------------------------------ 候选框图片（背景与挂件，ABI v1 追加，不需要核心实例） */
 

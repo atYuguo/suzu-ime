@@ -65,11 +65,14 @@ enum SyzygyTheme {
         }
     }
 
-    /// Syzygy 联合推理模式主题色：浅色 #4F80CF（与官网暖纸亮色一致），深色 #9B7BF7
-    static let accent = dynamicColor(
+    /// Syzygy 联合推理模式主题色（NSColor 版，供 AppKit 自绘使用）
+    static let accentNSColor = dynamicNSColor(
         light: (0x4F / 255.0, 0x80 / 255.0, 0xCF / 255.0, 1.0),
         dark: { NSColor(srgbRed: 0x9B / 255.0, green: 0x7B / 255.0, blue: 0xF7 / 255.0, alpha: 1.0) }
     )
+
+    /// Syzygy 联合推理模式主题色：浅色 #4F80CF（与官网暖纸亮色一致），深色 #9B7BF7
+    static let accent = Color(nsColor: accentNSColor)
 
     /// 胶囊渐变深色端：浅色 #3D6CB8，深色 #613BC7
     static let accentDeep = dynamicColor(
@@ -155,76 +158,6 @@ struct SettingsForm<Content: View>: View {
     }
 }
 
-/// 可以折叠的表单分组：收起时仍是一张卡片，只留标题行；展开后设置项接在标题行下面。
-/// 收起时标题行右侧显示当前设置的摘要。展开状态按 id 记住；locked 只锁住组内设置项，标题行仍可点击。
-struct FoldSection<Content: View, Footer: View>: View {
-    let title: LocalizedStringKey
-    let summary: String?
-    let locked: Bool
-    @AppStorage private var expanded: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private let content: Content
-    private let footer: Footer
-
-    init(_ title: LocalizedStringKey, id: String, summary: String? = nil, expanded: Bool = false, locked: Bool = false,
-         @ViewBuilder content: () -> Content, @ViewBuilder footer: () -> Footer) {
-        self.title = title
-        self.summary = summary
-        self.locked = locked
-        _expanded = AppStorage(wrappedValue: expanded, "settings.fold.\(id)")
-        self.content = content()
-        self.footer = footer()
-    }
-
-    var body: some View {
-        Section {
-            Button {
-                if reduceMotion {
-                    expanded.toggle()
-                } else {
-                    withAnimation(.snappy(duration: 0.22)) { expanded.toggle() }
-                }
-            } label: {
-                HStack(spacing: 10) {
-                    Text(title)
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    Spacer(minLength: 12)
-                    if !expanded, let summary, !summary.isEmpty {
-                        Text(summary)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    Image(systemName: "chevron.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(expanded ? 90 : 0))
-                        .accessibilityHidden(true)
-                }
-                .padding(.vertical, 3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text(title))
-            .accessibilityValue(expanded ? Text("已展开") : Text("已收起"))
-            .accessibilityHint(Text("展开或收起这一组设置"))
-            if expanded { content.disabled(locked) }
-        } footer: {
-            if expanded { footer }
-        }
-    }
-}
-
-extension FoldSection where Footer == EmptyView {
-    init(_ title: LocalizedStringKey, id: String, summary: String? = nil, expanded: Bool = false, locked: Bool = false,
-         @ViewBuilder content: () -> Content) {
-        self.init(title, id: id, summary: summary, expanded: expanded, locked: locked, content: content,
-                  footer: { EmptyView() })
-    }
-}
-
 struct SettingsSymbol: View {
     let name: String
     @Environment(\.syzygyActive) private var syzygyActive
@@ -253,25 +186,42 @@ struct NumericField: View {
     var defaultValue: Double?
     let commit: (Double) -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var text = ""
     @FocusState private var focused: Bool
+    @State private var owner = Owner()
 
     var body: some View {
+        let fill: Color = colorScheme == .dark ? Color.primary.opacity(0.065) : Color.white.opacity(0.82)
+        let border: Color = colorScheme == .dark ? Color.primary.opacity(0.09) : Color.black.opacity(0.11)
         TextField(title, text: $text, prompt: Text(placeholder))
             .labelsHidden()
-            .textFieldStyle(.roundedBorder)
+            .textFieldStyle(.plain)
+            .font(.callout.monospacedDigit())
             .multilineTextAlignment(.trailing)
-            .monospacedDigit()
-            .frame(width: 64)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .frame(width: 60)
+            .background(fill, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(
+                        focused ? AnyShapeStyle(.tint.opacity(0.65)) : AnyShapeStyle(border),
+                        lineWidth: 1
+                    )
+            )
             .focused($focused)
             .onSubmit(apply)
             .onChange(of: focused) { _, isFocused in
                 if !isFocused { apply() }
             }
-            .onChange(of: value) { _, newValue in
-                if !focused { text = Self.format(newValue, step: step) }
+            // 光标还在框里时数值被别处改了（拖滑块、点预设、撤销），也跟着换，免得离开时把旧数字写回去
+            .onChange(of: value) { _, newValue in text = Self.format(newValue, step: step) }
+            .onChange(of: text) { _, typed in
+                if focused, typed != Self.format(value, step: step) { Self.pending = (owner, apply) } else { forget() }
             }
             .onAppear { text = Self.format(value, step: step) }
+            .onDisappear(perform: forget)
             .help(placeholder)
             .accessibilityLabel(title)
             .accessibilityValue(Self.format(value, step: step))
@@ -283,7 +233,12 @@ struct NumericField: View {
         return String(localized: "默认 \(Self.format(defaultValue, step: step))，范围 \(bounds)")
     }
 
+    private func forget() { if Self.pending?.owner === owner { Self.pending = nil } }
+
     private func apply() {
+        forget()
+        // 只是点进来看了一眼，不能因为取整改掉原来的值
+        guard text != Self.format(value, step: step) else { return }
         let normalized = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "，", with: ".")
         guard let parsed = Double(normalized), parsed.isFinite else {
             text = Self.format(value, step: step)
@@ -298,9 +253,22 @@ struct NumericField: View {
         if next != value { commit(next) }
     }
 
+    private final class Owner {}
+    /// 输到一半、还没有生效的那个输入框
+    private static var pending: (owner: Owner, apply: () -> Void)?
+
+    /// 先让输到一半的数字生效。点图标和按钮不会让输入框失去焦点，要换掉输入框之前先调用，不然数字就丢了
+    static func commitPending() {
+        let apply = pending?.apply
+        pending = nil
+        apply?()
+    }
+
     static func format(_ value: Double, step: Double) -> String {
         if step >= 1 { return String(format: "%.0f", value) }
-        if step < 0.05 { return String(format: "%.2f", value) }
-        return String(format: "%.1f", value)
+        if abs(step * 10 - (step * 10).rounded()) < 1e-9 { return String(format: "%.1f", value) }
+        // 步长 0.25、0.05 这类要两位小数才写得准
+        let text = String(format: "%.2f", value)
+        return step >= 0.05 && text.hasSuffix("0") ? String(text.dropLast()) : text
     }
 }

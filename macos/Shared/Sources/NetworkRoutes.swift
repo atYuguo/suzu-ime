@@ -32,12 +32,15 @@ enum RouteEndpoint: String, CaseIterable, Codable, Identifiable, Sendable {
         }
     }
 
+    // models.json 中 PG200 和 PG100 共用的词表。只用于手动 HEAD 探测。
+    static let probeSHA256 = "16a9b481d23159418c6455d76f36569a9d97d6ce1d5303f5431ce0c621e4fc7c"
+
     /// 轻量探测地址（HEAD，不拉正文，不消耗 GitHub API 限额）
     var probeURL: URL {
         switch self {
         case .cloudflare, .edgeone:
             // 只查固定文件的响应头，不访问原版的更新清单或画廊。
-            return URL(string: "https://\(host)/blob/\(ModelLibrary.grammarSHA256)")!
+            return URL(string: "https://\(host)/blob/\(Self.probeSHA256)")!
         default:
             return URL(string: "https://\(host)/")!
         }

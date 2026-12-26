@@ -9,6 +9,10 @@ namespace suzu::input::models {
 // 计算文件的 SHA-256（小写十六进制，64 字符）。失败返回 false。
 bool sha256_file(const std::string & utf8_path, std::string * out_hex, uint64_t * out_size = nullptr);
 
+// 设置页管理的单模型在载入前按随包名录复核。Windows 记录 id，macOS 记录 id-revision。
+bool managed_ready(const std::string & catalog, const std::string & key,
+                   const std::string & weights, const std::string & vocab);
+
 // 解析 models.json 并结合本地 models_dir / user_data_dir 返回模型列表与状态 JSON。
 SuzuStatus catalog_json(const std::string & catalog_path,
                         const std::string & models_dir,

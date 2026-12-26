@@ -61,6 +61,7 @@ public sealed partial class MigrationPage : Page
         _timer = null;
         if (Sync != null)
         {
+            _ = Sync.LeaveAsync();
             Sync.StateChanged -= OnSyncStateChanged;
             Sync.PropertyChanged -= OnSyncPropertyChanged;
         }
@@ -98,27 +99,18 @@ public sealed partial class MigrationPage : Page
             return;
         }
 
-        var access = new StackPanel { Spacing = 6 };
-        var toggle = ToggleRow("局域网同步", "开启时申请管理员授权，仅允许专用网络和域网络中同一子网的设备连接 TCP 47321。关闭时停止监听并移除规则。",
-            s.Enabled, vm.SetEnabledAsync, padTop: false);
-        toggle.IsHitTestVisible = !vm.Changing && !vm.CleanupPending;
-        access.Children.Add(toggle);
-        if (vm.Changing) access.Children.Add(Caption("正在更改局域网同步设置…"));
-        if (vm.CleanupPending && !vm.Changing)
-        {
-            var retry = new Button { Content = "关闭同步并重试移除防火墙规则" };
-            retry.Click += async (_, _) => await vm.SetEnabledAsync(false);
-            access.Children.Add(retry);
-        }
-        if (!s.Enabled && vm.Notice.Length > 0) access.Children.Add(Caption(vm.Notice));
-        SyncHost.Children.Add(Card(access));
-        if (!s.Enabled || vm.Changing) return;
-
         // 本机
         var self = new StackPanel { Spacing = 4 };
         self.Children.Add(Row(new TextBlock { Text = "设备名称", VerticalAlignment = VerticalAlignment.Center },
             new TextBlock { Text = s.Name, Foreground = Brush("TextFillColorSecondaryBrush"), VerticalAlignment = VerticalAlignment.Center }));
         if (s.Busy.Count == 0 && vm.Notice.Length > 0) self.Children.Add(Caption(vm.Notice));
+        if (s.BluetoothOff)
+        {
+            self.Children.Add(Divider(new Thickness(0, 8, 0, 8)));
+            var open = new Button { Content = "蓝牙设置" };
+            open.Click += (_, _) => _ = Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:bluetooth"));
+            self.Children.Add(Row(new TextBlock { Text = "蓝牙已关闭，打开后可以同步", VerticalAlignment = VerticalAlignment.Center }, open));
+        }
         SyncHost.Children.Add(Card(self));
 
         // 已配对的设备
@@ -135,12 +127,10 @@ public sealed partial class MigrationPage : Page
         // 附近的设备
         SyncHost.Children.Add(SectionTitle("附近的设备"));
         SyncHost.Children.Add(NearbyCard(vm, s));
-        if (s.NearbyOn)
-        {
-            var foot = Caption("配对时，请在两台设备上打开“同步与迁移”页面。");
-            foot.Margin = new Thickness(2, 0, 0, 0);
-            SyncHost.Children.Add(foot);
-        }
+        if (!s.NearbyOn) return;
+        var foot = Caption("两台设备都要使用 3.0 或更高版本，并打开同步页面。");
+        foot.Margin = new Thickness(2, 0, 0, 0);
+        SyncHost.Children.Add(foot);
     }
 
     private UIElement PeerCard(SyncViewModel vm, SyncPeer p)
@@ -159,7 +149,7 @@ public sealed partial class MigrationPage : Page
         nameRow.Children.Add(new TextBlock { Text = p.Name.Length > 0 ? p.Name : p.Id, VerticalAlignment = VerticalAlignment.Center });
         nameRow.Children.Add(RoleBadge(p.Host));
         title.Children.Add(nameRow);
-        title.Children.Add(Caption(SyncViewModel.StatusText(p, vm.State.NearbyOn, vm.IsNear(p), DateTimeOffset.Now)));
+        title.Children.Add(Caption(SyncViewModel.StatusText(p, vm.IsLinked(p), DateTimeOffset.Now)));
         Grid.SetColumn(title, 1);
         head.Children.Add(title);
         UIElement action;
@@ -180,7 +170,7 @@ public sealed partial class MigrationPage : Page
         }
         else
         {
-            var btn = new Button { Content = "立即同步", VerticalAlignment = VerticalAlignment.Center, IsEnabled = vm.IsNear(p) || p.Addr.Length > 0 };
+            var btn = new Button { Content = "立即同步", VerticalAlignment = VerticalAlignment.Center, IsEnabled = vm.IsLinked(p) };
             btn.Click += (_, _) => _ = vm.SyncNowAsync(p.Id);
             action = btn;
         }
@@ -214,11 +204,11 @@ public sealed partial class MigrationPage : Page
         if (open)
         {
             root.Children.Add(Divider());
-            root.Children.Add(ToggleRow("同步词频", "合并两台设备的用户词典", p.Userdb, on => vm.SetUserdbAsync(p.Id, on)));
+            root.Children.Add(ToggleRow("同步词频", "", p.Userdb, on => vm.SetUserdbAsync(p.Id, on)));
             root.Children.Add(Divider());
-            root.Children.Add(ToggleRow("同步小黑屋", "合并删词、隐藏与置顶记录", p.Cold, on => vm.SetColdAsync(p.Id, on)));
+            root.Children.Add(ToggleRow("同步小黑屋", "包括删词、隐藏与置顶", p.Cold, on => vm.SetColdAsync(p.Id, on)));
             root.Children.Add(Divider());
-            root.Children.Add(ToggleRow("同步最近用词", "合并两台设备的近期用词", p.Recent, on => vm.SetRecentAsync(p.Id, on)));
+            root.Children.Add(ToggleRow("同步最近用词", "", p.Recent, on => vm.SetRecentAsync(p.Id, on)));
             root.Children.Add(ToggleRow("同步候选映射", "双方开启后双向合并，删除的映射也会同步", p.Mapping, on => vm.SetMappingAsync(p.Id, on)));
             root.Children.Add(Divider());
             if (p.Host)
@@ -255,14 +245,13 @@ public sealed partial class MigrationPage : Page
     private UIElement NearbyCard(SyncViewModel vm, SyncState s)
     {
         var root = new StackPanel { Spacing = 0 };
-        root.Children.Add(ToggleRow("发现附近的设备", "关闭后不查找附近的设备，本机也不会被发现", s.NearbyOn, on => vm.SetNearbyAsync(on), padTop: false));
+        root.Children.Add(ToggleRow("蓝牙同步与发现", "仅在此页打开时广播、扫描与连接。关闭后断开，保留配对记录。", s.NearbyOn, on => vm.SetNearbyAsync(on), padTop: false));
         if (!s.NearbyOn) return Card(root);
-
+        root.Children.Add(Divider(new Thickness(0, 0, 0, 8)));
         var paired = s.Peers.Select(p => p.Id).ToHashSet();
         var others = s.Nearby.Where(n => !paired.Contains(n.Id)).ToList();
         foreach (SyncNearby n in others)
         {
-            root.Children.Add(Divider());
             var row = new Grid { ColumnSpacing = 12, Padding = new Thickness(0, 8, 0, 8) };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -289,30 +278,29 @@ public sealed partial class MigrationPage : Page
             Grid.SetColumn(pair, 3);
             row.Children.Add(pair);
             root.Children.Add(row);
+            root.Children.Add(Divider());
         }
 
-        root.Children.Add(Divider());
-        var foot = new Grid { Padding = new Thickness(0, 10, 0, 0) };
-        foot.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        foot.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        if (s.Searching)
+        // 离开页面前一直在找。找一会儿没有就不再转圈，之后有设备出现仍会列出来
+        if (others.Count == 0)
         {
-            var searching = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            searching.Children.Add(new ProgressRing { IsActive = true, Width = 16, Height = 16 });
-            searching.Children.Add(Caption("正在查找附近的设备…"));
-            foot.Children.Add(searching);
+            var hint = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Padding = new Thickness(0, 4, 0, 4) };
+            if (s.Searching) hint.Children.Add(new ProgressRing { IsActive = true, Width = 16, Height = 16 });
+            hint.Children.Add(Caption(s.Searching ? "正在查找附近的设备…"
+                : s.BluetoothOff ? "打开蓝牙后开始查找"
+                : s.BluetoothOn ? "没有找到其他设备"
+                : "这台电脑没有可用的蓝牙"));
+            root.Children.Add(hint);
         }
         else
         {
-            var done = Caption(others.Count > 0 ? "查找完成" : "没有找到其他设备");
-            done.VerticalAlignment = VerticalAlignment.Center;
-            foot.Children.Add(done);
-            var again = new Button { Content = "重新查找" };
-            again.Click += (_, _) => _ = vm.DiscoverAsync();
-            Grid.SetColumn(again, 1);
-            foot.Children.Add(again);
+            root.Children.RemoveAt(root.Children.Count - 1);   // 最后一条分隔线
         }
-        root.Children.Add(foot);
+        if (s.HiddenFromWindows)
+        {
+            root.Children.Add(Divider(new Thickness(0, 8, 0, 8)));
+            root.Children.Add(Caption("受蓝牙适配器限制，可能连不上另一台 Windows 电脑"));
+        }
         return Card(root);
     }
 
@@ -351,7 +339,7 @@ public sealed partial class MigrationPage : Page
             HorizontalAlignment = HorizontalAlignment.Center,
             IsTextSelectionEnabled = false,
         });
-        var hint = Caption($"请确认 {p.Name} 上显示的配对码一致。\n两台设备均确认后即可完成配对。");
+        var hint = Caption($"请核对 {p.Name} 上的配对码是否一致，两边都要确认。");
         hint.TextAlignment = TextAlignment.Center;
         hint.HorizontalAlignment = HorizontalAlignment.Center;
         root.Children.Add(hint);
@@ -461,7 +449,7 @@ public sealed partial class MigrationPage : Page
     {
         var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         text.Children.Add(new TextBlock { Text = title });
-        text.Children.Add(new TextBlock
+        if (desc.Length > 0) text.Children.Add(new TextBlock
         {
             Text = desc,
             FontSize = 12,

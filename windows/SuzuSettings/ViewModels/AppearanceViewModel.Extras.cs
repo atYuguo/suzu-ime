@@ -41,6 +41,12 @@ public sealed partial class AppearanceViewModel
         {
             foreach (string name in names) OnPropertyChanged(name);
         }
+        OnPropertyChanged(nameof(ElementChanged));   // 属性栏按它刷新
+        if (key is "scene_theme" or "scene_custom_colors") NotifyScene();
+        if (key.StartsWith("border_", StringComparison.Ordinal))
+            _panelStroke?.Refresh();
+        else if (key.StartsWith("highlight_border_", StringComparison.Ordinal))
+            _highlightStroke?.Refresh();
         if (key.StartsWith("frame_piece_", StringComparison.Ordinal))
         {
             NotifyPieces(cellsChanged: true);
@@ -51,6 +57,8 @@ public sealed partial class AppearanceViewModel
             NotifyPieces(cellsChanged: false);
         }
         NotifySummaries();
+        OnPropertyChanged(nameof(HasMotionSettings));
+        OnPropertyChanged(nameof(NoMotionSettings));
     }
 
     /// <summary>整体换了一份外观：所有绑定都重读。</summary>
@@ -58,23 +66,33 @@ public sealed partial class AppearanceViewModel
     {
         if (_selectedPiece == null || !HasPieceImage(_selectedPiece)) _selectedPiece = FirstPieceWithImage();
         OnPropertyChanged(string.Empty);
+        _panelStroke?.Refresh();
+        _highlightStroke?.Refresh();
+        _sceneStroke?.Refresh();
         RebuildPreview();
     }
 
     private void NotifySummaries()
     {
         OnPropertyChanged(nameof(FontSummary));
-        OnPropertyChanged(nameof(ShadowSummary));
+        OnPropertyChanged(nameof(SceneSummary));
         OnPropertyChanged(nameof(BackgroundSummary));
         OnPropertyChanged(nameof(WidgetSummary));
-        OnPropertyChanged(nameof(FrameSummary));
     }
 
     private static readonly Dictionary<string, string[]> KeyProperties = new()
     {
+        ["scene_theme"] = new[] { nameof(SceneIndex) },
+        ["scene_light"] = new[] { nameof(SceneLightPercent) },
+        ["scene_shadow"] = new[] { nameof(SceneShadowPercent) },
+        ["scene_speed"] = new[] { nameof(SceneSpeedPercent) },
         ["border_color"] = new[] { nameof(BorderColor) },
         ["border_width"] = new[] { nameof(BorderWidth) },
         ["border_per_side"] = new[] { nameof(BorderPerSide), nameof(BorderUniform) },
+        ["border_segmented"] = new[] { nameof(BorderPerSide), nameof(BorderUniform) },
+        ["highlight_border_color"] = new[] { nameof(HighlightBorderColor) },
+        ["highlight_border_width"] = new[] { nameof(HighlightBorderWidth) },
+        ["highlight_border_segmented"] = new[] { nameof(HighlightBorderUniform) },
         ["border_top"] = new[] { nameof(BorderTop) },
         ["border_right"] = new[] { nameof(BorderRight) },
         ["border_bottom"] = new[] { nameof(BorderBottom) },
@@ -95,14 +113,15 @@ public sealed partial class AppearanceViewModel
         ["show_preedit"] = new[] { nameof(ShowPreedit) },
         ["show_comment_text"] = new[] { nameof(ShowCommentText) },
         ["show_model_badge"] = new[] { nameof(ShowModelBadge) },
-        ["color_ai_badge"] = new[] { nameof(AiBadgeDisplayColor), nameof(HasCustomAiBadgeColor) },
-        ["badge_scale"] = new[] { nameof(BadgeScalePercent) },
-        ["font_weight"] = new[] { nameof(TextWeight), nameof(HighlightWeight), nameof(LabelWeight) },
+        ["color_ai_badge"] = new[] { nameof(AiBadgeDisplayColor) },
+        ["font_weight"] = new[] { nameof(TextWeight), nameof(HighlightWeight), nameof(LabelWeight), nameof(PagerWeight) },
         ["highlight_font_weight"] = new[] { nameof(HighlightWeight) },
-        ["label_font_weight"] = new[] { nameof(LabelWeight) },
-        ["badge_offset_x"] = new[] { nameof(BadgeOffsetX) },
-        ["badge_offset_y"] = new[] { nameof(BadgeOffsetY) },
-        ["decorations_enabled"] = new[] { nameof(DecorationsEnabled), nameof(DecorationLocked) },
+        ["label_font_weight"] = new[] { nameof(LabelWeight), nameof(PagerWeight) },
+        ["label_color_from"] = new[] { nameof(DisplayColors), nameof(PagerDisplayColor) },
+        ["comment_color_from"] = new[] { nameof(DisplayColors), nameof(SceneMarkerColor) },
+        ["color_pager"] = new[] { nameof(PagerDisplayColor) },
+        ["pager_font_weight"] = new[] { nameof(PagerWeight) },
+        ["decorations_enabled"] = new[] { nameof(DecorationsEnabled), nameof(DecorationLocked), nameof(DecorationEditable) },
         ["background_image"] = new[] { nameof(HasBackground), nameof(BackgroundInfo) },
         ["background_source"] = new[] { nameof(HasBackgroundSource) },
         ["background_fit"] = new[]
@@ -147,8 +166,7 @@ public sealed partial class AppearanceViewModel
     // ---------------------------------------------------------------- 个性装饰开关
 
     /// <summary>
-    /// 启用个性装饰。开关时换成另一种状态下的那套基础样式（AppearanceFormat.SetDecorations，与 Mac 相同），
-    /// 图片和装饰参数保留。
+    /// 显示装饰图片。只管显不显示：配色、排版和场景不变，图片和参数也都保留。
     /// </summary>
     public bool DecorationsEnabled
     {
@@ -166,8 +184,9 @@ public sealed partial class AppearanceViewModel
         }
     }
 
-    /// <summary>个性装饰页的设置项是否锁住：装饰关闭或正在处理图片时。分组仍可展开查看。</summary>
+    /// <summary>个性装饰页的设置项是否锁住：装饰关闭或正在处理图片时。</summary>
     public bool DecorationLocked => !DecorationsEnabled || SkinBusy;
+    public bool DecorationEditable => !DecorationLocked;
 
     /// <summary>正在导入、处理图片或外观包。</summary>
     [CommunityToolkit.Mvvm.ComponentModel.ObservableProperty]
@@ -176,58 +195,25 @@ public sealed partial class AppearanceViewModel
     partial void OnSkinBusyChanged(bool value)
     {
         OnPropertyChanged(nameof(DecorationLocked));
+        OnPropertyChanged(nameof(DecorationEditable));
         OnPropertyChanged(nameof(CanChangeTheme));
+        OnPropertyChanged(nameof(SceneEditable));
+        NotifyHistory();
     }
 
     /// <summary>外观菜单、星夜初雪和装饰开关可用：已读到外观且没有在处理图片。</summary>
     public bool CanChangeTheme => !SkinBusy;
 
-    // ---------------------------------------------------------------- 两页
-
-    /// <summary>当前显示个性装饰页（否则是基础样式页）。只在界面里切换，不保存。</summary>
-    [CommunityToolkit.Mvvm.ComponentModel.ObservableProperty]
-    private bool _showDecorationPage;
-
-    partial void OnShowDecorationPageChanged(bool value) => OnPropertyChanged(nameof(ShowBasicPage));
-
-    public bool ShowBasicPage => !ShowDecorationPage;
-
     // ---------------------------------------------------------------- 分组摘要（收起时显示在标题行右侧）
 
     public string FontSummary => FontFamily.Length == 0 ? "系统默认" : FontFamily;
-
-    public string ShadowSummary
-    {
-        get
-        {
-            string mode = T("shadow_mode") switch
-            {
-                "custom" => "自定义",
-                "none" => "无阴影",
-                _ => "系统默认",
-            };
-            return F("highlight_shadow") ? mode + "，选中候选有阴影" : mode;
-        }
-    }
 
     public string BackgroundSummary => SetSummary(T("background_image"));
 
     public string WidgetSummary => SetSummary(T("widget_image").Length > 0 ? T("widget_image") : T("widget_source"));
 
-    public string FrameSummary => IsFramePieces ? $"分块，已设置 {PieceCount} 个位置" : SetSummary(T("frame_image"));
-
     private static string SetSummary(string name) => name.Length == 0 ? "未设置" : "已设置";
 
     /// <summary>候选栏一组的摘要（Windows 独有的分组）。</summary>
     public string CandidateBarSummary => $"{(IsVerticalLayout ? "竖排" : "横排")}，每页 {EffectivePageSize} 个";
-
-    /// <summary>a 带 #RRGGBBAA 透明度时减半，用来画柔和的阴影层。</summary>
-    private static string HalfAlpha(string hex) => ScaleAlpha(hex, 0.5);
-
-    private static string ScaleAlpha(string hex, double k)
-    {
-        if (!AppearanceHex.TryParse(hex, out uint rgb, out byte alpha)) return "";
-        byte a = (byte)Math.Clamp(Math.Round(alpha * k), 0, 255);
-        return $"#{rgb:X6}{a:X2}";
-    }
 }

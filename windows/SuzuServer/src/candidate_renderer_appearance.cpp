@@ -80,6 +80,83 @@ void CandidateRenderer::ReloadAppearanceIfNeeded() {
   skin_.BeginSync(appearance_, user_dir_, hwnd_, kMsgSkinReady);
 }
 
+namespace {
+
+// 用户在绘境里选了“根据系统状态减少动画”，并且系统关了“动画效果”或正在节电。默认不跟随，免得以为主题坏了；
+// 开关是用户目录里的一个标记文件，与 Mac 相同，换主题不受影响。
+bool HoldsStill(const std::wstring& user_dir) {
+  if (user_dir.empty() || GetFileAttributesW((user_dir + L"\\motion_follow_system.enabled").c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+  BOOL animate = TRUE;
+  if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0) && !animate) return true;
+  SYSTEM_POWER_STATUS power{};
+  return GetSystemPowerStatus(&power) && power.SystemStatusFlag == 1;
+}
+
+}  // namespace
+
+void CandidateRenderer::SyncScene(const std::wstring& user_dir) {
+  const SceneLibrary::Result r = shared_->scenes.Load(user_dir, appearance_.scene_theme);
+  scene_failed_ = r.failed;
+  suzu::render::SceneAdjust adjust;
+  adjust.light = appearance_.scene_light;
+  adjust.shadow = appearance_.scene_shadow;
+  adjust.speed = appearance_.scene_speed;
+  adjust.recolor = !SceneUsesOwnColors();
+  adjust.panel = suzu::render::Rgba::FromHexRgba(appearance_.panel_bg);
+  adjust.selected = suzu::render::Rgba::FromHexRgba(appearance_.highlight_bg);
+  if (r.theme != nullptr && r.theme->user_colors) {
+    adjust.recolor = true;
+    CurrentBackgrounds(adjust.panel, adjust.selected);
+  }
+  if (r.theme == nullptr || adjust == suzu::render::SceneAdjust{}) {
+    scene_ = r.theme;
+  } else if (scene_ == nullptr || scene_source_ != r.theme || !(scene_adjust_ == adjust)) {
+    auto theme = std::make_shared<suzu::render::SceneTheme>(*r.theme);
+    theme->Adjust(adjust);
+    scene_ = std::move(theme);
+  }
+  if (scene_canvas_ != nullptr && scene_source_ != r.theme) scene_canvas_->motion.Reset();
+  scene_source_ = r.theme;
+  scene_adjust_ = adjust;
+  if (scene_ != nullptr && scene_canvas_ == nullptr) scene_canvas_ = shared_->scenes.Borrow();
+  if (scene_ == nullptr) scene_canvas_.reset();
+  reduced_motion_ = HoldsStill(user_dir);
+}
+
+void CandidateRenderer::ApplyScene(suzu::render::Appearance& ap) const {
+  if (scene_ == nullptr) return;
+  scene_->ApplyLayout(ap);
+  ApplySceneColors(ap.palette);
+  // 极简模板拿高亮底色写选中文字；普通皮肤的这个颜色在场景底板上不保证看得清
+  ap.palette.hl_bg = ap.palette.text;
+  ap.shadow_mode = suzu::render::ShadowMode::kNone;
+  ap.highlight_shadow = false;
+}
+
+void CandidateRenderer::ApplySceneColors(suzu::render::Palette& palette) const {
+  if (SceneUsesOwnColors() && palette.pager) {
+    // 场景没有单独的箭头颜色，用它的序号颜色；场景没指定序号颜色时仍用外观里的
+    suzu::render::Palette arrows = palette;
+    arrows.label = *palette.pager;
+    scene_->ApplyTextColors(arrows);
+    palette.pager = arrows.label;
+  }
+  scene_->ApplyTextColors(palette);
+  if (SceneUsesOwnColors()) return;
+  // 设置页里能改的几种以用户的为准；拼音行没有单独的设置，仍用场景的
+  const suzu::render::Rgba scene_comment = palette.comment;
+  const auto user = [](uint32_t hex) { return suzu::render::Rgba::FromHexRgba(hex); };
+  palette.text = user(appearance_.text);
+  palette.hl_fg = user(appearance_.highlight_text);
+  palette.label = user(appearance_.label);
+  palette.comment = user(appearance_.comment);
+  const suzu::render::Rgba& c = palette.comment;
+  if (c.r != scene_comment.r || c.g != scene_comment.g || c.b != scene_comment.b || c.a != scene_comment.a) {
+    palette.marker = c;
+  }
+  if (appearance_.has_ai_badge_color) palette.badge = user(appearance_.ai_badge_color);
+}
+
 void CandidateRenderer::UpdateCanvas() {
   const AppearanceConfig& ap = appearance_;
   const float s = scale_;
@@ -87,12 +164,31 @@ void CandidateRenderer::UpdateCanvas() {
   const float h = static_cast<float>(height_);
   const skin::RectF panel{0, 0, w, h};
   skin::RectF canvas = panel;
-  sys_shadow_ = ap.shadow_mode == ShadowMode::kSystem
+  const bool scene = scene_ != nullptr;
+  canvas_clipped_ = false;
+  text_dirty_ = true;
+  suzu::render::RectF solid{};
+  sys_shadow_ = !scene && ap.shadow_mode == ShadowMode::kSystem
                     ? static_cast<int>(std::ceil(kShadowSize * s))
                     : 0;
   const float e = static_cast<float>(sys_shadow_);
   canvas = skin::Union(canvas, skin::RectF{-e, -e, w + e, h + e});
-  if (ap.shadow_mode == ShadowMode::kCustom && (ap.shadow.color & 0xFF) != 0) {
+  if (scene) {
+    // 投影和模型的外扩由场景按几何算出，不随动画变化
+    suzu::render::SceneFrame& f = scene_canvas_->frame;
+    const suzu::render::DisplayList& dl = ActiveList();
+    if (suzu::render::BuildScene(dl, *scene_, s, 0.0, f, render::kPixels)) {
+      canvas_clipped_ = f.clipped;
+      const float l = -static_cast<float>(f.origin_x + dl.panel_x);
+      const float t = -static_cast<float>(f.origin_y + dl.panel_y);
+      canvas = skin::Union(canvas, skin::RectF{l, t, l + f.scene.width, t + f.scene.height});
+      solid = f.scene.pixel != nullptr ? f.scene.pixel->solid : f.solid;
+      if (!solid.Empty()) {
+        const float px = static_cast<float>(dl.panel_x), py = static_cast<float>(dl.panel_y);
+        solid = {solid.left - px, solid.top - py, solid.right - px, solid.bottom - py};
+      }
+    }
+  } else if (ap.shadow_mode == ShadowMode::kCustom && (ap.shadow.color & 0xFF) != 0) {
     canvas = skin::Union(canvas, skin::ShadowExtent(panel, ap.shadow.radius * s,
                                                     ap.shadow.spread * s,
                                                     ap.shadow.offset_x * s,
@@ -103,20 +199,47 @@ void CandidateRenderer::UpdateCanvas() {
     skin::RectF widget{};
     if (has_rows_ && skin_.WidgetRect(ap, w, s, widget)) canvas = skin::Union(canvas, widget);
   }
-  margin_left_ = static_cast<int>(std::ceil(std::max(0.0f, -canvas.left)));
-  margin_top_ = static_cast<int>(std::ceil(std::max(0.0f, -canvas.top)));
-  margin_right_ = static_cast<int>(std::ceil(std::max(0.0f, canvas.right - w)));
-  margin_bottom_ = static_cast<int>(std::ceil(std::max(0.0f, canvas.bottom - h)));
+  auto margin = [](float v) { return static_cast<int>(std::ceil(std::max(0.0f, v))); };
+  suzu::render::CanvasMargins m{margin(-canvas.left), margin(-canvas.top), margin(canvas.right - w), margin(canvas.bottom - h)};
+  // 共享画面放不下时裁掉外圈：光影缺一点，总比整个候选窗画不出来好
+  canvas_clipped_ |= suzu::render::FitMargins(width_, height_, render::kPixels, m);
+  margin_left_ = m.left;
+  margin_top_ = m.top;
+  margin_right_ = m.right;
+  margin_bottom_ = m.bottom;
+  reach_ = {};
+  if (!solid.Empty()) {
+    reach_ = {std::min(margin(-solid.left), m.left), std::min(margin(-solid.top), m.top),
+              std::min(margin(solid.right - w), m.right), std::min(margin(solid.bottom - h), m.bottom)};
+  }
+}
+
+void CandidateRenderer::SetPreviewTime(double seconds, bool restart) {
+  preview_time_ = seconds;
+  if (restart && scene_canvas_ != nullptr) scene_canvas_ = std::make_unique<SceneCanvas>();
 }
 
 double CandidateRenderer::AnimationElapsed() const noexcept {
-  return static_cast<double>(GetTickCount64() - anim_epoch_ms_) / 1000.0;
+  if (preview_time_ >= 0.0) return preview_time_;
+  if (reduced_motion_) return 0.0;
+  return std::chrono::duration<double>(std::chrono::steady_clock::now() - anim_epoch_).count();
 }
 
 void CandidateRenderer::UpdateAnimationTimer() {
   if (hwnd_ == nullptr) return;
   UINT ms = 0;
-  if (appearance_.decorations_enabled && visible_) {
+  if (visible_ && (settling_ || LiveBackdrop())) {
+    // 会动的场景约 32 fps，换选时约 60 fps，隐藏即停。系统定时器按 15.6 ms 取整，取两格或一格；
+    // 已在走就不重设：每帧画完再重新计时会多等一格，掉到 20 fps
+    const UINT every = settling_ ? 15 : 30;
+    if (anim_ms_ == every) return;
+    SetTimer(hwnd_, kAnimTimerId, every, nullptr);
+    anim_timer_ = true;
+    anim_ms_ = every;
+    return;
+  }
+  anim_ms_ = 0;
+  if (appearance_.decorations_enabled && visible_ && !reduced_motion_) {
     const bool widget = has_rows_ && !toast_mode_ && skin_.HasWidget();
     ms = skin_.NextFrameDelayMs(appearance_, widget, AnimationElapsed(), scale_);
   }
@@ -146,19 +269,21 @@ bool CandidateRenderer::HandleSkinMessage(HWND hwnd, UINT msg, WPARAM wparam, LP
   if (msg == WM_TIMER && wparam == kAnimTimerId) {
     if (visible_) {
       const double elapsed = AnimationElapsed();
+      const bool live_backdrop = LiveBackdrop() || settling_;
       const int cur_scroll =
           skin_.ScrollPixelOffset(appearance_, static_cast<float>(width_),
                                   static_cast<float>(height_), elapsed, scale_);
       const bool widget = has_rows_ && !toast_mode_ && skin_.HasWidget();
       const size_t cur_frame = widget ? skin_.WidgetFrameIndex(elapsed) : 0;
-      // 滚动取整后像素位置没变且挂件帧号没变时跳过整窗重画（W4）
-      if (cur_scroll != last_scroll_px_ || cur_frame != last_widget_frame_) {
+      // 滚动取整后像素位置没变且挂件帧号没变时跳过整窗重画（W4）；会动的场景每帧重绘
+      if (live_backdrop || cur_scroll != last_scroll_px_ || cur_frame != last_widget_frame_) {
         Render();
       }
       UpdateAnimationTimer();
     } else {
       KillTimer(hwnd, kAnimTimerId);
       anim_timer_ = false;
+      anim_ms_ = 0;
     }
     result = 0;
     return true;

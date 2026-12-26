@@ -64,15 +64,12 @@ object RankSettings {
         Typo("llm_rerank/typo"),
         LatticeAsync("llm_rerank/lattice_async"),
         EmojiDefer("emoji_defer_filter/min_position"),
-        /** AI 模糊音增强开关。切换时核心只把预设扣分 3↔2 互换，自定扣分不变 */
+        /** AI 模糊音增强开关 */
         FuzzySwitch("llm_rerank/unified/fp"),
-        /** 模糊音候选扣分（实际扣分，0–10） */
-        FuzzyPenalty("suzu_ai/fuzzy_penalty"),
         NL("suzu_fuzzy/nl"),
         RL("suzu_fuzzy/rl"),
         FH("suzu_fuzzy/fh"),
         // “AI 与输入辅助”页的开关，三端共用（旧版存在 SharedPreferences，见 [SuzuFeatures.migrateLegacy]）
-        Stage2("llm_rerank/stage2"),
         Generate("llm_rerank/generate"),
         FixHint("suzu_fix/hint"),
         /** 选错修正提示的停顿时间（秒） */
@@ -80,6 +77,8 @@ object RankSettings {
         CursorSwap("suzu_fix/cursor_swap"),
         /** 联想（试验，只在 Android） */
         Predict("suzu_fix/predict"),
+        /** 动态个人词汇系统，开关在“个人词汇系统”页 */
+        Phrases("suzu_personal/phrases"),
         Recent("suzu_personal/recent"),
         Pairs("suzu_personal/pairs"),
         Corr("suzu_personal/corr"),
@@ -268,15 +267,11 @@ class RankSettingsFragment : PaddingPreferenceFragment() {
         values = RankSettings.load()
         val stick = item(RankSettings.Field.Stick, R.string.suzu_rank_stick, R.string.suzu_rank_stick_summary)
         val longKeep = item(RankSettings.Field.LongKeep, R.string.suzu_rank_long_keep, R.string.suzu_rank_long_keep_summary)
-        val penalty = item(RankSettings.Field.FuzzyPenalty, R.string.suzu_rank_fuzzy_penalty, R.string.suzu_rank_fuzzy_penalty_summary)
         val emojiDefer = item(RankSettings.Field.EmojiDefer, R.string.suzu_rank_emoji_defer, R.string.suzu_rank_emoji_defer_summary)
         preferenceScreen = preferenceManager.createPreferenceScreen(preferenceManager.context).apply {
             addCategory(R.string.suzu_cat_long_sentence) {
                 addPreference(stick)
                 addPreference(longKeep)
-            }
-            addCategory(R.string.suzu_fuzzy) {
-                addPreference(penalty)
             }
             addCategory(R.string.suzu_cat_candidates) {
                 addPreference(emojiDefer)
@@ -374,7 +369,7 @@ class RankSettingsFragment : PaddingPreferenceFragment() {
         }
     }
 
-    // “AI 与输入辅助”页切换模糊音增强会改扣分，回到本页时重新读取，不显示也不回写旧值
+    // 从别的页回来时重新读取，不显示也不回写旧值
     override fun onResume() {
         super.onResume()
         values = RankSettings.load()

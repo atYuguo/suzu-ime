@@ -47,10 +47,15 @@ PleromaCheck & pleroma_check() {
     return f;
 }
 
+ManagedModelCheck & managed_model_check() {
+    static ManagedModelCheck f;
+    return f;
+}
+
 // 选择里的文件现在能不能加载：装了检查就用它，否则只看文件在不在
-bool pleroma_loadable(const std::string & ud, const PleromaCfg & p, const RuntimeOverrides::Snapshot & snapshot) {
+bool pleroma_loadable(const SessionHost & host, const PleromaCfg & p, const RuntimeOverrides::Snapshot & snapshot) {
     if (!p.on) return false;
-    if (const auto & f = pleroma_check()) return f(ud, snapshot);
+    if (const auto & f = pleroma_check()) return f(host, snapshot);
     return file_exists(p.model_a) && file_exists(p.vocab_a) &&
            (p.single || (file_exists(p.model_b) && file_exists(p.vocab_b)));
 }
@@ -64,6 +69,7 @@ bool read_hw_accel(const SessionHost & host) {
     return overlay.get_bool(kHwAccelSetting).value_or(false);
 }
 std::optional<bool> g_applied_hw_accel;
+uint64_t g_checked_overrides = 0;   // 已核对过组合和硬件加速的覆盖层版本
 
 PleromaCfg read_pleroma(const std::string & ud, RuntimeOverrides::Snapshot * selection = nullptr) {
     PleromaCfg p;
@@ -136,7 +142,7 @@ std::string active_model_field(const std::string & text, const std::string & key
 
 // Windows 的设置程序切换模型时写 <用户目录>/suzu_active_model.json，模型放在用户目录外的
 // models 目录。读出其中模型与词表都存在的路径；没有这个文件或文件不全时返回 false。
-bool read_active_model(const std::string & ud, std::string * model, std::string * vocab) {
+bool read_active_model(const std::string & ud, std::string * model, std::string * vocab, std::string * id) {
     std::FILE * f = std::fopen((ud + "/suzu_active_model.json").c_str(), "rb");
     if (!f) return false;
     std::string text;
@@ -149,6 +155,7 @@ bool read_active_model(const std::string & ud, std::string * model, std::string 
     if (m.empty() || v.empty() || !file_exists(m) || !file_exists(v)) return false;
     *model = m;
     *vocab = v;
+    *id = active_model_field(text, "active_id");
     return true;
 }
 
@@ -217,11 +224,14 @@ void RerankProcessor::reset_globals() {
     g_applied_selection_set = false;
     g_applied_active.clear();
     g_applied_pleroma.clear();
+    g_applied_hw_accel.reset();
+    g_checked_overrides = 0;
 }
 
-void set_pleroma_check(PleromaCheck check) {
+void set_model_checks(PleromaCheck pleroma, ManagedModelCheck managed) {
     std::lock_guard<std::recursive_mutex> lk(shared().mu);
-    pleroma_check() = std::move(check);
+    pleroma_check() = std::move(pleroma);
+    managed_model_check() = std::move(managed);
 }
 
 RerankProcessor::RerankProcessor(SessionHost & host, SessionState & st, AiBackend * ai)
@@ -354,6 +364,7 @@ void RerankProcessor::apply_config(const std::optional<std::string> & selection)
     const ConfigReader & sc = host_.config();
     g_applied_schema = host_.schema_id();
     BackendConfig bc;
+    std::optional<std::string> managed;
     if (!ai_->is_daemon() && selection && *selection != "legacy") {
         auto rev = selection_revision(*selection);
         std::string sm, sv;
@@ -362,13 +373,18 @@ void RerankProcessor::apply_config(const std::optional<std::string> & selection)
             sm = dir + "/suzu.gguf";
             sv = dir + "/suzu.vocab.txt";
         }
-        if (!sm.empty() && file_exists(sm) && file_exists(sv)) { bc.model_path = sm; bc.vocab_path = sv; }
+        if (!sm.empty() && file_exists(sm) && file_exists(sv)) {
+            bc.model_path = sm;
+            bc.vocab_path = sv;
+            managed = *selection;
+        }
         else { bc.model_path = ""; bc.vocab_path = ""; }
     } else if (!ai_->has_set_enabled()) {
         std::string sm = sc.get_string("llm_rerank/student_model").value_or("");
         std::string sv = sc.get_string("llm_rerank/student_vocab").value_or("");
         // 方案没指定模型时，用设置程序里选中的模型；没选过再用用户目录里的 suzu.gguf
-        if (sm.empty() && sv.empty() && !ud.empty()) (void)read_active_model(ud, &sm, &sv);
+        std::string id;
+        if (sm.empty() && sv.empty() && !ud.empty() && read_active_model(ud, &sm, &sv, &id)) managed = id;
         if (sm.empty() && !ud.empty()) sm = ud + "/suzu.gguf";
         if (sv.empty() && !ud.empty()) sv = ud + "/suzu.vocab.txt";
         if (file_exists(sm) && file_exists(sv)) {
@@ -411,7 +427,7 @@ void RerankProcessor::apply_config(const std::optional<std::string> & selection)
     if (!ai_->is_daemon()) {
         RuntimeOverrides::Snapshot snapshot;
         const PleromaCfg pl = read_pleroma(ud, &snapshot);
-        const bool loadable = pleroma_loadable(ud, pl, snapshot);   // 文件损坏或写了一半时不加载
+        const bool loadable = pleroma_loadable(host_, pl, snapshot);   // 文件损坏或写了一半时不加载
         if (loadable && pl.single) {
             bc.model_path = pl.model_a;
             bc.vocab_path = pl.vocab_a;
@@ -426,6 +442,12 @@ void RerankProcessor::apply_config(const std::optional<std::string> & selection)
             bc.weight_a = pl.weight_a;
             bc.fusion_schedule = pl.schedule;
         } else {
+            // 组合优先，只有实际回退到设置页管理的单模型时才核对它。手动指定的本地模型不依赖名录。
+            if (const auto & check = managed_model_check(); managed && check &&
+                (!bc.model_path || !bc.vocab_path || !check(host_, *managed, *bc.model_path, *bc.vocab_path))) {
+                bc.model_path = "";
+                bc.vocab_path = "";
+            }
             bc.model_b_path = "";   // 不组合：清掉上一次的模型 B
             bc.vocab_b_path = "";
             bc.weight_a = 1.0;
@@ -472,12 +494,13 @@ void RerankProcessor::load_llm() {
     std::string active;
     if (!ai_->is_daemon()) {
         const std::string ud = host_.user_dir();
+        g_checked_overrides = shared().overrides.refresh(ud);
         std::vector<std::string> lines;
         if (!ud.empty() && read_lines(ud + "/.suzu-models/selection", lines)) {
             selection = lines.empty() ? std::string("disabled") : lines[0];
         }
-        std::string m, v;
-        if (!ud.empty() && read_active_model(ud, &m, &v)) active = m + "|" + v;
+        std::string m, v, id;
+        if (!ud.empty() && read_active_model(ud, &m, &v, &id)) active = id + "|" + m + "|" + v;
     }
     const bool schema_changed = !g_applied_schema || *g_applied_schema != host_.schema_id();
     const bool selection_changed = !g_applied_selection_set || g_applied_selection != selection;
@@ -553,9 +576,17 @@ void RerankProcessor::on_option(const std::string & name) {
         }
         if (!done) ai_->set_enabled(v);
     }
-    if (name == "ai_no_log" && host_.get_option(name)) {
-        // 进入受限输入框时切断学习和撤回链，避免退格改写上一个输入框的记录。
+    if (name == "ai_no_log") {
+        // 切换受限状态时，既不能沿用旧上文，也不能在恢复重排时补学这段历史。
+        reset_history();
+        st_.commit_base = host_.commit_history();
+        st_.caret_known = false;
+        st_.last_prep_ctx.clear();
+        st_.app_last_prep.reset();
+        st_.select_info.reset();
+        st_.rerank.reset();
         st_.formula_ctx.clear();
+        shared().filter_cache.reset();
         shared().pairs.reset(/*discard_undo=*/true);
         last_commit_text_.reset();
         last_corpus_id_.reset();
@@ -622,15 +653,14 @@ void RerankProcessor::choice_memory(const SelectQuery & q) {
     if (!s || !s->whole || !is_lower_alpha(s->input)) return;
     // 整段上屏时上屏已先发生，要用过滤器在上屏前记下的“前一个词”
     std::optional<std::string> prev = s->filled ? s->info->prev : shared().pairs.prev();
-    if (!prev) return;
-    shared().pairs.record_choice(*prev, s->input, s->text, s->sel > 1 ? 2.0 : 0.5);
+    shared().pairs.record_selection(prev, s->input, s->text, s->sel > 1 ? 2.0 : 0.5, s->info ? s->info->raw_top : "");
 }
 
 void RerankProcessor::select_stats(const SelectQuery & q) {
+    if (host_.get_option("ai_no_log")) return;
     fired_++;
     if (fired_ <= 3) diag_line("select_notifier fired #" + std::to_string(fired_));
     try {
-        if (host_.get_option("ai_no_log")) return;
         auto s = resolve_selection(q, st_.select_info, "stats");
         if (!s) return;
         const std::string & text = s->text;
@@ -870,7 +900,8 @@ KeyResult RerankProcessor::process_key(const KeyInfo & key) {
                            host_.get_option("ai_no_log"));
 
     if (!wired_ || !g_applied_schema || *g_applied_schema != host_.schema_id()) load_llm();
-    else if (ai_ && !ai_->is_daemon() && read_pleroma(host_.user_dir()).sig != g_applied_pleroma) load_llm();   // 组合设置热更新
+    // 不在每个按键上复制整张覆盖表、解析组合权重和拼接模型路径。通知或轮询发现变化后再核对。
+    else if (ai_ && !ai_->is_daemon() && shared().overrides.refresh(host_.user_dir()) != g_checked_overrides) load_llm();
 
     // 与 AI 开关无关：编辑键让个人词对的“前一个词”作废；选词后立刻退格给刚记的训练语料打“被修改”标记
     if (host_.input().empty() && processor_edit_key(key.repr)) {

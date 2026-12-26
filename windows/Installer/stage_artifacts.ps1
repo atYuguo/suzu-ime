@@ -15,7 +15,9 @@
   [string]$DictPackDir = "",
   [string]$DictPackArchive = "",
   # 内置候选字体（霞鹜新晰黑）。不传就按固定地址下载；两种都核对 sha256。
-  [string]$BundledFontFile = ""
+  [string]$BundledFontFile = "",
+  # 装好后让已打开的软件也换上新的输入法内核。只给本机试装的开发包用，正式版不加：软件重启后才换。
+  [switch]$HotSwitch
 )
 
 $ErrorActionPreference = "Stop"
@@ -66,6 +68,7 @@ New-Item -ItemType Directory -Force -Path `
 $required = @(
   @{ Src = (Join-Path $X64BuildDir "SuzuServer\SuzuServer.exe"); Dst = (Join-Path $StageDir "SuzuServer.exe") },
   @{ Src = (Join-Path $X64BuildDir "SuzuSetup\SuzuSetup.exe"); Dst = (Join-Path $StageDir "SuzuSetup.exe") },
+  @{ Src = (Join-Path $X64BuildDir "SuzuMcp\SuzuMcp.exe"); Dst = (Join-Path $StageDir "SuzuMcp.exe") },
   @{ Src = (Join-Path $X64BuildDir "SuzuControl\SuzuControl.dll"); Dst = (Join-Path $StageDir "SuzuControl.dll") },
   @{ Src = (Join-Path $X64BuildDir "SuzuTIP\SuzuTIP.dll"); Dst = (Join-Path $StageDir "x64\SuzuTIP.dll") },
   @{ Src = (Join-Path $X86BuildDir "SuzuTIP\SuzuTIP.dll"); Dst = (Join-Path $StageDir "x86\SuzuTIP.dll") }
@@ -76,16 +79,25 @@ foreach ($item in $required) {
   Copy-Item -Path $item.Src -Destination $item.Dst -Force
 }
 
-# Stage real input-core runtime DLLs (rime_llm.dll + rime.dll) when provided.
-if ($CoreDir) {
-  foreach ($dll in @("rime_llm.dll", "rime.dll")) {
-    $srcDll = Join-Path $CoreDir $dll
-    if (-not (Test-Path $srcDll)) { throw "Missing core DLL: $srcDll" }
-    Copy-Item -Path $srcDll -Destination (Join-Path $StageDir $dll) -Force
-  }
+# 输入法内核按内容的哈希命名，外壳按 current.txt 选用（见 SuzuTIP\src\core_api.h）
+foreach ($a in @(@{ Dir = $X64BuildDir; Name = "x64" }, @{ Dir = $X86BuildDir; Name = "x86" })) {
+  $src = Join-Path $a.Dir "SuzuTIP\SuzuTipCore.dll"
+  if (-not (Test-Path $src)) { throw "Missing artifact: $src" }
+  $dst = Join-Path $StageDir $a.Name
+  Get-ChildItem $dst -Filter "SuzuTipCore-*.dll" | Remove-Item -Force
+  $core = "SuzuTipCore-$((Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash.Substring(0, 12).ToLowerInvariant()).dll"
+  Copy-Item -LiteralPath $src -Destination (Join-Path $dst $core) -Force
+  [IO.File]::WriteAllText((Join-Path (Resolve-Path $dst).ProviderPath "current.txt"), "current=$core`r`nhot_switch=$([int][bool]$HotSwitch)`r`n")
 }
 
-# Stage x64 VC++ CRT redistributable DLLs next to rime_llm.dll / rime.dll so the
+# Stage the real input core when provided.
+if ($CoreDir) {
+  $srcDll = Join-Path $CoreDir "rime_llm.dll"
+  if (-not (Test-Path $srcDll)) { throw "Missing core DLL: $srcDll" }
+  Copy-Item -Path $srcDll -Destination (Join-Path $StageDir "rime_llm.dll") -Force
+}
+
+# Stage x64 VC++ CRT redistributable DLLs next to rime_llm.dll so the
 # server runs on clean Windows machines without preinstalled VC++ Redistributable.
 if (-not $VcRedistDir) {
   $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -120,29 +132,28 @@ if (-not (Test-Path (Join-Path $SettingsOutDir "SuzuSettings.exe"))) {
   throw "Missing SuzuSettings.exe in $SettingsOutDir"
 }
 if (-not (Test-Path (Join-Path $SettingsOutDir "coreclr.dll"))) {
-  throw "SuzuSettings output is not self-contained (.NET 8 coreclr.dll missing in $SettingsOutDir). Use 'dotnet publish -r win-x64 --self-contained true'."
+  throw "SuzuSettings output is not self-contained (.NET coreclr.dll missing in $SettingsOutDir). Use 'dotnet publish -r win-x64 --self-contained true'."
 }
 
 Copy-Item -Path (Join-Path $SettingsOutDir "*") -Destination (Join-Path $StageDir "settings") -Recurse -Force
 # Ensure SuzuControl.dll is co-located with SuzuSettings.exe for P/Invoke.
 Copy-Item -Path (Join-Path $X64BuildDir "SuzuControl\SuzuControl.dll") -Destination (Join-Path $StageDir "settings\SuzuControl.dll") -Force
 
-# Stage shared resources (models.json + optional full Rime schema and dictionaries).
+# Both model catalogs are required by the input process, including on first startup after an upgrade.
 $shareDir = Join-Path $StageDir "share"
-$modelsJson = Join-Path $repoRoot "models.json"
-if (Test-Path $modelsJson) {
-  Copy-Item -Path $modelsJson -Destination (Join-Path $shareDir "models.json") -Force
-}
-# pleroma.json: model library catalog for Syzygy (two-model) inference (shared with Android and macOS)
-$pleromaJson = Join-Path $repoRoot "pleroma.json"
-if (Test-Path $pleromaJson) {
-  Copy-Item -Path $pleromaJson -Destination (Join-Path $shareDir "pleroma.json") -Force
+foreach ($catalogName in @("models.json", "pleroma.json")) {
+  Copy-Item -LiteralPath (Join-Path $repoRoot $catalogName) -Destination (Join-Path $shareDir $catalogName) -Force -ErrorAction Stop
 }
 # dicts.json: catalog of built-in add-on dictionaries for the Settings dictionary page (shared with Android and macOS)
 $dictsJson = Join-Path $repoRoot "dicts.json"
 if (Test-Path $dictsJson) {
   Copy-Item -Path $dictsJson -Destination (Join-Path $shareDir "dicts.json") -Force
 }
+
+# 绘境“添加元素”里的 3D 模型，候选窗和设置预览从 share\scenes 读取。场景主题不随包自带，从方寸画廊下载
+$scenesDir = Join-Path $shareDir "scenes"
+New-Item -ItemType Directory -Force -Path $scenesDir | Out-Null
+Copy-Item -Path (Join-Path $repoRoot "core\render\themes\*") -Include "*.glb" -Destination $scenesDir -Force
 
 # 内置候选字体：霞鹜新晰黑 v1.309（IPA Font License 1.0，原样再分发须附许可证）。
 # 候选窗和设置预览从 share\fonts 私下加载，不装进系统字体目录。
@@ -191,7 +202,7 @@ if ($RimeConfigDir) {
     $srcD = Join-Path $RimeConfigDir $d
     if (Test-Path $srcD) { Copy-Item -Path $srcD -Destination (Join-Path $shareDir $d) -Recurse -Force }
   }
-  # 随包自带的 OpenCC 简繁转换数据（s2t.json + STCharacters/STPhrases.ocd2），
+  # 随包自带的 OpenCC 简繁转换数据（s2t.json + STCharacters/STPhrases.txt），
   # 补齐 rime-suzu/opencc 只带 emoji 词表导致 Windows 简繁切换找不到 s2t.json 的缺失
   $bundledOpencc = Join-Path $repoRoot "shared\opencc"
   if (Test-Path -LiteralPath $bundledOpencc) {
@@ -217,7 +228,7 @@ if ($RimeConfigDir) {
   if (Test-Path $customYaml) {
     Copy-Item -Path $customYaml -Destination (Join-Path $shareDir "suzu_rime_ice.yaml") -Force
   }
-  # Wire suzu_rime_ice -> suzu_pack -> rime_ice.custom -> suzu_settings -> suzu_appearance -> suzu_dicts -> suzu_grammar
+  # Wire suzu_rime_ice -> suzu_pack -> rime_ice.custom -> suzu_settings -> suzu_dicts -> suzu_grammar
   # into rime_ice.schema.yaml. suzu_dicts holds translator/packs for user-imported dictionaries (written by the input core, ime-151).
   $schemaPath = Join-Path $shareDir "rime_ice.schema.yaml"
   if (Test-Path $schemaPath) {
@@ -232,7 +243,6 @@ if ($RimeConfigDir) {
         $outLines.Add('  - suzu_pack:/patch?')
         $outLines.Add('  - rime_ice.custom:/patch?')
         $outLines.Add('  - suzu_settings:/patch?')
-        $outLines.Add('  - suzu_appearance:/patch?')
         $outLines.Add('  - suzu_dicts:/patch?')
         $outLines.Add('  - suzu_grammar:/patch?')
         $inPatch = $true
@@ -252,7 +262,6 @@ if ($RimeConfigDir) {
       $outLines.Add('  - suzu_pack:/patch?')
       $outLines.Add('  - rime_ice.custom:/patch?')
       $outLines.Add('  - suzu_settings:/patch?')
-      $outLines.Add('  - suzu_appearance:/patch?')
       $outLines.Add('  - suzu_dicts:/patch?')
       $outLines.Add('  - suzu_grammar:/patch?')
     }
@@ -324,7 +333,14 @@ if ($RimeConfigDir) {
     }
   } else {
     $catalog = Get-Content (Join-Path $repoRoot "dicts.json") -Raw -Encoding UTF8 | ConvertFrom-Json
-    $pack = $catalog.packs | Where-Object { $_.id -eq "frost" }
+    $packs = @($catalog.packs | Where-Object { $_.id -ceq "frost" })
+    if ($packs.Count -ne 1) { throw "Expected one Frost dictionary pack" }
+    $pack = $packs[0]
+    if ($pack.commit -cnotmatch '^[a-f0-9]{40}$' -or $pack.sha256 -cnotmatch '^[a-f0-9]{64}$' -or
+        [long]$pack.size -le 0 -or
+        $pack.url -cne "https://github.com/1zumiii/rime-suzu/releases/download/dict-packs/frost-$($pack.commit.Substring(0, 12)).zip") {
+      throw "Invalid Frost dictionary source or checksum metadata"
+    }
     $packWork = Join-Path ([System.IO.Path]::GetTempPath()) ("suzu-frost-" + [guid]::NewGuid())
     New-Item -ItemType Directory -Path $packWork | Out-Null
     try {
@@ -332,8 +348,9 @@ if ($RimeConfigDir) {
         $DictPackArchive = Join-Path $packWork "frost.zip"
         Invoke-WebRequest -UseBasicParsing -Uri $pack.url -OutFile $DictPackArchive
       }
-      if ((Get-FileHash -LiteralPath $DictPackArchive -Algorithm SHA256).Hash -ne $pack.sha256) {
-        throw "The bundled Frost dictionary archive failed SHA-256 verification"
+      if ((Get-Item -LiteralPath $DictPackArchive).Length -ne [long]$pack.size -or
+          (Get-FileHash -LiteralPath $DictPackArchive -Algorithm SHA256).Hash -ne $pack.sha256) {
+        throw "The bundled Frost dictionary archive failed size or SHA-256 verification"
       }
       $unpacked = Join-Path $packWork "unpacked"
       Expand-Archive -LiteralPath $DictPackArchive -DestinationPath $unpacked

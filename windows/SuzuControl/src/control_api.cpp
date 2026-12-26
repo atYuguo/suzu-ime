@@ -1,16 +1,25 @@
 #define SUZU_WIN_CONTROL_EXPORTS
 #include <suzu/win/control/control_api.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
+
+#include "appearance_config.h"
+#include "candidate_renderer.h"
+#include "candidate_skin.h"
 
 #include <suzu/win/protocol/errors.h>
 #include <suzu/win/protocol/frame.h>
 #include <suzu/win/protocol/messages.h>
 #include <suzu/win/transport/pipe_client.h>
 #include <suzu/win/transport/pipe_endpoint.h>
+
+#include "suzu/appearance/appearance.h"
 
 namespace {
 
@@ -321,6 +330,261 @@ int32_t suzu_win_control_invoke(const char* pipe_name_utf8,
     out_result->action_status = ctrl_resp.status_code;
     out_result->result_json = DupString(ctrl_resp.result_json);
     return SUZU_CONTROL_OK;
+  } catch (...) {
+    return SUZU_CONTROL_INTERNAL_ERROR;
+  }
+}
+
+void suzu_win_control_free_bytes(uint8_t* buf) {
+  std::free(buf);
+}
+
+namespace {
+// 裸指针：线程退出时不析构。线程退出回调里释放 Direct2D 会留下一把没人解开的 dxgi 锁，
+// 之后任何线程再创建渲染器都会卡死。由 suzu_win_control_release_preview 释放。
+thread_local suzu::win::tip::CandidateRenderer* g_tl_preview_renderer = nullptr;
+thread_local std::vector<SuzuControlPreviewRegion> g_tl_preview_regions;
+thread_local int32_t g_tl_preview_highlighted = 0;  // 画布上示例选中的是第几个
+thread_local std::vector<SuzuControlScenePart> g_tl_preview_parts;
+
+const std::shared_ptr<suzu::win::tip::CandidateSkin::Cache>& PreviewCache() {
+  static const auto cache = std::make_shared<suzu::win::tip::CandidateSkin::Cache>();
+  return cache;
+}
+
+extern "C++" template <class T>
+int32_t CopyOut(const std::vector<T>& from, T* out, int32_t capacity) {
+  const int32_t total = static_cast<int32_t>(from.size());
+  if (out != nullptr && capacity > 0) std::copy_n(from.begin(), std::min(total, capacity), out);
+  return total;
+}
+}  // namespace
+
+void suzu_win_control_release_preview(void) {
+  delete std::exchange(g_tl_preview_renderer, nullptr);
+  g_tl_preview_regions.clear();
+  g_tl_preview_parts.clear();
+}
+
+int32_t suzu_win_control_preview_regions(SuzuControlPreviewRegion* out_regions, int32_t capacity) {
+  return CopyOut(g_tl_preview_regions, out_regions, capacity);
+}
+
+int32_t suzu_win_control_preview_scene_parts(SuzuControlScenePart* out_parts, int32_t capacity) {
+  return CopyOut(g_tl_preview_parts, out_parts, capacity);
+}
+
+void suzu_win_control_set_preview_highlighted(int32_t index) { g_tl_preview_highlighted = std::max(0, index); }
+
+void suzu_win_control_set_scene_draft(const char* id_utf8, const char* json_utf8) {
+  try {
+    const bool on = id_utf8 != nullptr && id_utf8[0] != '\0' && json_utf8 != nullptr;
+    PreviewCache()->scenes.SetDraft(on ? id_utf8 : "", on ? json_utf8 : "");
+  } catch (...) {
+  }
+}
+
+int32_t suzu_win_control_check_model(const uint8_t* data, int32_t size, char* out_error, int32_t capacity) {
+  if (out_error == nullptr || capacity <= 0) return SUZU_CONTROL_INVALID_ARGUMENT;
+  out_error[0] = '\0';
+  try {
+    suzu::render::Mesh mesh;
+    std::string error;
+    if (data != nullptr && size > 0 && suzu::render::LoadGlbMesh(data, static_cast<size_t>(size), mesh, error)) {
+      return SUZU_CONTROL_OK;
+    }
+    const size_t n = std::min(error.size(), static_cast<size_t>(capacity) - 1);
+    std::memcpy(out_error, error.data(), n);
+    out_error[n] = '\0';
+    return SUZU_CONTROL_INVALID_ARGUMENT;
+  } catch (...) {
+    return SUZU_CONTROL_INTERNAL_ERROR;
+  }
+}
+
+char* suzu_win_control_appearance(const char* method_utf8, const char* args_json_utf8) {
+  try {
+    return DupString(suzu::appearance::Call(method_utf8 != nullptr ? method_utf8 : "",
+                                            args_json_utf8 != nullptr ? args_json_utf8 : "{}"));
+  } catch (...) {
+    return nullptr;
+  }
+}
+
+namespace {
+
+extern "C++" suzu::win::protocol::SnapshotResponse PreviewSnapshot(int32_t page_size) {
+  // 与设置页预览一致的示例候选（含首项推理标识 ◇ 与翻页状态）
+  static const char* kWords[9] = {
+      "\xE4\xBD\xA0\xE5\xA5\xBD\xE4\xB8\x96\xE7\x95\x8C",  // 你好世界
+      "\xE4\xBD\xA0\xE5\xA5\xBD",                          // 你好
+      "\xE6\x8B\x9F\xE5\xA5\xBD",                          // 拟好
+      "\xE6\xB3\xA5\xE5\x9A\x8E",                          // 泥嚎
+      "\xE4\xBD\xA0\xE8\xB1\xAA",                          // 你豪
+      "\xE5\xA6\xAE\xE5\xA5\xBD",                          // 妮好
+      "\xE9\x9C\x93\xE8\x99\xB9",                          // 霓虹
+      "\xE9\x80\x86\xE8\xA1\x8C",                          // 逆行
+      "\xE6\xB3\xA5\xE6\xB2\xB3",                          // 泥河
+  };
+  const int count = std::clamp(page_size <= 0 ? 5 : page_size, 1, 9);
+  suzu::win::protocol::SnapshotResponse snap{};
+  snap.preedit = "ni hao shi jie";
+  snap.highlighted = g_tl_preview_highlighted % count;
+  snap.page_no = 0;
+  snap.is_last_page = false;
+  snap.ai_state = 3;  // SUZU_AI_READY (✦ AI)
+  snap.candidates.reserve(static_cast<size_t>(count));
+  for (int i = 0; i < count; ++i) {
+    suzu::win::protocol::CandidateItem item{};
+    item.label = std::to_string(i + 1);
+    item.text = kWords[i];
+    // 选中和未选中的标识颜色不同，候选够多时各给一个
+    if (i == 0 || (i == 2 && count > 3)) item.comment = "\xE2\x97\x87";  // ◇
+    snap.candidates.push_back(std::move(item));
+  }
+  return snap;
+}
+
+extern "C++" suzu::win::protocol::SnapshotResponse SampleSnapshot(const SuzuControlSample& sample) {
+  suzu::win::protocol::SnapshotResponse snap{};
+  if (sample.preedit_utf8 != nullptr) snap.preedit = sample.preedit_utf8;
+  snap.highlighted = sample.highlighted;
+  snap.ai_state = 3;
+  for (int i = 0; i < sample.count; ++i) {
+    suzu::win::protocol::CandidateItem item{};
+    item.label = std::to_string(i + 1);
+    if (sample.words_utf8[i] != nullptr) item.text = sample.words_utf8[i];
+    if (i == 1) item.comment = "\xE2\x97\x88";  // ◈
+    snap.candidates.push_back(std::move(item));
+  }
+  return snap;
+}
+
+int32_t RenderPreview(const char* appearance_json_utf8, const char* user_dir_utf8, uint32_t dpi, uint8_t system_dark,
+                      const suzu::win::protocol::SnapshotResponse& snap, SuzuControlSample* sample,
+                      SuzuControlPreviewResult* out_result) {
+  if (out_result == nullptr ||
+      out_result->struct_size != sizeof(SuzuControlPreviewResult) ||
+      appearance_json_utf8 == nullptr || appearance_json_utf8[0] == '\0') {
+    return SUZU_CONTROL_INVALID_ARGUMENT;
+  }
+  out_result->full_w = 0;
+  out_result->full_h = 0;
+  out_result->panel_x = 0;
+  out_result->panel_y = 0;
+  out_result->panel_w = 0;
+  out_result->panel_h = 0;
+  out_result->pbgra_pixels = nullptr;
+  out_result->pbgra_size = 0;
+  out_result->flags = 0;
+  g_tl_preview_regions.clear();
+  g_tl_preview_parts.clear();
+
+  try {
+    suzu::win::tip::AppearanceConfig ap{};
+    if (!suzu::win::tip::ParseAppearanceJson(appearance_json_utf8, ap)) {
+      return SUZU_CONTROL_INVALID_ARGUMENT;
+    }
+
+    std::wstring user_dir;
+    if (user_dir_utf8 != nullptr && user_dir_utf8[0] != '\0') {
+      Utf8ToWide(user_dir_utf8, user_dir);
+    }
+
+    if (!g_tl_preview_renderer) {
+      g_tl_preview_renderer = new suzu::win::tip::CandidateRenderer(L"", PreviewCache());
+    }
+
+    g_tl_preview_renderer->SetPreviewTime(sample != nullptr ? sample->seconds : -1.0, sample != nullptr && sample->restart != 0);
+    suzu::win::tip::CandidateRenderer::PreviewOutput pv{};
+    if (!g_tl_preview_renderer->RenderPreview(ap, user_dir, dpi == 0 ? 96u : dpi, system_dark != 0, snap, pv) ||
+        pv.pbgra.empty()) {
+      return SUZU_CONTROL_INTERNAL_ERROR;
+    }
+
+    auto* buf = static_cast<uint8_t*>(std::malloc(pv.pbgra.size()));
+    if (buf == nullptr) {
+      return SUZU_CONTROL_INTERNAL_ERROR;
+    }
+    std::memcpy(buf, pv.pbgra.data(), pv.pbgra.size());
+    out_result->full_w = pv.full_w;
+    out_result->full_h = pv.full_h;
+    out_result->panel_x = pv.panel_x;
+    out_result->panel_y = pv.panel_y;
+    out_result->panel_w = pv.panel_w;
+    out_result->panel_h = pv.panel_h;
+    out_result->pbgra_pixels = buf;
+    out_result->pbgra_size = static_cast<uint32_t>(pv.pbgra.size());
+    for (const auto& r : pv.regions) {
+      g_tl_preview_regions.push_back({static_cast<int32_t>(r.kind), r.rect.left, r.rect.top,
+                                      r.rect.Width(), r.rect.Height()});
+    }
+    for (const auto& p : pv.scene_parts) {
+      g_tl_preview_parts.push_back({static_cast<int32_t>(p.kind), p.index, p.behind ? 1 : 0, p.x, p.y, p.half_w,
+                                    p.half_h, p.tilt, p.stroke, p.anchor.left, p.anchor.top, p.anchor.Width(),
+                                    p.anchor.Height()});
+    }
+    out_result->flags = (pv.animated ? SUZU_CONTROL_PREVIEW_ANIMATED : 0u) |
+                        (pv.scene_failed ? SUZU_CONTROL_PREVIEW_SCENE_FAILED : 0u) |
+                        (pv.clipped ? SUZU_CONTROL_PREVIEW_CLIPPED : 0u);
+    if (sample != nullptr) {
+      sample->reach[0] = pv.reach.left;
+      sample->reach[1] = pv.reach.top;
+      sample->reach[2] = pv.reach.right;
+      sample->reach[3] = pv.reach.bottom;
+    }
+    return SUZU_CONTROL_OK;
+  } catch (...) {
+    return SUZU_CONTROL_INTERNAL_ERROR;
+  }
+}
+
+}  // namespace
+
+int32_t suzu_win_control_render_preview(
+    const char* appearance_json_utf8,
+    const char* user_dir_utf8,
+    uint32_t dpi,
+    uint8_t system_dark,
+    int32_t page_size,
+    SuzuControlPreviewResult* out_result) {
+  try {
+    return RenderPreview(appearance_json_utf8, user_dir_utf8, dpi, system_dark, PreviewSnapshot(page_size), nullptr, out_result);
+  } catch (...) {
+    return SUZU_CONTROL_INTERNAL_ERROR;
+  }
+}
+
+int32_t suzu_win_control_render_sample(
+    const char* appearance_json_utf8,
+    const char* user_dir_utf8,
+    uint32_t dpi,
+    SuzuControlSample* sample,
+    SuzuControlPreviewResult* out_result) {
+  if (sample == nullptr || sample->struct_size != sizeof(SuzuControlSample) || sample->count < 1 || sample->count > 9 ||
+      sample->words_utf8 == nullptr || sample->highlighted < 0 || sample->highlighted >= sample->count ||
+      !(sample->seconds >= 0.0)) {
+    return SUZU_CONTROL_INVALID_ARGUMENT;
+  }
+  try {
+    return RenderPreview(appearance_json_utf8, user_dir_utf8, dpi, 0, SampleSnapshot(*sample), sample, out_result);
+  } catch (...) {
+    return SUZU_CONTROL_INTERNAL_ERROR;
+  }
+}
+
+int32_t suzu_win_control_check_scene(const char* json_utf8, const char* user_dir_utf8, char* out_error, int32_t capacity) {
+  if (out_error == nullptr || capacity <= 0) return SUZU_CONTROL_INVALID_ARGUMENT;
+  out_error[0] = '\0';
+  try {
+    std::wstring user_dir;
+    if (user_dir_utf8 != nullptr) Utf8ToWide(user_dir_utf8, user_dir);
+    std::string error;
+    if (suzu::win::tip::SceneLibrary::Check(user_dir, json_utf8 != nullptr ? json_utf8 : "", error)) return SUZU_CONTROL_OK;
+    const size_t n = std::min(error.size(), static_cast<size_t>(capacity) - 1);
+    std::memcpy(out_error, error.data(), n);
+    out_error[n] = '\0';
+    return SUZU_CONTROL_INVALID_ARGUMENT;
   } catch (...) {
     return SUZU_CONTROL_INTERNAL_ERROR;
   }

@@ -2,8 +2,8 @@ using System.Text.Json;
 
 namespace SuzuSettings.Services;
 
-// 设备同步（ime-201）：同步服务跑在 SuzuServer 里（那里持有 Rime），设置程序经控制通道每秒读一次状态、发操作。
-// 动作与 macOS 相同：sync.enabled / sync.state / sync.discover / sync.nearby / sync.pair / sync.confirm / sync.now / sync.set_peer / sync.forget，
+// 设备同步（ime-201）：同步服务跑在 SuzuServer 里（那里持有输入核心），设置程序经控制通道每秒读一次状态、发操作。
+// 动作与 macOS 相同：sync.state / sync.leave / sync.nearby / sync.pair / sync.confirm / sync.now / sync.set_peer / sync.forget，
 // 成功时都回整份状态。
 
 /// <summary>已配对的设备。Host 为本机在这对设备里是主机（配置从主机单向覆盖连接方）。</summary>
@@ -19,9 +19,9 @@ public sealed record SyncPeer(
     bool Config,
     double LastMs,
     bool LastOk,
-    string LastError,
-    string Addr);
+    string LastError);
 
+/// <summary>附近已接上的设备，不一定已配对。</summary>
 public sealed record SyncNearby(string Id, string Name, string Platform);
 
 /// <summary>等用户核对的配对码。Host 为本机在这次配对里是主机。</summary>
@@ -38,13 +38,21 @@ public sealed record SyncState(
     IReadOnlyDictionary<string, string> Progress,
     bool Pairing,
     bool Searching,
-    bool NearbyOn,
     IReadOnlyList<SyncNotice> Notices,
     SyncPrompt? Prompt,
-    bool Enabled = false)
+    string Bluetooth = "",
+    bool Visible = true,
+    bool NearbyOn = false)
 {
+    /// <summary>蓝牙关着，打开就能用。</summary>
+    public bool BluetoothOff => Bluetooth == "off";
+    public bool BluetoothOn => Bluetooth == "on";
+
+    /// <summary>别的 Windows 能不能找到本机，取决于蓝牙适配器。</summary>
+    public bool HiddenFromWindows => BluetoothOn && !Visible;
+
     public static readonly SyncState Empty = new("", "", Array.Empty<SyncPeer>(), Array.Empty<SyncNearby>(),
-        new HashSet<string>(), new Dictionary<string, string>(), false, false, false, Array.Empty<SyncNotice>(), null);
+        new HashSet<string>(), new Dictionary<string, string>(), false, false, Array.Empty<SyncNotice>(), null);
 }
 
 public static class SyncJson
@@ -80,7 +88,7 @@ public static class SyncJson
                     Str(p, "id"), Str(p, "name"), Str(p, "platform"),
                     Bool(p, "userdb", true), Bool(p, "cold", true), Bool(p, "recent", true), Bool(p, "mapping", false),
                     Str(p, "role") == "host", Bool(p, "config", true),
-                    Num(p, "last_ms"), Bool(p, "last_ok", false), Str(p, "last_error"), Str(p, "addr")))
+                    Num(p, "last_ms"), Bool(p, "last_ok", false), Str(p, "last_error")))
                 .ToList();
             var nearby = Array(o, "nearby")
                 .Where(n => n.ValueKind == JsonValueKind.Object)
@@ -104,7 +112,8 @@ public static class SyncJson
             if (o.TryGetProperty("progress", out var stages) && stages.ValueKind == JsonValueKind.Object)
                 foreach (string id in busy) progress[id] = Str(stages, id);
             return new SyncState(Str(o, "id"), Str(o, "name"), peers, nearby, busy, progress,
-                Bool(o, "pairing", false), Bool(o, "searching", false), Bool(o, "nearby_on", false), notices, prompt, Bool(o, "enabled", false));
+                Bool(o, "pairing", false), Bool(o, "searching", false), notices, prompt, Str(o, "bluetooth"),
+                Bool(o, "visible", true), Bool(o, "nearby_on", false));
         }
         catch (JsonException)
         {
@@ -154,7 +163,7 @@ public sealed class SyncService : ISyncService
         if (peer != null) payload["peer"] = peer;
         if (accept != null) payload["accept"] = accept.Value;
         if (prefs != null) payload["prefs"] = prefs;
-        ControlInvokeReply reply = await ControlClient.InvokeAsync(_pipeName, action, JsonSerializer.Serialize(payload), action == "sync.enabled" ? 20000u : TimeoutMs);
+        ControlInvokeReply reply = await ControlClient.InvokeAsync(_pipeName, action, JsonSerializer.Serialize(payload), TimeoutMs);
         if (reply.Status != ControlStatus.Ok)
         {
             return new SyncReply(false, null, "未连接到 Suzu 服务，请先切换到 Suzu 输入法后再试。", true);

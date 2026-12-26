@@ -90,7 +90,8 @@ final class PleromaStore: ObservableObject {
     @Published private(set) var error: String?
 
     private let userDataDir: URL
-    private let catalogPath = Bundle.main.path(forResource: "pleroma", ofType: "json") ?? ""
+    // 即使安装损坏也传入预期路径，避免把用户目录中的开发名录当成随包下载清单。
+    private let catalogPath = (Bundle.main.resourceURL ?? Bundle.main.bundleURL).appendingPathComponent("pleroma.json").path
     private var modelsPath: String { ModelLibrary(userDataDir: userDataDir).root.path }
     var downloads: PleromaDownloads {
         PleromaDownloads(directory: userDataDir.appendingPathComponent("pleroma", isDirectory: true))
@@ -828,7 +829,7 @@ struct SyzygySection: View {
                         .font(.callout)
                         .foregroundStyle(store.statusOK ? Color(nsColor: .systemGreen) : .secondary)
                 }
-                Text("按设定的权重融合两个模型的评分。权重为 0% 的模型不参与计算。")
+                Text("权重为 0% 的模型不参与计算。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

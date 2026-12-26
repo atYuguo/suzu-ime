@@ -3,71 +3,68 @@ import Carbon
 import InputMethodKit
 import os
 
-@objc(SuzuInputController)
+/// 一个输入会话。系统的 IMK 控制器在外壳里（macos/Shell/SuzuInputController.m），回调和菜单动作都转到这里。
+/// 不能用 @objc(...) 写死类名：升级时新旧两版在同一进程里，靠模块名区分
 @MainActor
-final class SuzuInputController: IMKInputController, @unchecked Sendable {
+final class SuzuInputController: NSObject, SuzuFrontendController {
     private nonisolated static let busyMessage = "AI 重排已暂停"
     private nonisolated static let signposter = OSSignposter(
         subsystem: "izumiii.suzu.inputmethod.Suzu",
         category: "performance"
     )
-    private weak var host: IMKTextInput?
-    private var appID: String?
-    private var session: SessionHandle?
-    private var reader: HostContextReader?
+    private let markStyle: SuzuMarkStyle
+    weak var host: IMKTextInput?
+    var appID: String?
+    private(set) var session: SessionHandle?
+    var reader: HostContextReader?
     private var generation: UInt64 = 0
-    private var activation = UUID()
-    private var snapshot: Snapshot?
-    private var candidates: CandidatePage?
+    var activation = UUID()
+    var snapshot: Snapshot?
+    var candidates: CandidatePage?
     private var keys = RimeKeyTranslator()
+    private var lag = KeyLag()
     private let inline = InlinePresenter()
-    private var secure = false
-    private var anchor: NSRect?
-    private var statusMessage: String?
+    var secure = false
+    var anchor: NSRect?
+    private(set) var statusMessage: String?
     private var statusUntil: TimeInterval = 0
+    static var focusHint = FocusHint()
+    private(set) var typed = false   // 这次激活之后按过键
     private var applying = false
-    private let swapper = CursorSwapper()
-    private var caretObserver: CaretObserver?
+    let swapper = CursorSwapper()
+    var caretObserver: CaretObserver?
 
-    override func activateServer(_ sender: Any!) {
-        super.activateServer(sender)
-        // IMK delivers these Objective-C callbacks on the input server's main run loop.
-        nonisolated(unsafe) let client = sender as? IMKTextInput
-        MainActor.assumeIsolated {
-            if let client { start(client) }
-        }
+    init(markStyle: @escaping SuzuMarkStyle) {
+        self.markStyle = markStyle
+        super.init()
     }
 
-    override func deactivateServer(_ sender: Any!) {
-        MainActor.assumeIsolated {
-            finish(commit: !secure && !IsSecureEventInputEnabled() && reader?.fieldIsSecure != true)
-        }
-        super.deactivateServer(sender)
+    func activate(withClient client: Any) {
+        guard let client = client as? IMKTextInput else { return }
+        start(client)
+        scheduleFocusHint()
     }
 
-    override func inputControllerWillClose() {
-        MainActor.assumeIsolated { finish(commit: false) }
-        super.inputControllerWillClose()
+    func deactivate() {
+        finish(commit: !secure && !IsSecureEventInputEnabled() && reader?.fieldIsSecure != true)
     }
 
-    override func hidePalettes() {
-        MainActor.assumeIsolated {
-            if SuzuApp.active === self { SuzuApp.panel.hide() }
-            anchor = nil
-            statusMessage = nil
-            statusUntil = 0
-        }
+    func close() { finish(commit: false) }
+
+    func hidePalettes() {
+        if SuzuApp.active === self { SuzuApp.panel.hide() }
+        anchor = nil
+        statusMessage = nil
+        statusUntil = 0
     }
 
-    override func recognizedEvents(_ sender: Any!) -> Int {
-        Int(NSEvent.EventTypeMask([.keyDown, .flagsChanged, .leftMouseDown]).rawValue)
+    func recognizedEvents() -> UInt {
+        UInt(NSEvent.EventTypeMask([.keyDown, .flagsChanged, .leftMouseDown]).rawValue)
     }
 
-    override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
-        guard let event, let client = sender as? IMKTextInput else { return false }
-        nonisolated(unsafe) let callbackClient = client
-        nonisolated(unsafe) let callbackEvent = event
-        return MainActor.assumeIsolated { handleEvent(callbackEvent, in: callbackClient) }
+    func processEvent(_ event: NSEvent, client: Any) -> Bool {
+        guard let client = client as? IMKTextInput else { return false }
+        return handleEvent(event, in: client)
     }
 
     private func handleEvent(_ event: NSEvent, in client: IMKTextInput) -> Bool {
@@ -77,17 +74,18 @@ final class SuzuInputController: IMKInputController, @unchecked Sendable {
         if event.type == .keyDown || event.type == .leftMouseDown { caretObserver?.noteInput() }
         // 换核心期间被激活的控制器没拿到会话，换完后的第一个键补上
         if SuzuApp.active !== self || session == nil { start(client) }
+        if event.type == .keyDown { typed = true; noteEnglishActivity() }
         host = client
         guard !updatePrivacy(), let session else { return false }
         // 光标换词的候选正列着：数字键替换，Esc 收起，其他键收起后照常处理
         if let offer = swapper.offer, event.type == .keyDown {
             if let i = CursorSwapper.digitIndex(event), i < offer.options.count {
-                swapper.choose(i, observer: caretObserver)
+                keepKey(offer); chooseSwap(i, typed: event.characters)
                 SuzuApp.panel.hide()
                 return true
             }
             dismissSwap()
-            if event.keyCode == 53 { return true }
+            if event.keyCode == 53 { keepKey(offer); return true }
         } else if event.type != .flagsChanged {
             swapper.cancel()
         }
@@ -101,6 +99,7 @@ final class SuzuInputController: IMKInputController, @unchecked Sendable {
         let rimeKeys = keys.translate(event)
         guard !rimeKeys.isEmpty else {
             if event.type == .keyDown {
+                if endComposition(before: event) { return true }
                 reader?.invalidate()
                 // Command 快捷键不经过核心：全选、粘贴、撤销、按行删除都可能改动光标前的文字。拷贝不改
                 if !(event.modifierFlags.contains(.command) && event.charactersIgnoringModifiers == "c") {
@@ -111,6 +110,8 @@ final class SuzuInputController: IMKInputController, @unchecked Sendable {
         }
         let prevAscii = snapshot?.asciiMode
         var anyHandled = false
+        let begin = ProcessInfo.processInfo.systemUptime
+        if event.type == .keyDown { session.noteLate(lag.measure(pressed: event.timestamp, now: begin)) }
         for key in rimeKeys {
             let keyInterval = Self.signposter.beginInterval("key_to_panel")
             let coreInterval = Self.signposter.beginInterval("core_process_key")
@@ -122,7 +123,9 @@ final class SuzuInputController: IMKInputController, @unchecked Sendable {
                 if next.handled { anyHandled = true }
             }
         }
+        if event.type == .keyDown { lag.done(from: begin, now: ProcessInfo.processInfo.systemUptime) }
         if let prevAscii, let nextAscii = snapshot?.asciiMode, nextAscii != prevAscii {
+            Self.focusHint.switched(app: appID, ascii: nextAscii, now: begin)
             showNotice(nextAscii ? "英" : "中", duration: 0.9)
         } else if event.type == .keyDown, statusMessage != nil {
             // 切换提示显示期间用户已经开始打字，立即收起提示避免挡住输入
@@ -130,22 +133,17 @@ final class SuzuInputController: IMKInputController, @unchecked Sendable {
             statusUntil = 0
             updatePanel(for: client)
         }
-        if event.type == .keyDown, !anyHandled { noteUnhandled(event) }
+        if event.type == .keyDown, !anyHandled {
+            if endComposition(before: event) { return true }
+            noteUnhandled(event)
+        }
         if !anyHandled, CursorSwapper.movesCaret(event), snapshot?.composing != true { scheduleSwap() }
         return anyHandled
     }
 
-    override func commitComposition(_ sender: Any!) {
-        MainActor.assumeIsolated { run(SUZU_CMD_COMMIT_COMPOSITION) }
-    }
+    func commitComposition() { run(SUZU_CMD_COMMIT_COMPOSITION) }
 
-    override func menu() -> NSMenu! {
-        nonisolated(unsafe) var built: NSMenu?
-        MainActor.assumeIsolated { built = buildMenu() }
-        return built
-    }
-
-    private func buildMenu() -> NSMenu? {
+    func menu() -> NSMenu? {
         let menu = NSMenu()
         menu.autoenablesItems = false
 
@@ -231,15 +229,6 @@ final class SuzuInputController: IMKInputController, @unchecked Sendable {
 
         menu.addItem(NSMenuItem.separator())
 
-        let deployItem = NSMenuItem(
-            title: SuzuApp.core?.isDeploying == true ? "正在重新部署…" : "重新部署",
-            action: #selector(triggerDeploy),
-            keyEquivalent: ""
-        )
-        deployItem.target = self
-        deployItem.isEnabled = SuzuApp.core != nil && SuzuApp.core?.isDeploying != true
-        menu.addItem(deployItem)
-
         let syncItem = NSMenuItem(title: "同步用户数据", action: #selector(triggerSync), keyEquivalent: "")
         syncItem.target = self
         syncItem.isEnabled = SuzuApp.core != nil && SuzuApp.core?.isDeploying != true
@@ -265,7 +254,7 @@ final class SuzuInputController: IMKInputController, @unchecked Sendable {
         case Int32(SUZU_AI_BUSY.rawValue): return "AI 重排：忙时暂停"
         case Int32(SUZU_AI_TRIPPED.rawValue):
             let stalled = status.trip_reason == Int32(SUZU_TRIP_STALLED.rawValue)
-            return stalled ? "AI 重排：推理无响应" : "AI 重排：已熔断"
+            return stalled ? "AI 重排：推理无响应" : "AI 重排：出错，已暂停"
         default: return "AI 重排：未知状态"
         }
     }
@@ -277,6 +266,8 @@ final class SuzuInputController: IMKInputController, @unchecked Sendable {
             if let next = session.setOption("ascii_mode", value: nextVal), let host {
                 apply(next, to: host)
             }
+            Self.focusHint.switched(app: appID, ascii: nextVal, now: ProcessInfo.processInfo.systemUptime)
+            syncEnglishMode(nextVal)   // 点开菜单时可能已没有输入框，不经过 apply
             showNotice(nextVal ? "英文模式" : "中文模式", duration: 1.0)
         }
     }
@@ -328,10 +319,6 @@ final class SuzuInputController: IMKInputController, @unchecked Sendable {
 
     @objc private func openSettings() {
         MainActor.assumeIsolated { SuzuApp.openSettingsApp() }
-    }
-
-    @objc private func triggerDeploy() {
-        MainActor.assumeIsolated { SuzuApp.requestDeploy(fullCheck: true) }
     }
 
     @objc private func triggerSync() {
@@ -414,6 +401,7 @@ final class SuzuInputController: IMKInputController, @unchecked Sendable {
     private func start(_ client: IMKTextInput) {
         SuzuApp.active?.finish(commit: false)
         activation = UUID()
+        typed = false
         SuzuApp.active = self
         host = client
         appID = client.bundleIdentifier()
@@ -431,18 +419,23 @@ final class SuzuInputController: IMKInputController, @unchecked Sendable {
               let frontmost = NSWorkspace.shared.frontmostApplication,
               frontmost.bundleIdentifier == appID else { return }
         let current = activation
-        reader = HostContextReader(session: session, pid: frontmost.processIdentifier, generation: generation) {
+        reader = HostContextReader(session: session, pid: frontmost.processIdentifier, generation: generation, privacyChanged: {
             Task { @MainActor in
                 guard let active = SuzuApp.active, active.activation == current else { return }
                 active.updatePrivacy()
             }
-        }
+        }, fieldFocused: {
+            Task { @MainActor in
+                guard let active = SuzuApp.active, active.activation == current else { return }
+                active.scheduleFocusHint()
+            }
+        })
         syncCursorSwap()
     }
 
     /// 光标换词的开关、辅助功能权限与监听对齐：可用时按需建立监听，不可用时作废换词、收起换词面板并拆掉监听。
     /// 组字期间只暂停（见 apply）。激活、设置变化、发起换词时调用
-    fileprivate func syncCursorSwap() {
+    func syncCursorSwap() {
         guard SuzuApp.active === self else { return }
         let usable = SuzuApp.cursorSwapEnabled && !secure && !CursorSwapper.unsupported(appID) && AXIsProcessTrusted()
         if usable {
@@ -479,7 +472,7 @@ final class SuzuInputController: IMKInputController, @unchecked Sendable {
     }
 
     @discardableResult
-    private func updatePrivacy() -> Bool {
+    func updatePrivacy() -> Bool {
         let eventIsSecure = IsSecureEventInputEnabled()
         let nowSecure = eventIsSecure || reader?.fieldIsSecure == true
         guard nowSecure != secure else {
@@ -502,7 +495,7 @@ final class SuzuInputController: IMKInputController, @unchecked Sendable {
             clearMarkedText()
             applying = false
         } else {
-            // Start with an empty Rime history when returning from a secure field.
+            // Start with an empty history when returning from a secure field.
             stopReader()
             _ = session?.deactivate()
             session = SuzuApp.core?.makeSession()
@@ -515,7 +508,7 @@ final class SuzuInputController: IMKInputController, @unchecked Sendable {
         return nowSecure
     }
 
-    private func apply(_ next: Snapshot, to client: IMKTextInput, updatePanel: Bool = true) {
+    func apply(_ next: Snapshot, to client: IMKTextInput, updatePanel: Bool = true) {
         let wasApplying = applying
         applying = true
         defer { applying = wasApplying }
@@ -523,6 +516,7 @@ final class SuzuInputController: IMKInputController, @unchecked Sendable {
             candidates = next.candidateCount > 0 ? CandidatePage(next) : nil
         }
         snapshot = next
+        syncEnglishMode(next.asciiMode)
         reader?.setComposing(next.composing)
         caretObserver?.setPaused(next.composing || !SuzuApp.cursorSwapEnabled)
         let composition = InlineComposition(text: next.preedit, caret: next.caret,
@@ -533,7 +527,7 @@ final class SuzuInputController: IMKInputController, @unchecked Sendable {
         inline.apply(commit: next.commitText, composition: composition,
                      insert: client.insertText(_:replacementRange:),
                      mark: client.setMarkedText(_:selectionRange:replacementRange:)) { [weak self] style, range in
-            self?.mark(forStyle: style, at: range) as? [NSAttributedString.Key: Any]
+            self?.markStyle(style, range) as? [NSAttributedString.Key: Any]
         }
         Self.signposter.endInterval("inline_apply", inlineInterval)
         // 上屏：从冻结的基准在内存里接上，紧接着开始组字时上文也不会落空
@@ -541,9 +535,9 @@ final class SuzuInputController: IMKInputController, @unchecked Sendable {
         if updatePanel, SuzuApp.active === self { self.updatePanel(for: client) }
     }
 
-    private func run(_ command: SuzuCommand, _ arg: Int32 = 0) {
+    func run(_ command: SuzuCommand, _ arg: Int32 = 0, page: Snapshot? = nil) {
         guard !applying, SuzuApp.active === self, !updatePrivacy(), let host,
-              let next = session?.command(command, arg) else { return }
+              let next = page.map({ session?.select(arg, on: $0) }) ?? session?.command(command, arg) else { return }
         apply(next, to: host)
     }
 
@@ -556,47 +550,11 @@ final class SuzuInputController: IMKInputController, @unchecked Sendable {
 
     /// 辅助功能通知：用户移动了光标（鼠标点击不会送到输入法，靠它发现）
     fileprivate func caretMoved(to caret: Int) {
-        guard !secure, snapshot?.composing != true, let host else {
+        guard !secure, snapshot?.composing != true, host != nil else {
             return
         }
         if swapper.offer?.caret == caret || swapper.pendingCaret == caret { return }
         scheduleSwap()
-    }
-
-    /// 发起一次换词。旧的换词先作废，列着的换词面板跟着收起（光标移到别处、改主意不换了都会走到这里）
-    private func scheduleSwap() {
-        dismissSwap()
-        guard SuzuApp.cursorSwapEnabled, !secure, SuzuApp.active === self, !CursorSwapper.unsupported(appID) else {
-            return
-        }
-        syncCursorSwap()
-        swapper.schedule(observer: caretObserver) { [weak self] offer in
-            guard let self, SuzuApp.active === self, !self.secure, self.snapshot?.composing != true,
-                  let host = self.host else { self?.swapper.cancel(); return }
-            self.showSwap(offer, on: host)
-        }
-    }
-
-    private func showSwap(_ offer: CursorSwapper.Offer, on client: IMKTextInput) {
-        guard let rect = offer.anchor,
-              PanelPlacement.screenIndex(for: rect, frames: NSScreen.screens.map(\.frame)) != nil else {
-            swapper.cancel()
-            return
-        }
-        anchor = rect
-        SuzuApp.panel.show(page: swapper.page(offer), message: nil, anchor: rect,
-                           hostLevel: Int(client.windowLevel())) { [weak self] action in
-            guard let self, case .select(let index) = action, let host = self.host else { return }
-            self.swapper.choose(index, observer: self.caretObserver)
-            SuzuApp.panel.hide()
-        }
-    }
-
-    /// 作废换词；列着换词面板时一并收起。正在组字（有输入候选）时面板属于输入候选，不动它
-    private func dismissSwap() {
-        let shown = swapper.offer != nil
-        swapper.cancel()
-        if shown, candidates == nil { SuzuApp.panel.hide() }
     }
 
     private func clearMarkedText() {
@@ -657,17 +615,7 @@ final class SuzuInputController: IMKInputController, @unchecked Sendable {
             anchor = nil
             return
         }
-        var rect = NSRect.zero
-        _ = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
-        let displays = NSScreen.screens.map(\.frame)
-        if PanelPlacement.screenIndex(for: rect, frames: displays) == nil {
-            let marked = client.markedRange()
-            let index = marked.location != NSNotFound ? marked.location : client.selectedRange().location
-            if index != NSNotFound {
-                rect = client.firstRect(forCharacterRange: NSRange(location: index, length: 0), actualRange: nil)
-            }
-        }
-        if PanelPlacement.screenIndex(for: rect, frames: displays) != nil { anchor = rect }
+        if let rect = caretRect(in: client) { anchor = rect }
         let resolvedAnchor: NSRect?
         if let anchor {
             resolvedAnchor = anchor
@@ -675,7 +623,7 @@ final class SuzuInputController: IMKInputController, @unchecked Sendable {
             // 部分应用在非组合态下取不到光标矩形，纯提示浮窗回退到鼠标位置附近
             let p = NSEvent.mouseLocation
             let fallback = NSRect(x: p.x, y: p.y, width: 1, height: 18)
-            resolvedAnchor = PanelPlacement.screenIndex(for: fallback, frames: displays) != nil ? fallback : nil
+            resolvedAnchor = PanelPlacement.screenIndex(for: fallback, frames: NSScreen.screens.map(\.frame)) != nil ? fallback : nil
         } else {
             resolvedAnchor = nil
         }
@@ -683,10 +631,10 @@ final class SuzuInputController: IMKInputController, @unchecked Sendable {
             SuzuApp.panel.hide()
             return
         }
-        SuzuApp.panel.show(page: page, message: notice, anchor: resolvedAnchor, hostLevel: Int(client.windowLevel())) { [weak self] action in
+        SuzuApp.panel.show(page: page, message: notice, anchor: resolvedAnchor, hostLevel: Int(client.windowLevel())) { [weak self, shown = snapshot] action in
             guard let self else { return }
             switch action {
-            case .select(let index): self.run(SUZU_CMD_SELECT, Int32(index))
+            case .select(let index): self.run(SUZU_CMD_SELECT, Int32(index), page: shown)
             case .previous: self.run(SUZU_CMD_PAGE_UP)
             case .next: self.run(SUZU_CMD_PAGE_DOWN)
             }
@@ -716,10 +664,18 @@ enum SuzuApp {
     static var userDataURL: URL?
     /// 核心运行所在的版本目录；为 nil 时直接用应用包里的文件，不能在进程内换核心。
     static var runtime: CoreRuntime?
-    /// 当前核心的版本。换核心后与前端（Info.plist）的版本不同。
-    static var runningVersion = AppUpdater.currentVersion.description
     static weak var active: SuzuInputController?
-    static let panel = CandidatePanel()
+    private static var openPanel: CandidatePanel?
+    static var panel: CandidatePanel {
+        if let openPanel { return openPanel }
+        let made = CandidatePanel()
+        openPanel = made
+        return made
+    }
+    static func closePanel() {
+        openPanel?.shutdown()
+        openPanel = nil
+    }
     /// 功能开放时读取方案设置。关闭期间忽略已有的开启配置。
     static var cursorSwapEnabled: Bool {
         guard MacInputFeatures.cursorSwapAvailable else { return false }
@@ -738,16 +694,16 @@ enum SuzuApp {
         case SUZU_EVENT_CANDIDATES_STALE:
             if let detail, let token = Int32(detail) { active?.refreshAfterLateResult(token) }
         case SUZU_EVENT_DEPLOY_STARTED:
-            logger.info("Rime deploy started")
-            active?.showNotice("正在重新部署…", duration: 1.5)
+            logger.info("Configuration update started")
         case SUZU_EVENT_DEPLOY_SUCCEEDED:
-            logger.info("Rime deploy succeeded")
+            // detail 为 auto：设置或词库变了，核心已在后台换好，不打扰用户
+            logger.info("Configuration updated")
             resetSchemaCache()
             active?.syncCursorSwap()
-            active?.showNotice("部署完成", duration: 1.5)
+            notifyUpdateFinished()
         case SUZU_EVENT_DEPLOY_FAILED:
-            logger.error("Rime deploy failed: \(detail ?? "-")")
-            active?.showNotice("部署失败，请检查日志", duration: 2.5)
+            logger.error("Configuration rejected: \(detail ?? "-")")
+            reportUpdateFailure(detail)
         case SUZU_EVENT_SYNC_SUCCEEDED:
             active?.showNotice("已同步用户数据", duration: 1.5)
         case SUZU_EVENT_SYNC_FAILED:
@@ -783,43 +739,14 @@ enum SuzuApp {
         active?.syncCursorSwap()
     }
 
-    private static var fuzzyDeployTask: Task<Void, Never>?
-
-    // 在输入法进程合并连续勾选，设置窗口关闭后仍能部署。上一次部署未结束时保留最后一次请求。
-    private static func scheduleFuzzyDeploy() {
-        fuzzyDeployTask?.cancel()
-        fuzzyDeployTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(600))
-            while !Task.isCancelled, let core {
-                if !core.isDeploying {
-                    let status = core.deploy(fullCheck: true)
-                    if status == SUZU_OK { return }
-                    if status != SUZU_E_NOT_READY {
-                        active?.showNotice("部署失败，请检查日志", duration: 2.5)
-                        return
-                    }
-                }
-                try? await Task.sleep(for: .milliseconds(300))
-            }
-        }
-    }
-
-    static func requestDeploy(fullCheck: Bool = true) {
-        guard let core else { return }
-        let st = core.deploy(fullCheck: fullCheck)
-        if st == SUZU_E_NOT_READY {
-            active?.showNotice("正在部署中，请稍候", duration: 1.2)
-        }
-    }
-
     static func observeHostChanges() {
-        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
+        Subscriptions.add(NSWorkspace.shared.notificationCenter, forName: NSWorkspace.didActivateApplicationNotification,
                                                           object: nil, queue: .main) { _ in
             Task { @MainActor in
                 active?.endIfFrontmostChanged(to: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
             }
         }
-        DistributedNotificationCenter.default().addObserver(
+        Subscriptions.add(DistributedNotificationCenter.default(),
             forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
             object: nil, queue: .main
         ) { _ in
@@ -833,29 +760,32 @@ enum SuzuApp {
                 }
             }
         }
-        DistributedNotificationCenter.default().addObserver(
+        Subscriptions.add(DistributedNotificationCenter.default(),
             forName: SuzuNotifications.deploy,
             object: nil, queue: .main
         ) { note in
+            let rebuild = note.userInfo?["rebuildIndex"] as? Bool == true
             let pairsChanged = note.userInfo?["fuzzyPairsChanged"] as? Bool == true
             Task { @MainActor in
-                if pairsChanged { scheduleFuzzyDeploy() }
+                if rebuild {
+                    if core?.rebuildIndex() != true { reportUpdateFailure(nil) }
+                } else if pairsChanged { scheduleFuzzyDeploy() }
                 else { requestDeploy(fullCheck: true) }
             }
         }
-        DistributedNotificationCenter.default().addObserver(
+        Subscriptions.add(DistributedNotificationCenter.default(),
             forName: SuzuNotifications.sync,
             object: nil, queue: .main
         ) { _ in
             Task { @MainActor in requestSync() }
         }
-        DistributedNotificationCenter.default().addObserver(
+        Subscriptions.add(DistributedNotificationCenter.default(),
             forName: SuzuNotifications.settingsChanged,
             object: nil, queue: .main
         ) { _ in
             Task { @MainActor in reloadSettings() }
         }
-        DistributedNotificationCenter.default().addObserver(
+        Subscriptions.add(DistributedNotificationCenter.default(),
             forName: AppearanceSettings.changedNotification,
             object: nil, queue: .main
         ) { _ in

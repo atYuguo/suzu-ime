@@ -2,7 +2,7 @@
 # 确定性地组装 Suzu.app/Contents/SharedSupport：
 #   - 方案：从 rime-suzu 仓库导出 android/trime/rime-suzu.ref 固定的提交（与 Windows、安卓相同）
 #   - Suzu 的组件与方案工具换成原生占位组件 suzu_native_*（由 input-core 的原生管线实现，不带 Lua 脚本）
-#   - 词库：默认按本仓库 dicts.json 下载白霜包并核对 SHA-256（不读构建机 ~/Library/Rime）
+#   - 词库：默认按本仓库 dicts.json 下载白霜包并核对长度和 SHA-256（不读构建机 ~/Library/Rime）
 #   - 将原 rime_ice.custom.yaml 转为 suzu_rime_ice.yaml，并在 rime_ice.schema.yaml 中通过 __patch 接入，
 #     避免用户目录的 rime_ice.custom.yaml 遮蔽 Suzu 默认 AI 管线。
 #
@@ -57,22 +57,28 @@ done
 
 # 0'. 词库来源：frost 按 dicts.json 取包、核对、改名成 rime_ice 词库
 if [[ "$DICT_PACK" == frost ]]; then
-  read -r PACK_URL PACK_SHA PACK_LABEL < <(python3 -I - "$REPO_ROOT/dicts.json" <<'PY' | tr -d '\r'
-import json, sys
-p = next(x for x in json.load(open(sys.argv[1], encoding="utf-8"))["packs"] if x["id"] == "frost")
-print(p["url"], p["sha256"], p["schema_label"])
-PY
+  read -r PACK_URL PACK_SHA PACK_SIZE PACK_LABEL < <(python3 -I - "$REPO_ROOT/dicts.json" <<'PYTHON' | tr -d '\r'
+import json, re, sys
+p, = (x for x in json.load(open(sys.argv[1], encoding="utf-8"))["packs"] if x["id"] == "frost")
+if (not re.fullmatch("[a-f0-9]{40}", p["commit"]) or not re.fullmatch("[a-f0-9]{64}", p["sha256"])
+        or p["url"] != f'https://github.com/1zumiii/rime-suzu/releases/download/dict-packs/frost-{p["commit"][:12]}.zip'
+        or not isinstance(p["size"], int) or p["size"] <= 0):
+    sys.exit("错误：白霜词库名录中的来源或校验信息无效")
+print(p["url"], p["sha256"], p["size"], p["schema_label"])
+PYTHON
 )
   mkdir -p "$DICT_CACHE"
   ZIP="$DICT_CACHE/${PACK_URL##*/}"
-  sha_of() { shasum -a 256 "$1" | cut -d' ' -f1; }
-  if [[ ! -f "$ZIP" || "$(sha_of "$ZIP")" != "$PACK_SHA" ]]; then
-    curl -fsSL -o "$ZIP.part" "$PACK_URL"
-    mv "$ZIP.part" "$ZIP"
-  fi
-  if [[ "$(sha_of "$ZIP")" != "$PACK_SHA" ]]; then
-    echo "错误：白霜词库包 SHA-256 不符：$ZIP" >&2
-    exit 1
+  verify_pack() {
+    [[ -f "$1" && "$(wc -c < "$1")" -eq "$PACK_SIZE" && "$(shasum -a 256 "$1" | cut -d' ' -f1)" == "$PACK_SHA" ]]
+  }
+  if ! verify_pack "$ZIP"; then
+    curl -fsSL --proto '=https' --proto-redir '=https' --max-filesize "$PACK_SIZE" -o "$WORK/frost.zip" "$PACK_URL"
+    if ! verify_pack "$WORK/frost.zip"; then
+      echo "错误：白霜词库包长度或 SHA-256 不符：$PACK_URL" >&2
+      exit 1
+    fi
+    mv "$WORK/frost.zip" "$ZIP"
   fi
   unzip -q "$ZIP" -d "$WORK/pack"
   D="$WORK/dict"
@@ -121,7 +127,7 @@ for d in opencc en_dicts; do
     cp -R "$RIME_CONFIG_DIR/$d" "$STAGE_TMP/$d"
   fi
 done
-# 补齐简繁转换 OpenCC 数据（s2t.json + STCharacters/STPhrases.ocd2）
+# 补齐简繁转换 OpenCC 数据（s2t.json + STCharacters/STPhrases.txt）
 if [[ -d "$REPO_ROOT/shared/opencc" ]]; then
   mkdir -p "$STAGE_TMP/opencc"
   for f in "$REPO_ROOT/shared/opencc/"*; do
@@ -236,11 +242,6 @@ if [[ -f "$DICT_PACK_DIR/dict_pack.lock" ]]; then
 fi
 printf '%s
 ' "$RIME_SOURCE" > "$STAGE_TMP/rime_config.source"
-
-# 4. 复制 Suzu macOS 前端默认配置
-if [[ -f "$REPO_ROOT/macos/SuzuInput/Resources/suzu.yaml" ]]; then
-  cp -p "$REPO_ROOT/macos/SuzuInput/Resources/suzu.yaml" "$STAGE_TMP/suzu.yaml"
-fi
 
 # 清理可能混入的 macOS 元数据文件
 find "$STAGE_TMP" -name ".DS_Store" -delete

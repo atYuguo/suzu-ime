@@ -5,6 +5,7 @@
 #include <memory>
 
 #include "fakes.h"
+#include "logic/place_mapped.h"
 #include "logic/rerank_filter.h"
 #include "logic/shared.h"
 
@@ -82,6 +83,12 @@ TCASE("pin_rerank") {
     auto two = run({phrase("小翼", true), phrase("小姨", true), phrase("效益"), phrase("校医")});
     CHECK_EQ(texts(two), std::string("小翼,小姨,校医,效益"));
 
+    // 降频：模型给分最高也不早于第 4 位；候选不够时排在最后；置顶的词仍在它前面
+    auto low = [](const std::string & text) { Cand c = phrase(text); c.not_before = 3; return c; };
+    CHECK_EQ(texts(run({phrase("小翼"), phrase("小姨"), phrase("效益"), low("校医")})), std::string("小姨,效益,小翼,校医"));
+    CHECK_EQ(texts(run({phrase("小翼"), low("校医"), phrase("小姨")})), std::string("小姨,小翼,校医"));
+    CHECK_EQ(texts(run({phrase("小翼", true), phrase("小姨"), phrase("效益"), low("校医"), phrase("小艺")})).substr(0, 21), std::string("小翼,小姨,效益,"));
+
     // 全部是置顶词
     auto all = run({phrase("小翼", true), phrase("效益", true)});
     CHECK_EQ(texts(all), std::string("小翼,效益"));
@@ -91,6 +98,36 @@ Cand mapped(const std::string & text, const std::string & type) {
     Cand c = phrase(text);
     c.type = type;
     return c;
+}
+
+TCASE("放回英文词与中英连写时不越过置顶") {
+    const auto based = [](const std::string & text, const std::string & type) { Cand c = mapped(text, type); c.base = BaseScore{-10, 0}; return c; };
+    const std::vector<Cand> cap = {phrase("小翼", true), phrase("小姨", true), phrase("效益")};
+    const auto place = [&](std::vector<MappedCand> m) { return texts(place_mapped(cap, m)); };
+    CHECK_EQ(place({{based("小Yi", "sentence"), ""}}), std::string("小翼,小姨,小Yi,效益"));
+    CHECK_EQ(place({{based("小Yi", "sentence"), ""}, {based("晓Yi", "sentence"), ""}}), std::string("小翼,小姨,小Yi,晓Yi,效益"));
+    CHECK_EQ(place({{based("T恤", "table"), ""}}), std::string("小翼,小姨,T恤,效益"));
+    CHECK_EQ(place({{based("小Yi", "sentence"), "小翼"}}), std::string("小翼,小姨,小Yi,效益"));   // 锚点本身是置顶词
+    CHECK_EQ(place({{mapped("📈", "emoji_custom"), "小翼"}}), std::string("小翼,📈,小姨,效益"));    // 用户写明跟着这个词的照旧
+    // 走完整的重排
+    auto out = run({phrase("小翼", true), based("小Yi", "sentence"), phrase("效益"), phrase("校医")});
+    CHECK_EQ(texts(out), std::string("小翼,小Yi,校医,效益"));
+}
+
+TCASE("不占首位的候选跟在首选后") {
+    const auto tool = [](const std::string & text) { Cand c = mapped(text, ""); c.quality = 100; c.after_first = true; return c; };
+    // 星期原本排在最前且 quality 很大：不参与打分，几条依次跟在首选后
+    auto week = run({tool("星期三"), tool("周三"), phrase("小姨"), phrase("效益"), phrase("校医")});
+    CHECK(week.size() == 5 && !week[0].after_first && week[1].text == "星期三" && week[2].text == "周三");
+    // 置顶词都在它前面；没有别的候选时它就是首位
+    CHECK_EQ(texts(run({phrase("小翼", true), phrase("小姨", true), tool("星期三"), phrase("效益")})), std::string("小翼,小姨,星期三,效益"));
+    CHECK_EQ(texts(run({tool("星期三"), tool("周三")})), std::string("星期三,周三"));
+}
+
+TCASE("两个字母的英文让出首位") {
+    CHECK(yields_first(2, false, "OCSP") && yields_first(2, true, "阿Q"));
+    CHECK(!yields_first(2, true, "ok") && !yields_first(2, true, "安全") && !yields_first(2, false, "安全"));
+    CHECK(!yields_first(3, false, "OCSP") && !yields_first(6, true, "打call"));
 }
 
 TCASE("mapped_rerank") {
@@ -161,4 +198,53 @@ TCASE("整句候选上限：不分字数只留前几条，0 为不限，词语�
     auto all = run_sentences("0");
     CHECK_EQ(count_type(all, "sentence"), static_cast<size_t>(3));
     CHECK_EQ(count_type(run_sentences(nullptr), "sentence"), static_cast<size_t>(2));
+}
+
+namespace {
+
+// 不依赖 Rime 的核心给的候选都有基础分；模型的混输结果为 best
+std::string latin_top(const std::string & input, const std::vector<std::string> & native, const std::string & best) {
+    t::FakeHost host;
+    host.ud = "/nonexistent/suzu-latin";
+    host.cfg.v["translator/dictionary"] = "suzu";
+    host.cfg.v["llm_rerank/mixed_mode"] = "2";
+    host.sid = "latin_rerank";
+    host.in = input;
+    host.opts["ai_rerank"] = true;
+    t::FakeBackend ai;
+    ai.score_of = [](const std::string &) -> std::optional<double> { return -40; };
+    MixedOutcome m;
+    m.ok = true;
+    m.paths = {{best, -8}};
+    m.plain = -30;                            // 混输比纯中文高出很多，旧规则会直接放首位
+    ai.mix = m;
+    shared().filter_cache.reset();
+    shared().cand_cap.reset();
+    auto st = std::make_unique<SessionState>();
+    st->history = {"昨天就让他们把"};
+    RerankFilter filter(host, *st, &ai);
+    size_t k = 0;
+    const auto out = filter.begin([&]() -> std::optional<Cand> {
+        if (k >= native.size()) return std::nullopt;
+        Cand c = phrase(native[k]);
+        c.end = input.size();
+        c.src = static_cast<int>(k++);
+        c.type = "sentence";
+        c.base = BaseScore{-10.0 - static_cast<double>(k), 0};
+        return c;
+    });
+    std::string s;
+    for (size_t i = 0; i < out.size() && i < 2; i++) s += (i ? "," : "") + out[i].text;
+    return s;
+}
+
+}  // namespace
+
+TCASE("latin_rerank") {
+    // 哪一段是英文听词图的，两边的汉字听模型的
+    CHECK_EQ(latin_top("woyongReader", {"我用 Reader", "我拥 Reader"}, "我涌Reader"), std::string("我涌 Reader,我用 Reader"));
+    CHECK_EQ(latin_top("woyongReader", {"我用 Reader", "我用 Read 而"}, "我用Read而"), std::string("我用 Reader,我用 Read 而"));
+    CHECK_EQ(latin_top("woyongreader", {"我用 reader", "我拥热啊的二"}, "我涌reader"), std::string("我涌 reader,我用 reader"));
+    // 词图没有把英文排在最前：照旧由模型的分差决定
+    CHECK_EQ(latin_top("woyongreader", {"我用热", "我拥热"}, "我用reader").substr(0, 13), std::string("我用 reader"));
 }

@@ -169,8 +169,8 @@ function Invoke-TestControl {
   return @{ Exit = $code; Text = $text; Json = $obj }
 }
 
-# 管道就绪时 Rime 可能仍在后台部署。销毁核心会等待维护线程，不能把这段时间算入空闲连接的退出耗时。
-function Wait-RimeMaintenanceDone([string]$Label, [string]$ControlPipe, [int]$TimeoutMs = 15000) {
+# 管道就绪时输入核心 可能仍在后台部署。销毁核心会等待维护线程，不能把这段时间算入空闲连接的退出耗时。
+function Wait-CoreMaintenanceDone([string]$Label, [string]$ControlPipe, [int]$TimeoutMs = 15000) {
   $pollSw = [System.Diagnostics.Stopwatch]::StartNew()
   $reportedBusy = $false
   $lastStatus = ""
@@ -184,19 +184,19 @@ function Wait-RimeMaintenanceDone([string]$Label, [string]$ControlPipe, [int]$Ti
       if ($state.core_ready -ne $true -or $state.maintenance -isnot [bool] -or $state.deploy_state -notin 0, 1, 2) {
         throw "$Label invalid core status: $lastStatus"
       }
-      if ($state.deploy_state -eq 2) { throw "$Label Rime deployment failed: $lastStatus" }
+      if ($state.deploy_state -eq 2) { throw "$Label engine deployment failed: $lastStatus" }
       if (-not $state.maintenance -and $state.deploy_state -eq 0) {
-        Write-Host "   $Label Rime idle after $($pollSw.ElapsedMilliseconds)ms (instance=$($state.instance_id))."
+        Write-Host "   $Label core idle after $($pollSw.ElapsedMilliseconds)ms (instance=$($state.instance_id))."
         return
       }
       if (-not $reportedBusy) {
-        Write-Host "   $Label waiting for Rime (deploy_state=$($state.deploy_state), maintenance=$($state.maintenance))."
+        Write-Host "   $Label waiting for input core (deploy_state=$($state.deploy_state), maintenance=$($state.maintenance))."
         $reportedBusy = $true
       }
     }
     Start-Sleep -Milliseconds 200
   }
-  throw "$Label Rime did not become idle within ${TimeoutMs}ms: $lastStatus"
+  throw "$Label core did not become idle within ${TimeoutMs}ms: $lastStatus"
 }
 
 $srv1 = $null
@@ -223,6 +223,17 @@ try {
   }
 
   Write-Host "1. Starting primary SuzuServer (writer)..."
+  # 4a3 用：预置三条学过的短语（末列是核心写的 FNV-1a 校验）
+  $phraseDir = Join-Path $dataDir "rime\suzu"
+  New-Item -ItemType Directory -Force -Path $phraseDir | Out-Null
+  [System.IO.File]::WriteAllText((Join-Path $phraseDir "rime_ice.phrases.tsv"), (@(
+    "# suzu-user-words 1"
+    "#day`t20261223`t0`t0`t1`tf6448e2b"
+    "sha zi xiao o`t傻子小o`t3`t3`t2`tfe0baf11"
+    "#day`t20261224`t0`t0`t3`teb57f10c"
+    "jin tian chi mian`t今天吃面`t2`t2`t4`td57db4c8"
+    "yi qi zou`t一起走`t2`t2`t5`t6f94a34b"
+  ) -join "`n") + "`n", (New-Object System.Text.UTF8Encoding($false)))
   $srv1 = Start-TestServer -InputPipe $inPipe1 -ControlPipe $ctlPipe1 -MutexName $mutex1 -DataDir $dataDir `
     -ReadyEventName "Local\SuzuReady.$tag.1" -StopEventName "Local\SuzuStop.$tag.1" `
     -LogFile (Join-Path $WorkDir "srv1.log")
@@ -250,6 +261,49 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "x64 IPC client failed with $LASTEXITCODE" }
   & $clientX86 $inPipe1 $ctlPipe1
   if ($LASTEXITCODE -ne 0) { throw "x86 IPC client failed with $LASTEXITCODE" }
+
+  Write-Host "3b. First key: typing while a brand-new server starts with no index..."
+  $fkTest = Join-Path $X64BuildDir "tests\integration\win_first_key_test.exe"
+  $fkPipe = "\\.\pipe\Suzu.Test.$tag.InFirst"
+  $fkOut = Join-Path $WorkDir "first_key.txt"
+  $fk = Start-Process -FilePath $fkTest -ArgumentList @($fkPipe, "6000", "600") -PassThru -NoNewWindow -RedirectStandardOutput $fkOut
+  $null = $fk.Handle
+  $srvFk = Start-TestServer -InputPipe $fkPipe -ControlPipe "\\.\pipe\Suzu.Test.$tag.CtlFirst" -MutexName "Local\SuzuTestMutex.$tag.First" `
+    -DataDir (Join-Path $WorkDir "data_first") -ReadyEventName "Local\SuzuReady.$tag.F" -StopEventName "Local\SuzuStop.$tag.F" `
+    -SharedDataDir $(if ($StageDir) { Join-Path $StageDir "share" } else { "" }) -LogFile (Join-Path $WorkDir "srv_first.log")
+  if (-not $fk.WaitForExit(12000)) { try { $fk.Kill() } catch {}; throw "first key test timed out" }
+  $fk.Refresh()
+  Write-Host "   $((Get-Content $fkOut -Raw).Trim())"
+  Stop-TestServer $srvFk
+  if ($fk.ExitCode -ne 0) { throw "first key test failed with $($fk.ExitCode)" }
+
+  Write-Host "3c. No lost keys: strict host while the server stalls or restarts mid-word..."
+  if ($StageDir) {
+    $stTip = (Resolve-Path (Join-Path $StageDir "x64\SuzuTIP.dll")).ProviderPath
+    $stExe = Join-Path $X64BuildDir "tests\integration\win_strict_host_test.exe"
+    $stSrv = @()
+    foreach ($n in 1, 2) {
+      $stSrv += Start-TestServer -InputPipe "\\.\pipe\Suzu.Test.$tag.Strict$n" -ControlPipe "\\.\pipe\Suzu.Test.$tag.StrictCtl$n" `
+        -MutexName "Local\SuzuTestMutex.$tag.Strict$n" -DataDir (Join-Path $WorkDir "data_strict$n") `
+        -ReadyEventName "Local\SuzuReady.$tag.S$n" -StopEventName "Local\SuzuStop.$tag.S$n" `
+        -SharedDataDir (Join-Path $StageDir "share") -LogFile (Join-Path $WorkDir "srv_strict$n.log")
+    }
+    try {
+      & $stExe $stTip $stSrv[0].Proc.Id "\\.\pipe\Suzu.Test.$tag.Strict1" "\\.\pipe\Suzu.Test.$tag.Strict2"
+      if ($LASTEXITCODE -ne 0) { throw "strict host test failed with $LASTEXITCODE" }
+    } finally {
+      foreach ($s in $stSrv) { if (-not $s.Proc.HasExited) { $s.Stop.Set() | Out-Null; if (-not $s.Proc.WaitForExit(3000)) { $s.Proc.Kill() } } }
+    }
+  }
+
+  Write-Host "3d. Switching the TIP core inside a running host (x64 + x86)..."
+  if ($StageDir) {
+    foreach ($b in $X64BuildDir, $X86BuildDir) {
+      & (Join-Path $PSScriptRoot "run_core_switch_test.ps1") -TipBuildDir (Resolve-Path $b).ProviderPath -ServerExe $serverExe `
+        -ShareDir (Join-Path $StageDir "share") -CoreDir $StageDir -WorkDir $WorkDir
+      if ($LASTEXITCODE -ne 0) { throw "core switch test failed with $LASTEXITCODE" }
+    }
+  }
 
   $inst1 = (& $clientX64 $inPipe1 --print-instance).Trim()
   if (-not $inst1) { throw "Failed to query primary server instance ID" }
@@ -283,11 +337,13 @@ try {
     Write-Host "   Invalid appearance.write correctly rejected (exit=$($badProc.ExitCode))"
 
     Write-Host "4a2. Appearance gallery: decoration keys round-trip, skin.import / skin.slices / skin.remove..."
-    # 全新用户打开同步页、查状态都不能隐式启动服务。
-    foreach ($action in @("sync.discover", "sync.state")) {
+    # 读取状态不会隐式启用蓝牙。未给出明确的布尔值也不能授权。
+    $missing = Invoke-TestControl "sync.nearby" "{}" "sync-missing"
+    if ($missing.Exit -eq 0) { throw "Missing Bluetooth permission was accepted" }
+    foreach ($action in @("sync.state", "sync.leave")) {
       $sync = Invoke-TestControl $action "{}" $action
-      if ($sync.Exit -ne 0 -or $null -eq $sync.Json -or $sync.Json.enabled -ne $false -or $sync.Json.id) {
-        throw "Expected disabled LAN sync for $action. Got $($sync.Text)"
+      if ($sync.Exit -ne 0 -or $sync.Json.nearby_on -ne $false -or $sync.Json.searching -ne $false -or $sync.Json.bluetooth -ne "none") {
+        throw "Expected disabled Bluetooth sync for $action. Got $($sync.Text)"
       }
     }
 
@@ -355,6 +411,33 @@ try {
     if ($reset.Exit -ne 0) { throw "appearance.write reset failed: $($reset.Text)" }
     Write-Host "   Appearance gallery control actions OK"
 
+    Write-Host "4a3. Personal vocabulary: user_dict.phrases.list / remove / remove_matching / clear..."
+    function Get-Phrases($Filter, [string]$Label) {
+      $res = Invoke-TestControl "user_dict.phrases.list" $Filter $Label
+      if ($res.Exit -ne 0 -or -not $res.Json) { throw "phrases.list ($Label) failed: $($res.Text)" }
+      return $res.Json
+    }
+    function Assert-Phrases([string]$Want, [string]$Label) {
+      $left = Get-Phrases @{ offset = 0; limit = 100 } $Label
+      $got = (@($left.entries) | ForEach-Object { $_.text }) -join ","
+      if ($got -ne $Want) { throw "phrases after ${Label}: expected '$Want', got '$got'" }
+    }
+    Assert-Phrases "一起走,今天吃面,傻子小o" "phrases_all"
+    $one = Get-Phrases @{ query = ""; day_from = 20261223; day_to = 20261223; sort = 1; offset = 0; limit = 100 } "phrases_day"
+    if ($one.total -ne 1 -or $one.all_total -ne 3 -or @($one.days).Count -ne 2) { throw "phrases day filter is wrong: $($one | ConvertTo-Json -Compress -Depth 4)" }
+    # 一次删很多条时请求会很长：夹在大量不存在的条目里，也要能删掉
+    $many = ((1..12000 | ForEach-Object { "bu cun zai de ci $_`t不存在的词$_" }) + "yi qi zou`t一起走") -join "`n"
+    $rm1 = Invoke-TestControl "user_dict.phrases.remove" @{ items = $many } "phrases_remove"
+    if ($rm1.Exit -ne 0) { throw "phrases.remove failed: $($rm1.Text)" }
+    Assert-Phrases "今天吃面,傻子小o" "phrases_removed"
+    $rm2 = Invoke-TestControl "user_dict.phrases.remove_matching" @{ query = ""; items = "sha zi xiao o`t傻子小o" } "phrases_remove_matching"
+    if ($rm2.Exit -ne 0) { throw "phrases.remove_matching failed: $($rm2.Text)" }
+    Assert-Phrases "傻子小o" "phrases_matched"
+    $clr = Invoke-TestControl "user_dict.phrases.clear" "{}" "phrases_clear"
+    if ($clr.Exit -ne 0) { throw "phrases.clear failed: $($clr.Text)" }
+    Assert-Phrases "" "phrases_cleared"
+    Write-Host "   Personal vocabulary control actions OK"
+
     Write-Host "4b. Negative test: rogue copy of SuzuSettings.exe outside install dir MUST be rejected..."
     $rogueDir = Join-Path $WorkDir "rogue_settings"
     New-Item -ItemType Directory -Force -Path $rogueDir | Out-Null
@@ -373,7 +456,7 @@ try {
   }
 
   if ($testSettingsExe -and $hasStagedCore) {
-    Wait-RimeMaintenanceDone "Primary" $ctlPipe1 -TimeoutMs 120000
+    Wait-CoreMaintenanceDone "Primary" $ctlPipe1 -TimeoutMs 120000
   }
 
   Write-Host "5. Starting second-session server on same dataDir (must enter readonly mode)..."
@@ -384,7 +467,7 @@ try {
   if ($log2 -notmatch "role=readonly") { throw "Second server should be readonly:`n$log2" }
   if ($log2 -notmatch "userdb=isolated") { throw "Read-only server must not open the shared userdb:`n$log2" }
   if ($testSettingsExe -and $hasStagedCore) {
-    Wait-RimeMaintenanceDone "Read-only" $ctlPipe2 -TimeoutMs 120000
+    Wait-CoreMaintenanceDone "Read-only" $ctlPipe2 -TimeoutMs 120000
   }
 
   Write-Host "6. Verifying server stops promptly while an idle client is connected..."
@@ -449,7 +532,7 @@ try {
   }
 
   if ($testSettingsExe -and $hasStagedCore) {
-    Wait-RimeMaintenanceDone "Restarted primary" $ctlPipe1 -TimeoutMs 120000
+    Wait-CoreMaintenanceDone "Restarted primary" $ctlPipe1 -TimeoutMs 120000
   }
   Stop-TestServer $srv2 -TimeoutMs 15000; $srv2 = $null
   Stop-TestServer $srv3; $srv3 = $null
@@ -478,9 +561,9 @@ name: mini
 version: "1.0"
 sort: by_weight
 ...
-你好	nihao	100
-拟好	nihao	50
-泥嚎	nihao	30
+你好	ni hao	100
+拟好	ni hao	50
+泥嚎	ni hao	30
 "@
     Set-Content -Path (Join-Path $e2eShared "mini.schema.yaml") -Encoding utf8 -Value @"
 schema:
@@ -516,13 +599,13 @@ translator:
     try {
       $logE2E = Get-Content $srvE2E.Log -Raw
       if ($logE2E -notmatch "core=ready") { throw "E2E SuzuServer core did not become ready:`n$logE2E" }
-      # 核心就绪后 Rime 还在后台部署 mini 方案。没部署完就打字，候选是空的（机器忙时必现）。
-      $prism = Join-Path $e2eRime "build\mini.prism.bin"
+      # 核心就绪后还在后台准备 mini 方案，换上后写出合并后的方案。没准备好就打字，候选是空的（机器忙时必现）。
+      $built = Join-Path $e2eRime "build\mini.schema.yaml"
       $deadline = (Get-Date).AddSeconds(60)
-      while (-not (Test-Path $prism) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
-      if (-not (Test-Path $prism)) { throw "E2E schema 'mini' was not deployed within 60s" }
+      while (-not (Test-Path $built) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+      if (-not (Test-Path $built)) { throw "E2E schema 'mini' was not ready within 60s" }
       if ($testSettingsExe) {
-        Wait-RimeMaintenanceDone "Desktop input" $ctlPipeE2E -TimeoutMs 60000
+        Wait-CoreMaintenanceDone "Desktop input" $ctlPipeE2E -TimeoutMs 60000
       } else {
         Start-Sleep -Milliseconds 1500
       }
@@ -567,10 +650,10 @@ translator:
         if ($afterHash -ne $origHash) { throw "Migration altered source Weasel file!" }
         Write-Host "   Unicode C# JSON multi-machine migration E2E passed (userdb.txt only, custom_config=0, source untouched)."
 
-        # migration.execute triggers sync_user_data, which puts Rime into maintenance (no
-        # candidates) without changing deploy_state. Wait until status.get reports
+        # migration.execute triggers sync_user_data, which puts the core into maintenance
+        # without changing deploy_state. Wait until status.get reports
         # maintenance=false, or fail.
-        Wait-RimeMaintenanceDone "Post-9a" $ctlPipeE2E
+        Wait-CoreMaintenanceDone "Post-9a" $ctlPipeE2E
 
         # 9b. Concurrency test: keystroke E2E stays responsive while large migration runs off-queue
         $bigWeasel = Join-Path $WorkDir "中文 用户\big_weasel"
@@ -601,10 +684,18 @@ translator:
         $migJob.Refresh()
         if ($migJob.ExitCode -ne 0) { throw "Concurrent migration failed: $(Get-Content $bigOut -Raw)" }
         Write-Host "   Non-blocking concurrency test passed (desktop-input E2E completed in $($sw.ElapsedMilliseconds)ms while a 512MB migration was still running)."
-        Wait-RimeMaintenanceDone "Post-9b" $ctlPipeE2E
+        Wait-CoreMaintenanceDone "Post-9b" $ctlPipeE2E
+        $status = (Invoke-TestControl "status.get" "{}" "post-deploy" -ControlPipe $ctlPipeE2E).Json
+        if ($status.input_engine -ne "hollow" -or $status.fallback -eq $true) {
+          throw "The input engine is not running the test schema"
+        }
         Remove-Item -Recurse -Force $bigWeasel -ErrorAction SilentlyContinue
         Remove-Item -Force (Join-Path $e2eData "rime\sync\weasel_import_pc01\large_dict.userdb.txt") -ErrorAction SilentlyContinue
       }
+      & $clientX64 $inPipeE2E --page-commit
+      if ($LASTEXITCODE -ne 0) { throw "x64 page-commit E2E failed with $LASTEXITCODE" }
+      & $clientX86 $inPipeE2E --page-commit
+      if ($LASTEXITCODE -ne 0) { throw "x86 page-commit E2E failed with $LASTEXITCODE" }
     } finally {
       Stop-TestServer $srvE2E
     }

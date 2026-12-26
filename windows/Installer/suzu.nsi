@@ -13,8 +13,12 @@
 ;   下载失败可以重试或跳过，不影响安装结果。已有的模型不再列出下载。
 
 Unicode true
-SetCompressor /SOLID lzma
-SetCompressorDictSize 64
+!ifdef DEV
+  SetCompress off  ; 本机试装用，见 build_installer.ps1 -Dev
+!else
+  SetCompressor /SOLID lzma
+  SetCompressorDictSize 64
+!endif
 RequestExecutionLevel admin
 ManifestDPIAware true
 
@@ -31,7 +35,7 @@ ManifestDPIAware true
 !define PRODUCT "Suzu 输入法"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Suzu"
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
-; 设备同步（ime-201）的入站防火墙规则名。用英文名：netsh 按控制台代码页解析参数
+; 旧版局域网同步的入站防火墙规则名，升级和卸载时删掉
 !define FW_RULE "Suzu Device Sync"
 
 !include "MUI2.nsh"
@@ -90,25 +94,20 @@ Function LaunchSettings
   Exec '"$WINDIR\explorer.exe" "$INSTDIR\settings\SuzuSettings.exe"'
 FunctionEnd
 
-; 安装时可选下载的模型。大小与 share\models.json、ModelDownloadService.GrammarKnownSize 一致。
-!define AI_MODEL_ID "PG100"
-!define AI_MODEL_TEXT "AI 排序模型 Suzu-UER12-PG100（约 94 MB，推荐）"
-!define GRAMMAR_TEXT "语法模型 万象 LTS（约 366 MB）"
+; 安装时可选下载的组合推理预设（两个模型）。名称与大小同 share\pleroma.json。
+!define AI_PRESET_ID "general"
+!define AI_PRESET_TEXT "AI 模型：综合增强（约 103 MB，推荐）"
 !define DOWNLOAD_PROGRESS "$TEMP\SuzuSetup-download.txt"
 
 Var HaveModel      ; 1 = 用户目录里已经有 AI 模型
-Var HaveGrammar    ; 1 = 用户目录里已经有语法模型
 Var WantModel      ; 1 = 装完下载 AI 模型
-Var WantGrammar    ; 1 = 装完下载语法模型
 Var ModelBox
-Var GrammarBox
 Var DownloadLabel  ; 进度条下方显示下载进度的文字
 Var DownloadArgs   ; 传给下载程序的参数
 
 Function ModelsPage
   ${If} $HaveModel == 1
-  ${AndIf} $HaveGrammar == 1
-    Abort   ; 都有了，不显示这一页
+    Abort   ; 已经有了，不显示这一页
   ${EndIf}
   !insertmacro MUI_HEADER_TEXT "下载模型" "选择安装完成后要下载的模型"
   nsDialogs::Create 1018
@@ -116,21 +115,11 @@ Function ModelsPage
   ${If} $0 == error
     Abort
   ${EndIf}
-  ${NSD_CreateLabel} 0 0 100% 28u "Suzu 用本地模型给候选排序，用语法模型改进整句输入。勾选即允许本次联网下载，不会开启日常联网。"
+  ${NSD_CreateLabel} 0 0 100% 28u "Suzu 用本地模型给候选排序。勾选即允许本次联网下载，不会开启日常联网。"
   Pop $0
-  ${NSD_CreateCheckbox} 0 34u 100% 12u "${AI_MODEL_TEXT}"
+  ${NSD_CreateCheckbox} 0 34u 100% 12u "${AI_PRESET_TEXT}"
   Pop $ModelBox
-  ${If} $HaveModel == 1
-    ${NSD_SetText} $ModelBox "${AI_MODEL_TEXT}（已安装）"
-    EnableWindow $ModelBox 0
-  ${EndIf}
-  ${NSD_CreateCheckbox} 0 50u 100% 12u "${GRAMMAR_TEXT}"
-  Pop $GrammarBox
-  ${If} $HaveGrammar == 1
-    ${NSD_SetText} $GrammarBox "${GRAMMAR_TEXT}（已安装）"
-    EnableWindow $GrammarBox 0
-  ${EndIf}
-  ${NSD_CreateLabel} 0 72u 100% 24u "不勾选的模型可以以后在 Suzu 设置的“模型”页下载。"
+  ${NSD_CreateLabel} 0 56u 100% 24u "不勾选也可以以后在 Suzu 设置的“模型”页下载。"
   Pop $0
   GetDlgItem $0 $HWNDPARENT 1
   SendMessage $0 ${WM_SETTEXT} 0 "STR:安装(&I)"
@@ -139,17 +128,10 @@ FunctionEnd
 
 Function ModelsPageLeave
   StrCpy $WantModel 0
-  StrCpy $WantGrammar 0
   ${If} $HaveModel != 1
     ${NSD_GetState} $ModelBox $0
     ${If} $0 == ${BST_CHECKED}
       StrCpy $WantModel 1
-    ${EndIf}
-  ${EndIf}
-  ${If} $HaveGrammar != 1
-    ${NSD_GetState} $GrammarBox $0
-    ${If} $0 == ${BST_CHECKED}
-      StrCpy $WantGrammar 1
     ${EndIf}
   ${EndIf}
 FunctionEnd
@@ -183,16 +165,9 @@ FunctionEnd
 ; 进度文件两分钟没有变化视为下载程序没有响应。
 Function DownloadModels
   ${If} $WantModel != 1
-  ${AndIf} $WantGrammar != 1
     Return
   ${EndIf}
-  StrCpy $DownloadArgs ""
-  ${If} $WantModel == 1
-    StrCpy $DownloadArgs "--model ${AI_MODEL_ID}"
-  ${EndIf}
-  ${If} $WantGrammar == 1
-    StrCpy $DownloadArgs "$DownloadArgs --grammar"
-  ${EndIf}
+  StrCpy $DownloadArgs "--preset ${AI_PRESET_ID}"
   DetailPrint "正在下载模型…"
   Call CreateDownloadLabel
 
@@ -274,16 +249,12 @@ Function .onInit
   ${EndIf}
   ; 用户目录里已有的模型不再列出（升级时通常都有，直接跳过模型页）
   StrCpy $HaveModel 0
-  StrCpy $HaveGrammar 0
   ${If} ${FileExists} "$LOCALAPPDATA\Suzu\models\*.gguf"
+  ${OrIf} ${FileExists} "$LOCALAPPDATA\Suzu\rime\pleroma\*.gguf"
     StrCpy $HaveModel 1
-  ${EndIf}
-  ${If} ${FileExists} "$LOCALAPPDATA\Suzu\rime\wanxiang-lts-zh-hans.gram"
-    StrCpy $HaveGrammar 1
   ${EndIf}
   ; 静默安装不下载模型
   StrCpy $WantModel 0
-  StrCpy $WantGrammar 0
 FunctionEnd
 
 Section "Install"
@@ -293,39 +264,49 @@ Section "Install"
   SetOutPath "$PLUGINSDIR"
   File "${STAGE}\SuzuSetup.exe"
 
-  DetailPrint "正在停止 Suzu 服务…"
-  !insertmacro SetupStep 'stop "$INSTDIR"' "无法停止正在运行的 Suzu 服务。"
-  DetailPrint "正在清理旧版本…"
-  !insertmacro SetupStep 'migrate "$INSTDIR"' "无法卸载旧版 Suzu（MSI 安装包）。"
-
-  DetailPrint "正在安装文件…"
+  ; 旧服务照常打字：先把新文件解压到 next，建好词库索引，最后停一下服务、改名换上
+  ExecWait '"$PLUGINSDIR\SuzuSetup.exe" clean "$INSTDIR"'
+  DetailPrint "正在解压文件…"
   SetDetailsPrint none
   SetOverwrite on
-  ; 整个替换这两个目录：新版删掉的文件不会残留
-  RMDir /r "$INSTDIR\settings"
-  RMDir /r "$INSTDIR\share"
-  SetOutPath "$INSTDIR"
+  SetOutPath "$INSTDIR\next"
   File "${STAGE}\*.exe"
   File "${STAGE}\*.dll"
-  SetOutPath "$INSTDIR\settings"
+  SetOutPath "$INSTDIR\next\settings"
   File /r "${STAGE}\settings\*"
-  SetOutPath "$INSTDIR\share"
+  SetOutPath "$INSTDIR\next\share"
   File /r "${STAGE}\share\*"
-  ; TIP 只放副本，宿主实际加载的 tip\<arch>\SuzuTIP.dll 由 SuzuSetup 替换（可能正被占用）
-  SetOutPath "$INSTDIR\payload\x64"
-  File "${STAGE}\x64\SuzuTIP.dll"
-  SetOutPath "$INSTDIR\payload\x86"
-  File "${STAGE}\x86\SuzuTIP.dll"
-  SetOutPath "$INSTDIR"
+  ; TIP 只放副本（外壳、内核和 current.txt），宿主实际加载的 tip\<arch> 由 SuzuSetup 更新（可能正被占用）
+  SetOutPath "$INSTDIR\next\payload\x64"
+  File "${STAGE}\x64\*"
+  SetOutPath "$INSTDIR\next\payload\x86"
+  File "${STAGE}\x86\*"
+  SetOutPath "$PLUGINSDIR"   ; 当前目录在 next 里时改不了名
   SetDetailsPrint both
 
-  DetailPrint "正在注册输入法…"
-  !insertmacro SetupStep 'install "$INSTDIR"' "无法注册 Suzu 输入法。"
+  DetailPrint "正在准备词库…"
+  ExecWait '"$PLUGINSDIR\SuzuSetup.exe" prepare "$INSTDIR"'
 
-  ; 清理相同安装路径下的旧规则，包括更名前本地构建的规则。启用同步时再申请新规则。
+  DetailPrint "正在换上新版…"
+  !insertmacro SetupStep 'stop "$INSTDIR"' "无法停止正在运行的 Suzu 服务。"
+  !insertmacro SetupStep 'migrate "$INSTDIR"' "无法卸载旧版 Suzu（MSI 安装包）。"
+  !insertmacro SetupStep 'swap "$INSTDIR"' "有文件正被占用，没有换上新版，原来的版本未改动。"
+  !insertmacro SetupStep 'install "$INSTDIR"' "无法注册 Suzu 输入法。"
+  !insertmacro SetupStep 'finish' "无法完成安装。"
+  ExecWait '"$PLUGINSDIR\SuzuSetup.exe" start "$INSTDIR"'
+  SetOutPath "$INSTDIR"
+
+  DetailPrint "正在完成安装…"
+  ExecWait '"$PLUGINSDIR\SuzuSetup.exe" clean "$INSTDIR"'
+  ; 2.3 及以前随包的 librime，新引擎不用
+  Delete "$INSTDIR\rime.dll"
+
+  ; 清理相同安装路径下的旧规则，包括更名前本地构建的规则。新版只用蓝牙。
   nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="${FW_RULE}" program="$INSTDIR\SuzuServer.exe"'
   Pop $0
   nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="Suzu Audited Device Sync" program="$INSTDIR\SuzuServer.exe"'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="Suzu Hardened Device Sync" program="$INSTDIR\SuzuServer.exe"'
   Pop $0
 
   WriteRegStr HKLM "${RUN_KEY}" "SuzuServer" '"$INSTDIR\SuzuServer.exe"'
@@ -340,16 +321,13 @@ Section "Install"
   WriteRegStr HKLM "${UNINST_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKLM "${UNINST_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegStr HKLM "${UNINST_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
-  WriteRegStr HKLM "${UNINST_KEY}" "URLInfoAbout" "https://github.com/1zumiii/suzu-ime"
+  WriteRegStr HKLM "${UNINST_KEY}" "URLInfoAbout" "https://github.com/atYuguo/suzu-ime/tree/Hardened"
   WriteRegDWORD HKLM "${UNINST_KEY}" "NoModify" 1
   WriteRegDWORD HKLM "${UNINST_KEY}" "NoRepair" 1
   ${GetSize} "$INSTDIR" "/S=0K" $1 $2 $3
   IntFmt $1 "0x%08X" $1
   WriteRegDWORD HKLM "${UNINST_KEY}" "EstimatedSize" $1
 
-  DetailPrint "正在启动 Suzu…"
-  !insertmacro SetupStep 'finish' "无法完成安装。"
-  Exec '"$WINDIR\explorer.exe" "$INSTDIR\SuzuServer.exe"'
   Call DownloadModels
   SetRebootFlag false
 SectionEnd

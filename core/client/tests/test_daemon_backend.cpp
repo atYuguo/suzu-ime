@@ -28,20 +28,23 @@ struct FakeDaemon {
     std::atomic<int> rpc_count{0};
     std::thread th;
 
-    void start() {
+    bool start() {
         listen_fd = socket(AF_INET, SOCK_STREAM, 0);
-        int one = 1;
-        setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        if (listen_fd < 0) return false;
         sockaddr_in a{};
         a.sin_family = AF_INET;
         a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         a.sin_port = 0;
-        bind(listen_fd, (sockaddr *)&a, sizeof a);
         socklen_t n = sizeof a;
-        getsockname(listen_fd, (sockaddr *)&a, &n);
+        if (bind(listen_fd, (sockaddr *)&a, sizeof a) < 0 ||
+            getsockname(listen_fd, (sockaddr *)&a, &n) < 0 || listen(listen_fd, 4) < 0) {
+            perror("FakeDaemon: loopback");
+            ::close(listen_fd);
+            return false;
+        }
         port = ntohs(a.sin_port);
-        listen(listen_fd, 4);
         th = std::thread([this] { loop(); });
+        return true;
     }
     void shutdown_all() {
         stop = true;
@@ -210,14 +213,16 @@ TCASE("daemon_backend") {
     t::spit(dir / "llm_token", "tok123\n");
     FakeDaemon d;
     d.version = "3";
-    d.start();
+    const bool started = d.start();
+    CHECK(started);
+    if (!started) return;
     sc::daemon_set_endpoint(dir.string(), d.port);
 
     std::this_thread::sleep_for(std::chrono::milliseconds(600));   // 过了退避期，is_ready 的 300 ms 缓存也过期
     o = ai.score("上文", cands, true);
     CHECK(o.ok);
     CHECK_EQ(o.rank.size(), (size_t)3);
-    CHECK_EQ(o.rank[0], std::string("近天"));   // 假守护进程按候选序号给分
+    if (!o.rank.empty()) CHECK_EQ(o.rank[0], std::string("近天"));   // 假守护进程按候选序号给分
     CHECK_EQ(o.scores.size(), (size_t)3);
     CHECK_NEAR(o.scores["近天"], 2.0, 1e-9);
     CHECK(ai.is_ready());
@@ -225,17 +230,20 @@ TCASE("daemon_backend") {
     CHECK_EQ(ai.status(), std::string("{\"state\":\"ready\"}"));
     GenOutcome go = ai.generate("上文", "jintian", 10, false);
     CHECK(go.ok && go.words.size() == 2);
-    CHECK_EQ(go.words[1].w, std::string("金天"));
-    CHECK_EQ(go.words[1].r, 9);
-    CHECK_NEAR(go.words[0].s, -1.5, 1e-9);
+    if (go.words.size() == 2) {
+        CHECK_EQ(go.words[1].w, std::string("金天"));
+        CHECK_EQ(go.words[1].r, 9);
+        CHECK_NEAR(go.words[0].s, -1.5, 1e-9);
+    }
     auto lat = ai.lattice("上文", "jintian", 1, 7, 45, 0);
     CHECK(lat.has_value() && lat->size() == 1);
-    CHECK_NEAR((*lat)[0].s, -3.25, 1e-9);
+    if (lat && !lat->empty()) CHECK_NEAR((*lat)[0].s, -3.25, 1e-9);
     mo = ai.mixed("上文", "hello", 1, 7, 45, MixedOptions());
     CHECK(mo.ok && mo.paths.size() == 1 && !mo.plain.has_value());
     sg = ai.score_gen("上文", cands, "jintian", 10, false);
     CHECK(sg.score.ok && sg.gen_ok && sg.gen.size() == 2);
-    CHECK_EQ(sg.score.rank[0], std::string("近天"));
+    CHECK(!sg.score.rank.empty());
+    if (!sg.score.rank.empty()) CHECK_EQ(sg.score.rank[0], std::string("近天"));
     CHECK_EQ(sg.score.scores.size(), (size_t)3);
     ai.touch();
     ai.set_enabled(true);

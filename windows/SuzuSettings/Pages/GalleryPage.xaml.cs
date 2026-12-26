@@ -21,9 +21,10 @@ public sealed partial class GalleryPage : Page
     {
         (GalleryFilter.All, "全部"),
         (GalleryFilter.Official, "官方"),
+        (GalleryFilter.Scene, "实时渲染"),
         (GalleryFilter.Favorites, "收藏"),
-        (GalleryFilter.Imported, "导入"),
-        (GalleryFilter.Custom, "自制"),
+        (GalleryFilter.Imported, "主题包"),
+        (GalleryFilter.Custom, "我的主题"),
     };
 
     private string? _draggingId;
@@ -83,7 +84,7 @@ public sealed partial class GalleryPage : Page
     {
         SourceButton.IsEnabled = HardenedAccess.Gallery;
         OnlineSwitch.IsEnabled = enabled;
-        AccessHint.Text = (enabled ? "" : "请先在“状态与诊断”中允许访问互联网。") +
+        AccessHint.Text = (enabled ? "" : "请先在“高级与诊断”中允许访问互联网。") +
             "仅在信任来源时允许未签名外观。此选项也适用于导入本地外观包。";
     }
 
@@ -118,6 +119,7 @@ public sealed partial class GalleryPage : Page
             ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
             ViewModel.CardsPrepared -= OnCardsPrepared;
         }
+        GalleryMiniPreview.ReleaseScenes();
         base.OnNavigatedFrom(e);
     }
 
@@ -308,11 +310,12 @@ public sealed partial class GalleryPage : Page
     {
         (EmptyTitle.Text, EmptySubtitle.Text) = vm.Filter switch
         {
-            GalleryFilter.Official => ("还没有已验证的官方外观", "从在线画廊下载的官方外观会显示在这里。"),
-            GalleryFilter.Favorites => ("还没有收藏的外观", "点击卡片上的星标即可收藏常用外观。"),
-            GalleryFilter.Imported => ("还没有导入的外观", "导入的外观包会独立保存在本地，随时切换。"),
-            GalleryFilter.Custom => ("还没有自制外观", "在方寸绘境调整好样式后，保存即可在此管理。"),
-            _ => ("还没有收藏的外观", "导入 ZIP 外观包，或把方寸绘境中调好的样式保存下来。"),
+            GalleryFilter.Official => ("还没有已验证的官方主题", "可从在线画廊下载。"),
+            GalleryFilter.Scene => ("还没有实时渲染的主题", "可从在线画廊下载，或在方寸绘境添加场景效果。"),
+            GalleryFilter.Favorites => ("还没有收藏的主题", "点卡片上的星标收藏。"),
+            GalleryFilter.Imported => ("还没有主题包", "可从在线画廊下载，或导入 ZIP 主题包。"),
+            GalleryFilter.Custom => ("还没有自己的主题", "在方寸绘境调好样式后保存。"),
+            _ => ("还没有主题", "导入 ZIP 主题包，或把调好的样式另存为我的主题。"),
         };
     }
 
@@ -325,10 +328,9 @@ public sealed partial class GalleryPage : Page
         string author = vm.DisplayAuthor(item);
         bool prepared = vm.Library?.IsPrepared(item.Id) == true;
         GalleryPreviewMedia media = vm.Library?.Preview(item) ?? GalleryPreviewMedia.Empty;
-        bool isAnimated = prepared && media.Animated;
-
         var preview = new GalleryMiniPreview();
         preview.ApplySettings(item.Settings);
+        bool isScene = preview.ShowScene(item.Settings, item.Folder, vm.UserDir, XamlRoot?.RasterizationScale ?? 1);
         if (prepared) preview.SetLocalImages(media.Background, media.Widget, media.FrameTop);
 
         var previewHost = new Grid();
@@ -339,10 +341,8 @@ public sealed partial class GalleryPage : Page
         {
             previewHost.Children.Add(MakeBadge("\uE73E", "当前使用", AccentBrush, WhiteBrush, HorizontalAlignment.Left));
         }
-        if (isAnimated)
-        {
-            previewHost.Children.Add(MakeMotionBadge());
-        }
+        if (isScene) previewHost.Children.Add(MakeSceneBadge());
+        else if (prepared && media.Animated) previewHost.Children.Add(MakeMotionBadge());
 
         var favBtn = new Button
         {
@@ -403,42 +403,21 @@ public sealed partial class GalleryPage : Page
         };
         ToolTipService.SetToolTip(moreBtn, "更多操作");
         var menu = new MenuFlyout();
-        var renameItem = new MenuFlyoutItem { Text = "重命名…" };
-        renameItem.Click += async (_, _) =>
+        menu.Opening += (_, _) =>
         {
-            if (await GalleryDialogs.ShowRenameAsync(XamlRoot, item.Meta.Name) is string name)
-                await vm.RenameAsync(item, name);
+            menu.Items.Clear();
+            ThemeMenu.Fill(menu, this, vm, item, save: null);
+            int at = menu.Items.Count - 2;   // 分隔线和“删除”之前
+            if (item.Meta.Source == GalleryThemeSource.Custom)
+            {
+                var shareItem = new MenuFlyoutItem { Text = "去画廊分享…" };
+                shareItem.Click += async (_, _) => await Launcher.LaunchUriAsync(OnlineGallery.ShareUrl);
+                menu.Items.Insert(at++, shareItem);
+            }
+            var revealItem = new MenuFlyoutItem { Text = "在资源管理器中显示" };
+            revealItem.Click += (_, _) => RevealFolder(item.Folder);
+            menu.Items.Insert(at, revealItem);
         };
-        var overwriteItem = new MenuFlyoutItem { Text = "用当前外观覆盖" };
-        overwriteItem.Click += async (_, _) => await vm.OverwriteAsync(item);
-        var exportItem = new MenuFlyoutItem { Text = "导出外观包…" };
-        exportItem.Click += async (_, _) =>
-        {
-            if (WindowPickerService.Shared is { } pickers && await pickers.PickThemeSaveFileAsync(item.Meta.Name) is string path)
-                await vm.ExportAsync(item, path);
-        };
-        var revealItem = new MenuFlyoutItem { Text = "在资源管理器中显示" };
-        revealItem.Click += (_, _) => RevealFolder(item.Folder);
-        var deleteItem = new MenuFlyoutItem { Text = "删除" };
-        deleteItem.Click += async (_, _) =>
-        {
-            if (await GalleryDialogs.ConfirmDeleteAsync(XamlRoot, item.Meta.Name))
-                await vm.DeleteAsync(item);
-        };
-
-        menu.Items.Add(renameItem);
-        menu.Items.Add(overwriteItem);
-        menu.Items.Add(new MenuFlyoutSeparator());
-        menu.Items.Add(exportItem);
-        if (item.Meta.Source == GalleryThemeSource.Custom)
-        {
-            var shareItem = new MenuFlyoutItem { Text = "去画廊分享…" };
-            shareItem.Click += async (_, _) => await Launcher.LaunchUriAsync(OnlineGallery.ShareUrl);
-            menu.Items.Add(shareItem);
-        }
-        menu.Items.Add(revealItem);
-        menu.Items.Add(new MenuFlyoutSeparator());
-        menu.Items.Add(deleteItem);
         moreBtn.Flyout = menu;
 
         var tools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 0, VerticalAlignment = VerticalAlignment.Center };
@@ -448,7 +427,7 @@ public sealed partial class GalleryPage : Page
         var body = new StackPanel { Spacing = 10 };
         body.Children.Add(previewHost);
         body.Children.Add(MakeInfoBlock(item.Meta.Name, MakeMetaLine(author, isOfficial,
-            isOfficial ? "已通过官方完整性校验" : "未验证作者身份", sourceLabel), tools, leftActions));
+            isOfficial ? "官方主题" : "未验证作者身份", sourceLabel), tools, leftActions));
 
         var card = new Border
         {
@@ -505,6 +484,7 @@ public sealed partial class GalleryPage : Page
         bool official = theme.ClaimsOfficial;
         var preview = new GalleryMiniPreview();
         preview.ApplySettings(theme.Appearance);
+        bool isScene = theme.PreviewScene != null || preview.ShowScene(theme.Appearance, "", vm.UserDir, XamlRoot?.RasterizationScale ?? 1);
 
         var previewHost = new Grid();
         previewHost.Children.Add(preview);
@@ -512,10 +492,8 @@ public sealed partial class GalleryPage : Page
         Border skeleton = MakeSkeleton();
         previewHost.Children.Add(skeleton);
         LoadOnlinePreview(vm, theme, preview, skeleton);
-        if (theme.Animated)
-        {
-            previewHost.Children.Add(MakeMotionBadge());
-        }
+        if (isScene) previewHost.Children.Add(MakeSceneBadge());
+        else if (theme.Animated) previewHost.Children.Add(MakeMotionBadge());
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
 
@@ -559,7 +537,7 @@ public sealed partial class GalleryPage : Page
         var body = new StackPanel { Spacing = 10 };
         body.Children.Add(previewHost);
         body.Children.Add(MakeInfoBlock(theme.Name, MakeMetaLine(theme.Author, official,
-            official ? "官方外观，下载后会再次校验内容" : "未验证作者身份",
+            official ? "官方主题" : "未验证作者身份",
             $"v{theme.Version}", FormatSize(theme.PackageSize)), null, actions));
 
         return new Border
@@ -579,8 +557,7 @@ public sealed partial class GalleryPage : Page
         {
             // 下过的预览图和解码过的图片都有缓存：已缓存时这里同步走完，骨架当帧就撤掉，不闪
             var imgs = await vm.OnlinePreviewsAsync(theme);
-            if (_navigated)
-                await preview.SetOnlineImagesAsync(GalleryViewModel.OnlinePreviewKey(vm.Online, theme), imgs.Background, imgs.Widget, imgs.FrameTop);
+            if (_navigated) await preview.SetOnlineImagesAsync(GalleryViewModel.OnlinePreviewKey(vm.Online, theme), imgs);
         }
         catch (Exception)
         {

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Suzu macOS 客户端开发期安装脚本：
 # 1. 优先使用固定本地开发证书签名（避免 ad-hoc 重签改变 cdhash 导致辅助功能 AX 授权失效）；
-# 2. 同目录原子换包（ditto -> .Suzu.app.new -> 签名校验 -> mv 换入 Suzu.app）；
-# 3. 与正式版 postinstall 共用 stop_or_swap.sh：进程能在进程内换核心就不结束；否则结束进程，由系统按需拉起。
+# 2. 同目录原子换包（ditto -> .Suzu.app.new -> 签名校验 -> 与旧包互换）；
+# 3. 与正式版 postinstall 共用 stop_or_swap.sh：进程能在进程内换新就不结束；否则结束进程，由系统按需拉起。
 #    不切换输入源：跨进程 TISSelectInputSource 从键盘布局切入输入法会让 IMK 停止送键（rime/squirrel#1162）。
 #
 # 用法：
@@ -18,8 +18,13 @@ SRC_APP="${1:-$REPO_ROOT/tmp/build-macos/Suzu.app}"
 DST_DIR="$HOME/Library/Input Methods"
 DST_APP="$DST_DIR/Suzu.app"
 STAGE_APP="$DST_DIR/.Suzu.app.new"
-BACKUP_APP="$DST_DIR/.Suzu.app.old"
 DEFAULT_CERT="Suzu Local Dev Signing"
+
+if [[ -d "/Library/Input Methods/Suzu.app" ]]; then
+  echo "错误：Suzu 目前为所有用户安装（/Library/Input Methods），再装到用户目录会两份并存。" >&2
+  echo "请先移除系统目录那一份并注销一次。" >&2
+  exit 1
+fi
 
 if [[ ! -d "$SRC_APP" ]]; then
   echo "错误：未找到构建产物：$SRC_APP" >&2
@@ -48,7 +53,7 @@ if [[ -z "$SIGN_ID" ]]; then
 fi
 
 mkdir -p "$DST_DIR"
-rm -rf "$STAGE_APP" "$BACKUP_APP"
+rm -rf "$STAGE_APP"
 
 echo "[1/4] 暂存应用包到 $STAGE_APP ..."
 ditto "$SRC_APP" "$STAGE_APP"
@@ -67,28 +72,20 @@ while IFS= read -r -d '' dylib; do
 done < <(find "$STAGE_APP/Contents/Frameworks" -maxdepth 1 -type f -name '*.dylib' -print0)
 sign_target "$STAGE_APP/Contents/Helpers/SuzuSettings.app"
 sign_target "$STAGE_APP/Contents/Helpers/SuzuSettingsLauncher.app"
+sign_target "$STAGE_APP/Contents/Helpers/SuzuUpdater.app"
 sign_target "$STAGE_APP/Contents/Helpers/suzu-input-source"
 sign_target "$STAGE_APP"
 
 codesign --verify --deep --strict "$STAGE_APP"
 
 echo "[3/4] 原子换入 $DST_APP ..."
-if [[ -d "$DST_APP" ]]; then
-  mv "$DST_APP" "$BACKUP_APP"
-fi
+"$SCRIPT_DIR/keep_running.sh" "$DST_APP"
+# 与正式版 postinstall 相同：和旧包一步互换，失败时旧包原样不动
+"$STAGE_APP/Contents/Helpers/suzu-input-source" replace "$DST_APP"
 
-if ! mv "$STAGE_APP" "$DST_APP"; then
-  echo "错误：换入失败，正在回滚旧包 ..." >&2
-  if [[ -d "$BACKUP_APP" ]]; then
-    mv "$BACKUP_APP" "$DST_APP"
-  fi
-  exit 1
-fi
-rm -rf "$BACKUP_APP"
-
-echo "[4/4] 换核心或结束旧进程（不切换输入源，不手动 open）..."
-killall SuzuSettings 2>/dev/null || true
-# 与正式版 postinstall 相同：能换核心就不结束进程；前端有改动时有序重启；读不到构建身份时不动进程
+echo "[4/4] 在进程内换新或结束旧进程（不切换输入源，不手动 open）..."
+"$DST_APP/Contents/Helpers/suzu-input-source" prebuild-index || true
+# 与正式版 postinstall 相同：能在进程内换新就不结束进程；外壳有改动时有序重启；读不到构建身份时不动进程
 "$SCRIPT_DIR/stop_or_swap.sh"
 # 与正式版 postinstall 相同：把设置启动器放进“应用程序”
 "$DST_APP/Contents/Helpers/suzu-input-source" install-launcher || true
@@ -98,5 +95,5 @@ echo "安装完成：$DST_APP"
 codesign -dv --verbose=2 "$DST_APP" 2>&1 | grep -E '^(Authority|Identifier|CDHash|Signature)=' || true
 echo ""
 echo "注意："
-echo "  - 微信、Notion、iTerm、Claude 等切换一次输入法即可重连新进程。"
-echo "  - Antigravity、Codex (ChatGPT.app) 等长生命周期应用在 killall 后不会自动重连，需退出重开。"
+echo "  - 结束过旧进程时，先切换一次输入法，新进程才会启动，多数应用随之重连。"
+echo "  - 微信等个别应用切换输入法、移除再添加 Suzu 都不会重连，需退出重开。"

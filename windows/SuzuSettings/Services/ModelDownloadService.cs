@@ -5,19 +5,16 @@ using SuzuSettings.Models;
 namespace SuzuSettings.Services;
 
 /// <summary>
-/// 负责 AI 模型（HuggingFace 与 hf-mirror，先测速选快的）与万象语法模型（GitHub Releases）的流式下载与原子落盘。
+/// 负责 AI 模型（HuggingFace 与 hf-mirror，先测速选快的）的流式下载与原子落盘。
 /// AI 模型下载到暂存目录后仍交由 SuzuServer 执行 SHA-256 完整性校验并原子安装。
 /// </summary>
-public sealed class ModelDownloadService : IModelDownloadService
+public sealed partial class ModelDownloadService : IModelDownloadService
 {
-    public const string GrammarFileName = "wanxiang-lts-zh-hans.gram";
-    public const string GrammarDirectUrl = "https://github.com/amzxyz/rime-wanxiang-data/releases/download/LTS/wanxiang-lts-zh-hans.gram";
-
     private static readonly HttpClient Normal = CreateHttpClient(new HardenedAccess.Gate());
     // 仅供安装器中用户主动勾选的这一次下载，不改变全局开关。
-    private static readonly HttpClient ExplicitDownload = CreateHttpClient(new HttpClientHandler());
+    private static readonly HttpClient ExplicitDownload = CreateHttpClient(new HardenedAccess.Gate(installer: true));
     private static readonly HttpClient Mirror = CreateHttpClient(new HardenedAccess.Gate(redirect: false));
-    private static readonly HttpClient InstallerMirror = CreateHttpClient(new HttpClientHandler { AllowAutoRedirect = false });
+    private static readonly HttpClient InstallerMirror = CreateHttpClient(new HardenedAccess.Gate(redirect: false, installer: true));
     private readonly HttpClient _http = Normal;
 
     private static HttpClient CreateHttpClient(HttpMessageHandler handler)
@@ -40,7 +37,7 @@ public sealed class ModelDownloadService : IModelDownloadService
 #if DEBUG || SUZU_SETTINGS_TEST_CLI
         string? dev = Environment.GetEnvironmentVariable("SUZU_DEV_MODEL_HOST");
         if (!string.IsNullOrWhiteSpace(dev) && Uri.TryCreate(dev.TrimEnd('/'), UriKind.Absolute, out Uri? u) &&
-            (u.Scheme == Uri.UriSchemeHttp || u.Scheme == Uri.UriSchemeHttps))
+            (u.Scheme == Uri.UriSchemeHttp || u.Scheme == Uri.UriSchemeHttps) && u.IsLoopback)
         {
             return new[] { dev.TrimEnd('/') };
         }
@@ -238,9 +235,8 @@ public sealed class ModelDownloadService : IModelDownloadService
     public static bool IsSafeFileName(string? name)
     {
         if (string.IsNullOrWhiteSpace(name) || name.Length > 200) return false;
-        if (name == "." || name == ".." || name.Contains("..", StringComparison.Ordinal)) return false;
-        if (name.Any(c => c < ' ' || "/\\:\"<>|?*".Contains(c))) return false;
-        return name.Trim() == name;
+        return WindowsFileName.IsValid(name) && !name.Contains("..", StringComparison.Ordinal) &&
+               name.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.');
     }
 
     /// <summary>删掉以前留下的下载目录（已安装完的、失败或取消后不再继续的），保留最近几天内的以便接着下。</summary>
@@ -281,27 +277,38 @@ public sealed class ModelDownloadService : IModelDownloadService
         return t;
     }
 
+    // 下载器和安装器都核对随包名录，避免把可变分支或目录跳转拼进下载地址。
+    internal static string ValidateDownload(ModelCatalogItem item)
+    {
+        if (string.IsNullOrWhiteSpace(item.Repo) || string.IsNullOrWhiteSpace(item.Revision))
+        {
+            throw new InvalidOperationException("这个模型不支持在线下载。");
+        }
+
+        // 远端词表：名录写了就用它（几个模型共用一份词表），缺省为模型文件名 + ".vocab.txt"
+        string vocabRemote = string.IsNullOrEmpty(item.VocabFile) ? item.File + ".vocab.txt" : item.VocabFile;
+        const string owner = "IzumiThe3rd/";
+        if (!item.Repo.StartsWith(owner, StringComparison.Ordinal) || item.Repo.Length == owner.Length ||
+            !item.Repo.Skip(owner.Length).All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-') ||
+            item.Revision.Length != 40 || !item.Revision.All(char.IsAsciiHexDigit) ||
+            !IsSafeFileName(item.Id) || !IsSafeFileName(item.File) || !item.File.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) ||
+            !IsSafeFileName(vocabRemote))
+        {
+            throw new InvalidDataException("模型名录中的仓库、提交或文件名无效，已拒绝下载。");
+        }
+
+        if (item.SizeBytes is <= 0 or > 10_000_000_000 || item.VocabSizeBytes is <= 0 or > 10_000_000 ||
+            !ReleaseMirror.ValidHash(item.Sha256) || !ReleaseMirror.ValidHash(item.VocabSha256))
+            throw new InvalidDataException("模型名录中的文件大小或 SHA-256 无效，已拒绝下载。");
+        return vocabRemote;
+    }
+
     public async Task<(string ModelPath, string VocabPath)> DownloadAiModelAsync(
         ModelCatalogItem item,
         IProgress<double>? progress,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(item.Repo) || string.IsNullOrWhiteSpace(item.Revision))
-        {
-            throw new InvalidOperationException("模型名录缺少仓库或修订版本信息，无法在线下载。");
-        }
-
-        // 远端词表：名录写了就用它（几个模型共用一份词表），缺省为模型文件名 + ".vocab.txt"
-        string vocabRemote = string.IsNullOrEmpty(item.VocabFile) ? item.File + ".vocab.txt" : item.VocabFile;
-        if (!IsSafeFileName(item.Id) || !IsSafeFileName(item.File) || !IsSafeFileName(vocabRemote))
-        {
-            throw new InvalidOperationException("模型名录里的模型名或文件名不合法，已拒绝下载。");
-        }
-
-        if (item.SizeBytes <= 0 || item.VocabSizeBytes <= 0 ||
-            !ReleaseMirror.ValidHash(item.Sha256) || !ReleaseMirror.ValidHash(item.VocabSha256))
-            throw new InvalidDataException("模型名录缺少文件大小或 SHA-256，已拒绝下载。");
-
+        string vocabRemote = ValidateDownload(item);
         RequireNetworkAccess();
         string stagingDir = StagingDir;
         CleanupStaleRuns(stagingDir);
@@ -353,114 +360,6 @@ public sealed class ModelDownloadService : IModelDownloadService
             return path;
         }, ct);
 
-    // 锁定万象 LTS 附件 875041727，绝不依赖在线返回的摘要。
-    public const long GrammarKnownSize = 383_924_268;
-    public const string GrammarSha256 = "8faf066988a00fdd31e0d80f231e0b8db8ea78f3412b3214c700fd3ebb53af0e";
-
-    public GrammarStatusInfo GetGrammarStatus(string userDir)
-    {
-        if (string.IsNullOrWhiteSpace(userDir))
-        {
-            return new GrammarStatusInfo(false, 0, "");
-        }
-        string target = Path.Combine(userDir, GrammarFileName);
-        try
-        {
-            if (File.Exists(target))
-            {
-                var fi = new FileInfo(target);
-                if (fi.Length > 0)
-                {
-                    return new GrammarStatusInfo(true, fi.Length, target);
-                }
-            }
-        }
-        catch
-        {
-            // ignore I/O race
-        }
-        return new GrammarStatusInfo(false, 0, target);
-    }
-
-    public async Task<GrammarStatusInfo> DownloadGrammarAsync(
-        string userDir,
-        IProgress<double>? progress,
-        CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrWhiteSpace(userDir))
-        {
-            throw new InvalidOperationException("尚未获取到 Suzu 用户目录，请确认 SuzuServer 在线后重试。");
-        }
-
-        RequireNetworkAccess();
-        Directory.CreateDirectory(userDir);
-        string targetPath = Path.Combine(userDir, GrammarFileName);
-        string tmpPath = targetPath + ".download.tmp";
-
-        try
-        {
-            await DownloadVerifiedAsync(ReleaseMirror.Blobs(GrammarSha256).Prepend(new Uri(GrammarDirectUrl)),
-                tmpPath, GrammarKnownSize, GrammarSha256,
-                bytes => progress?.Report(Math.Clamp((double)bytes / GrammarKnownSize, 0, 1.0)), cancellationToken);
-            cancellationToken.ThrowIfCancellationRequested();
-            File.Move(tmpPath, targetPath, overwrite: true);
-            progress?.Report(1.0);
-            return GetGrammarStatus(userDir);
-        }
-        finally
-        {
-            try
-            {
-                if (File.Exists(tmpPath)) File.Delete(tmpPath);
-            }
-            catch
-            {
-                // ignore cleanup error
-            }
-        }
-    }
-
-    public async Task<GrammarStatusInfo> ImportGrammarFileAsync(
-        string sourcePath,
-        string userDir,
-        CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrWhiteSpace(userDir))
-        {
-            throw new InvalidOperationException("尚未获取到 Suzu 用户目录，请确认 SuzuServer 在线后重试。");
-        }
-        if (!File.Exists(sourcePath))
-        {
-            throw new FileNotFoundException("所选语法模型文件不存在。", sourcePath);
-        }
-
-        Directory.CreateDirectory(userDir);
-        string targetPath = Path.Combine(userDir, GrammarFileName);
-        string tmpPath = targetPath + ".import.tmp";
-
-        try
-        {
-            await using (var src = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, useAsync: true))
-            await using (var dst = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 1024, useAsync: true))
-            {
-                await src.CopyToAsync(dst, cancellationToken);
-            }
-            File.Move(tmpPath, targetPath, overwrite: true);
-            return GetGrammarStatus(userDir);
-        }
-        finally
-        {
-            try
-            {
-                if (File.Exists(tmpPath)) File.Delete(tmpPath);
-            }
-            catch
-            {
-                // ignore cleanup error
-            }
-        }
-    }
-
     /// <summary>分段下载的段数。实测经代理访问 HuggingFace 单连接约 0.2 MB/s，8 段合计约 1.1 MB/s。</summary>
     private const int MaxSegments = 8;
 
@@ -491,7 +390,14 @@ public sealed class ModelDownloadService : IModelDownloadService
                 await using Stream s = await resp.Content.ReadAsStreamAsync(cts.Token);
                 byte[] buf = new byte[64 * 1024];
                 int n;
-                while (got < 1024 * 1024 && (n = await s.ReadAsync(buf, cts.Token)) > 0) got += n;
+                while (got < 1024 * 1024)
+                {
+                    RequireNetworkAccess();
+                    int remaining = (int)(1024 * 1024 - got);
+                    n = await s.ReadAsync(buf.AsMemory(0, Math.Min(buf.Length, remaining)), cts.Token);
+                    if (n == 0) break;
+                    got += n;
+                }
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {

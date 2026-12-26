@@ -76,9 +76,9 @@ struct SettingField: Identifiable, Decodable {
 
     var id: String { key }
     static let fuzzyPreferenceKey = "llm_rerank/unified/fp"
-    static let fuzzyPenaltyKey = "suzu_ai/fuzzy_penalty"
     static let mixedModeKey = "llm_rerank/mixed_mode"
     static let shuangpinKey = "suzu_shuangpin/scheme"
+    static let phrasesKey = "suzu_personal/phrases"
     /// 双拼时输入码显示按键字母：换编码显示规则，双拼下要重新部署
     static let shuangpinRawPreeditKey = "suzu_shuangpin/raw_preedit"
     static let mixedAmbiguousKey = "llm_rerank/mixed_ambiguous"
@@ -200,11 +200,11 @@ enum SettingsBridge {
         }
     }
 
-    static func notifyDeploy(fuzzyPairsChanged: Bool = false) {
+    static func notifyDeploy(fuzzyPairsChanged: Bool = false, rebuildIndex: Bool = false) {
         DistributedNotificationCenter.default().postNotificationName(
             deployNotification,
             object: nil,
-            userInfo: fuzzyPairsChanged ? ["fuzzyPairsChanged": true] : nil,
+            userInfo: ["fuzzyPairsChanged": fuzzyPairsChanged, "rebuildIndex": rebuildIndex],
             deliverImmediately: true
         )
     }
@@ -373,7 +373,7 @@ enum SettingsBridge {
         return check
     }
 
-    // MARK: - 状态与诊断
+    // MARK: - 高级与诊断
 
     struct StatusInfo: Equatable {
         let userDataDir: URL
@@ -382,7 +382,6 @@ enum SettingsBridge {
         let modelSizeMB: Double?
         let modelIsSymlink: Bool
         let vocabExists: Bool
-        let builtAt: Date?
         let breakerTripped: Bool
         let emojiCount: Int
     }
@@ -390,7 +389,6 @@ enum SettingsBridge {
     static func inspectStatus(userDataDir: URL) -> StatusInfo {
         let fm = FileManager.default
         let selectedFiles = ModelLibrary(userDataDir: userDataDir).selectedFiles
-        let builtURL = userDataDir.appendingPathComponent("build/rime_ice.schema.yaml")
         let breakerURL = userDataDir.appendingPathComponent("suzu_ai_breaker.txt")
         let logDir = userDataDir.appendingPathComponent("logs")
 
@@ -405,7 +403,6 @@ enum SettingsBridge {
         }
 
         let vocabExists = selectedFiles.map { (ModelLibrary.Files.fileSize($0.vocab) ?? 0) > 0 } ?? false
-        let builtAt = (try? fm.attributesOfItem(atPath: builtURL.path))?[.modificationDate] as? Date
         var breakerTripped = false
         if let text = try? String(contentsOf: breakerURL, encoding: .utf8),
            text.contains("tripped=1") || text.contains("tripped: 1") {
@@ -419,7 +416,6 @@ enum SettingsBridge {
             modelSizeMB: modelSizeMB,
             modelIsSymlink: modelIsSymlink,
             vocabExists: vocabExists,
-            builtAt: builtAt,
             breakerTripped: breakerTripped,
             emojiCount: emojiCount
         )

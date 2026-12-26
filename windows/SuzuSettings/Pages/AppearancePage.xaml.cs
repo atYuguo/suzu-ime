@@ -1,27 +1,29 @@
+using System.ComponentModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Navigation;
-using SuzuSettings.Models;
 using SuzuSettings.Services;
 using SuzuSettings.ViewModels;
 using SuzuSettings.Views;
-using Windows.UI;
 
 namespace SuzuSettings.Pages;
 
-/// <summary>方寸绘境：共用的实时预览，下面是“基础样式”“个性装饰”两页表单。</summary>
+/// <summary>方寸绘境：左边是可以点选的画布和场景结构，右边是选中元素的设置。</summary>
 public sealed partial class AppearancePage : Page
 {
+    private const double DefaultInspector = 340, MinInspector = 280, MaxInspector = 640, MinCanvas = 360;
+    private const double SideBySideWidth = 720;   // 比这窄时设置放到画布下面
+
     public AppearancePage()
     {
         InitializeComponent();
-        ActualThemeChanged += (_, _) =>
-        {
-            SyncSystemTheme();
-            ApplyBackdrop();
-        };
-        FrontLayer.WidgetMoved += (left, width, boxWidth, yUp) => ViewModel?.MoveWidget(left, width, boxWidth, yUp);
+        ActualThemeChanged += (_, _) => SyncSystemTheme();
+        Splitter.Moved += MoveSplit;
+        Splitter.ResetRequested += () => SetSplit(6, 5);
+        SideSplitter.Moved += dx => SetInspector(InspectorColumn.ActualWidth - dx);
+        SideSplitter.ResetRequested += () => SetInspector(DefaultInspector);
+        SetSplit(s_canvas, s_studio);
     }
 
     public AppearanceViewModel? ViewModel { get; private set; }
@@ -33,21 +35,33 @@ public sealed partial class AppearancePage : Page
         if (ViewModel != null)
         {
             ViewModel.SetInstalledFonts(SystemFonts.List());
+            ViewModel.PropertyChanged += OnViewModelPropertyChanged;
             SyncSystemTheme();
         }
         Bindings.Update();
-        BasicForm.Attach(ViewModel);
-        DecorForm.Attach(ViewModel);
+        Inspector.Attach(ViewModel);
+        Stage.Attach(ViewModel);
+        Studio.Attach(ViewModel);
     }
 
     // Frame 每次导航都会新建页面，而视图模型是同一个。离开时停掉 x:Bind 的监听，
     // 否则已卸载的旧页面仍会响应视图模型的变更（外观页因此出现过越界崩溃）。
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
+        if (ViewModel != null) ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
+        Studio.Detach();
+        Stage.Detach();
+        Inspector.Detach();
         Bindings.StopTracking();
-        BasicForm.Detach();
-        DecorForm.Detach();
         base.OnNavigatedFrom(e);
+    }
+
+    private void NextCandidate_Click(object sender, RoutedEventArgs e) => Stage.NextCandidate();
+
+    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(AppearanceViewModel.SelectedElementIndex))
+            InspectorScroller.ChangeView(null, 0, null, disableAnimation: true);
     }
 
     /// <summary>“跟随系统”时预览按设置程序当前的深浅色画。</summary>
@@ -56,68 +70,119 @@ public sealed partial class AppearancePage : Page
         if (ViewModel != null) ViewModel.SystemIsDark = ThemeBrushes.IsDark(this);
     }
 
-    // ---------------------------------------------------------------- 预览
-
-    /// <summary>装饰层按候选框的实际大小重画（背景图在边框内侧，边缘装饰和挂件以候选框外缘为准）。</summary>
-    private void Panel_SizeChanged(object sender, SizeChangedEventArgs e)
+    private void Root_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        Thickness b = PanelBorder.BorderThickness;
-        BackLayer.SetBox(Math.Max(0, e.NewSize.Width - b.Left - b.Right), Math.Max(0, e.NewSize.Height - b.Top - b.Bottom));
-        FrontLayer.SetBox(e.NewSize.Width, e.NewSize.Height);
+        bool side = e.NewSize.Width >= SideBySideWidth;
+        SideSplitter.Visibility = side ? Visibility.Visible : Visibility.Collapsed;
+        InspectorColumn.Width = new GridLength(side ? InspectorWidth(e.NewSize.Width) : 0);
+        InspectorRow.Height = side ? new GridLength(0) : new GridLength(5, GridUnitType.Star);
+        InspectorCard.Margin = new Thickness(0, side ? 0 : 12, 0, 0);
+        Grid.SetColumn(InspectorCard, side ? 2 : 0);
+        Grid.SetRow(InspectorCard, side ? 0 : 3);
+        Grid.SetRowSpan(InspectorCard, side ? 3 : 1);
     }
 
-    /// <summary>预览背景：跟随系统、浅色、深色（Mac 的 PreviewBackdrop），只影响预览区底色。</summary>
-    private void Backdrop_Changed(object sender, SelectionChangedEventArgs e) => ApplyBackdrop();
+    // 每次切到这一页都会新建页面，拖好的比例和宽度留到设置程序关闭
+    private static double s_canvas = 6, s_studio = 5, s_inspector = DefaultInspector;
 
-    private void ApplyBackdrop()
+    /// <summary>想要的宽度放不下时让给画布，窗口变宽后再恢复。</summary>
+    private static double InspectorWidth(double total) =>
+        Math.Clamp(s_inspector, MinInspector, Math.Max(MinInspector, Math.Min(MaxInspector, total - 12 - MinCanvas)));
+
+    private void SetInspector(double width)
     {
-        if (Backdrop == null || BackdropBox == null) return;
-        Backdrop.Background = BackdropBox.SelectedIndex switch
+        s_inspector = width;
+        s_inspector = InspectorWidth(Root.ActualWidth);
+        InspectorColumn.Width = new GridLength(s_inspector);
+    }
+
+    /// <summary>拖分隔条：两块的高度此消彼长，仍用星号比例，窗口变高变矮时一起伸缩。</summary>
+    private void MoveSplit(double dy)
+    {
+        double canvas = CanvasRow.ActualHeight, studio = StudioRow.ActualHeight, total = canvas + studio;
+        if (total <= CanvasRow.MinHeight + StudioRow.MinHeight) return;
+        canvas = Math.Clamp(canvas + dy, CanvasRow.MinHeight, total - StudioRow.MinHeight);
+        // 换算回原来两行的总份数，窄窗口下属性栏那一行的高度不受影响
+        double weight = (CanvasRow.Height.Value + StudioRow.Height.Value) / total;
+        SetSplit(canvas * weight, (total - canvas) * weight);
+    }
+
+    private void SetSplit(double canvas, double studio)
+    {
+        (s_canvas, s_studio) = (canvas, studio);
+        CanvasRow.Height = new GridLength(canvas, GridUnitType.Star);
+        StudioRow.Height = new GridLength(studio, GridUnitType.Star);
+    }
+
+    private void Zoom_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: string tag }) return;
+        double zoom = double.Parse(tag, System.Globalization.CultureInfo.InvariantCulture);
+        if (zoom > 0) Stage.SetZoom(zoom);
+        else Stage.FitView();
+    }
+
+    private void Stage_ZoomChanged(double zoom)
+    {
+        int pct = (int)Math.Round(zoom * 100);
+        if (Math.Abs(pct - 100) <= 1) pct = 100;
+        ZoomButton.Content = $"{pct}%";
+    }
+
+    private void FitView_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        Stage.FitView();
+        args.Handled = true;
+    }
+
+    /// <summary>只影响画布底色，不改外观。</summary>
+    private void Backdrop_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (Stage != null) Stage.BackdropIndex = BackdropBox.SelectedIndex;
+    }
+
+    private void Undo_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args) =>
+        args.Handled = RunHistory(ViewModel?.UndoCommand);
+
+    private void Redo_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args) =>
+        args.Handled = RunHistory(ViewModel?.RedoCommand);
+
+    private void Duplicate_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args) =>
+        args.Handled = RunPart(vm => vm.DuplicatePart());
+
+    private void Delete_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args) =>
+        args.Handled = RunPart(vm => vm.DeletePart());
+
+    private bool RunPart(Action<AppearanceViewModel> action)
+    {
+        if (Typing || ViewModel is not { SelectedElement: CanvasElement.ScenePart } vm) return false;
+        action(vm);
+        return true;
+    }
+
+    /// <summary>正在输入框里打字时，把快捷键留给输入框自己。</summary>
+    private bool Typing => FocusManager.GetFocusedElement(XamlRoot) is TextBox;
+
+    private bool RunHistory(System.Windows.Input.ICommand? command)
+    {
+        if (command is null || Typing) return false;
+        if (command.CanExecute(null)) command.Execute(null);
+        return true;
+    }
+
+    // ---------------------------------------------------------------- 主题
+
+    private async void Mcp_Click(object sender, RoutedEventArgs e)
+    {
+        try
         {
-            1 => new SolidColorBrush(Color.FromArgb(0xFF, 0xE8, 0xE5, 0xDD)),
-            2 => new SolidColorBrush(Color.FromArgb(0xFF, 0x24, 0x24, 0x24)),
-            _ => ThemeBrushes.IsDark(this)
-                ? (Brush)Application.Current.Resources["LayerOnMicaBaseAltFillColorDefaultBrush"]
-                : new SolidColorBrush(Color.FromArgb(0xFF, 0xE8, 0xE5, 0xDD)),
-        };
-    }
-
-    /// <summary>有自定义描边时按四边粗细画，否则只在系统默认阴影下画 1 px 配色边框（与候选框相同）。</summary>
-    public static Thickness BorderFor(PanelLook look) =>
-        look.HasBorder ? new Thickness(look.Left, look.Top, look.Right, look.Bottom)
-        : look.PaletteBorder ? new Thickness(1) : new Thickness(0);
-
-    public static Brush BorderBrushFor(PanelLook look, string paletteBorder) =>
-        UiConverters.HexBrush(look.HasBorder ? look.BorderColor : paletteBorder);
-
-    /// <summary>选中候选的阴影：四周外扩 outset，再按偏移移动（向右、向下为正）。</summary>
-    public static Thickness ShadowMargin(double outset, double x, double y) =>
-        new(-outset + x, -outset + y, -outset - x, -outset - y);
-
-    public static Visibility HasText(string text) =>
-        string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
-
-    // ---------------------------------------------------------------- 两页
-
-    private void BasicTab_Checked(object sender, RoutedEventArgs e)
-    {
-        if (ViewModel != null) ViewModel.ShowDecorationPage = false;
-    }
-
-    private void DecorTab_Checked(object sender, RoutedEventArgs e)
-    {
-        if (ViewModel != null) ViewModel.ShowDecorationPage = true;
-    }
-
-    private void Preset_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is FrameworkElement { Tag: AppearancePreset preset })
+            await McpDialog.ShowAsync(this, ViewModel?.UserDir ?? Services.ThemeKit.ThemeWorkshop.DefaultUserDir);
+        }
+        catch (Exception ex)
         {
-            ViewModel?.ApplyPresetCommand.Execute(preset);
+            Models.ErrorLog.Write(nameof(AppearancePage), ex);
         }
     }
-
-    // ---------------------------------------------------------------- 外观包
 
     private void ThemeMenu_Opening(object sender, object e)
     {
@@ -128,10 +193,18 @@ public sealed partial class AppearancePage : Page
 
     private async void SaveToGallery_Click(object sender, RoutedEventArgs e)
     {
-        if (ViewModel is not { SaveToGallery: { } save } vm) return;
-        string defaultName = vm.DefaultGallerySaveName?.Invoke() ?? "我的外观";
-        if (await GalleryDialogs.ShowSaveAsync(XamlRoot, defaultName) is { } res)
-            await RunUiActionAsync(vm, () => save(res.Name, res.Author), "保存失败");
+        if (ViewModel is { } vm) await SaveThemeAsync(vm, XamlRoot);
+    }
+
+    /// <summary>把画布上的样子存进“我的主题”。画布菜单和资源库共用。</summary>
+    internal static async Task SaveThemeAsync(AppearanceViewModel vm, XamlRoot root)
+    {
+        if (vm.SaveToGallery is not { } save) return;
+        string defaultName = vm.DefaultGallerySaveName?.Invoke() ?? "我的主题";
+        await RunUiActionAsync(vm, async () =>
+        {
+            if (await GalleryDialogs.ShowSaveAsync(root, defaultName) is { } res) await save(res.Name, res.Author);
+        }, "保存失败");
     }
 
     // 官方外观不再随程序内置，改从方寸画廊下载（同 Mac）
@@ -142,7 +215,10 @@ public sealed partial class AppearancePage : Page
         if (ViewModel is not { } vm || WindowPickerService.Shared is not { } pickers) return;
         await RunUiActionAsync(vm, async () =>
         {
-            if (await pickers.PickThemeOpenFileAsync() is string path) await vm.ImportThemeAsync(path);
+            if (await pickers.PickThemeOpenFileAsync() is not string path) return;
+            // 收进“主题包”再套用，资源库里才找得到它
+            if (vm.Gallery is { } gallery) await gallery.ImportFromEditorAsync(path);
+            else await vm.ImportThemeAsync(path);
         }, "导入失败");
     }
 

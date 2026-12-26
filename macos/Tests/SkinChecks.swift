@@ -24,9 +24,29 @@ enum SkinChecks {
         let bigMerged = BadgeGlyph.attributed(" ❖ ◇", font: font, color: .black, scale: 1.5)
         let att = bigMerged.attribute(.attachment, at: 1, effectiveRange: nil) as? NSTextAttachment
         try check((att?.bounds.width ?? 0) > BadgeGlyph.diamondBox(font: font).width, "Merged badge scales too")
+        // 文字的平移：收进范围，设成 0 也算设过
+        let shifted = try JSONDecoder().decode(AppearanceSettings.self, from: Data(#"{"labelOffsetX":3,"textOffsetY":99,"commentOffsetX":0}"#.utf8)).clamped()
+        try check(shifted.labelOffsetX == 3 && shifted.textOffsetY == 20 && shifted.commentOffsetX == 0 && shifted.labelOffsetY == nil,
+                  "text offsets are clamped and sparse")
+        let own = try JSONDecoder().decode(AppearanceSettings.self, from: Data(##"{"commentFontSize":3,"labelSpacing":-1,"panelPaddingLeft":0,"badgeStroke":1,"highlightHeight":0,"panelMaxWidth":10,"markerColorHex":"","highlightLabelColorHex":"#112233"}"##.utf8)).clamped()
+        try check(own.commentFontSize == 8 && own.labelSpacing == nil && own.panelPaddingLeft == 0 && own.badgeStroke == nil && own.highlightHeight == nil
+                  && own.panelMaxWidth == 200 && own.markerColorHex == nil && own.highlightLabelColorHex == "#112233", "element styles follow until set")
+        var swapped = AppearanceSettings()
+        BasicStyle(own).apply(to: &swapped)
+        try check(swapped.commentFontSize == 8 && swapped.panelPaddingLeft == 0 && swapped.highlightLabelColorHex == "#112233", "element styles belong to the basic style")
+        // Windows 外观包里的键 Mac 都要认，读入再写出不丢；默认值不写出
+        let windows = ##"{"renderTemplate":"pill","panelGradientEndHex":"#112233","panelGradientAngle":90,"highlightGradientEndHex":"#445566","highlightGradientAngle":45,"glassSheen":true,"lineSpacing":4,"preeditFontFamily":"A","preeditFontSize":12,"preeditFontWeight":500,"preeditColorHex":"#010203","preeditOffsetX":1,"preeditOffsetY":2,"preeditSpacing":3,"preeditPaddingX":5,"preeditHeight":20,"aiBadgeFontFamily":"B","aiBadgeFontSize":13,"aiBadgeFontWeight":600,"aiBadgeColorHex":"#040506","aiBadgeOffsetX":-1,"aiBadgeOffsetY":-2,"aiBadgeSpacing":6}"##
+        let kept = try JSONDecoder().decode(AppearanceSettings.self, from: Data(windows.utf8)).clamped()
+        var through = AppearanceSettings()
+        BasicStyle(kept).apply(to: &through)
+        let wanted = try JSONSerialization.jsonObject(with: Data(windows.utf8)) as? [String: Any] ?? [:]
+        let written = try JSONSerialization.jsonObject(with: JSONEncoder().encode(through)) as? [String: Any] ?? [:]
+        try check(wanted.count == 23 && wanted.allSatisfy { ($0.value as? NSObject) == (written[$0.key] as? NSObject) }, "Windows appearance keys survive")
+        let plain = try JSONDecoder().decode(AppearanceSettings.self, from: Data(#"{"renderTemplate":"classic","panelGradientEndHex":"","panelGradientAngle":135,"highlightGradientAngle":0,"glassSheen":false,"aiBadgeColorHex":""}"#.utf8)).clamped()
+        try check(plain == AppearanceSettings(), "default gradient and template stay sparse")
         let moved = BadgeGlyph.attributed(" 注 ◇", font: font, color: .black, offset: CGPoint(x: 3, y: -2))
         let ns = moved.string as NSString
-        let at = ns.range(of: "◇").location
+        let at = ns.range(of: "\u{FFFC}").location
         try check(moved.attribute(.kern, at: at - 1, effectiveRange: nil) as? CGFloat == 3
                   && moved.attribute(.kern, at: 1, effectiveRange: nil) == nil, "Badge gap moves only before the badge")
         try check(moved.attribute(.baselineOffset, at: at, effectiveRange: nil) as? CGFloat == -2
@@ -36,21 +56,86 @@ enum SkinChecks {
                   "Merged badge moves too")
     }
 
-    /// 开关个性装饰时，开、关两种状态各记一套基础样式
+    /// 只设一边时，描边不沿圆角跑到相邻的边上；对照 Windows 的 TestPanelBorderPerSide
+    private static func checkBorderPerSide() throws {
+        func draw(radius: CGFloat, scale: CGFloat = 1, _ set: (inout AppearanceSettings) -> Void) -> [UInt8] {
+            var s = AppearanceSettings()
+            set(&s)
+            var px = [UInt8](repeating: 0, count: 200 * 60)
+            px.withUnsafeMutableBytes { buf in
+                let ctx = CGContext(data: buf.baseAddress, width: 200, height: 60, bitsPerComponent: 8, bytesPerRow: 200,
+                                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+                ctx.translateBy(x: 0, y: 60)     // 内存第一行是上边
+                ctx.scaleBy(x: scale, y: -scale)
+                ctx.setFillColor(gray: 1, alpha: 1)
+                if let path = PanelBorder.path(size: CGSize(width: 200 / scale, height: 60 / scale), radius: radius, insets: s, flipped: true) {
+                    ctx.addPath(path)
+                    ctx.fillPath(using: .evenOdd)
+                }
+            }
+            return px
+        }
+        func maxIn(_ a: [UInt8], _ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int) -> UInt8 {
+            var m: UInt8 = 0
+            for y in y0..<y1 { for x in x0..<x1 { m = max(m, a[y * 200 + x]) } }
+            return m
+        }
+        func side(_ t: Double, _ r: Double, _ b: Double, _ l: Double) -> (inout AppearanceSettings) -> Void {
+            { $0.borderPerSide = true; ($0.borderTop, $0.borderRight, $0.borderBottom, $0.borderLeft) = (t, r, b, l) }
+        }
+        for radius in [0.0, 6, 16] {
+            for scale in [1.0, 1.25, 2] {
+                let reach = Int((max(radius, 4) * scale).rounded(.up)), note = "radius \(radius), scale \(scale)"
+                var a = draw(radius: radius, scale: scale, side(0, 0, 0, 4))
+                try check(a[30 * 200 + 1] == 255 && maxIn(a, reach + 1, 0, 200, 60) <= 2, "left border only, \(note)")
+                a = draw(radius: radius, scale: scale, side(0, 4, 0, 0))
+                try check(a[30 * 200 + 198] == 255 && maxIn(a, 0, 0, 199 - reach, 60) <= 2, "right border only, \(note)")
+                a = draw(radius: radius, scale: scale, side(4, 0, 0, 0))
+                try check(a[200 + 100] == 255 && maxIn(a, 0, reach + 1, 200, 60) <= 2, "top border only, \(note)")
+                a = draw(radius: radius, scale: scale, side(0, 0, 4, 0))
+                try check(a[58 * 200 + 100] == 255 && maxIn(a, 0, 0, 200, 59 - reach) <= 2, "bottom border only, \(note)")
+            }
+        }
+        // 相邻两条边在拐角处相连，对角不受影响；四边一样粗时与统一设置相同
+        var a = draw(radius: 10, side(3, 0, 0, 3))
+        try check(a[4 * 200 + 4] > 200 && maxIn(a, 180, 40, 200, 60) <= 2, "adjacent borders join")
+        a = draw(radius: 8, side(2, 2, 2, 2))
+        try check(a == draw(radius: 8) { $0.borderWidth = 2 } && a[200 + 100] == 255 && a[30 * 200 + 198] == 255
+                  && maxIn(a, 9, 9, 191, 51) == 0, "equal sides match the uniform border")
+    }
+
+    /// 翻页箭头的样式独立于序号；旧外观没有这些键，颜色取序号的
+    private static func checkPagerFields() throws {
+        func load(_ json: String) throws -> AppearanceSettings { try JSONDecoder().decode(AppearanceSettings.self, from: Data(json.utf8)).clamped() }
+        var s = try load(##"{"labelColorHex":"#123456","otherBasicStyle":{"labelColorHex":"#654321"}}"##)
+        try check(s.pagerColorHex == "#123456" && s.otherBasicStyle?.pagerColorHex == "#654321" && s.pagerFontSize == 14
+                  && s.pagerFontWeight == 500 && s.pagerSpacing == 2, "old appearances keep their arrows")
+        s.labelColorHex = "#FFFFFF"; s.pagerFontSize = 20; s.pagerFontWeight = 700; s.pagerSpacing = 8
+        let back = try JSONDecoder().decode(AppearanceSettings.self, from: JSONEncoder().encode(s))
+        try check(back == s && back.pagerColorHex == "#123456", "arrow style is separate from labels")
+        let wild = try load(#"{"pagerFontSize":99,"pagerFontWeight":0,"pagerSpacing":-4}"#)
+        try check(wild.pagerFontSize == 28 && wild.pagerFontWeight == 100 && wild.pagerSpacing == 0, "arrow style is clamped")
+    }
+
+    /// 场景字段：默认不用场景；旧键兜底；越界收回；往返不丢
+    private static func checkSceneFields() throws {
+        func load(_ json: String) throws -> AppearanceSettings { try JSONDecoder().decode(AppearanceSettings.self, from: Data(json.utf8)).clamped() }
+        var s = try load("{}")
+        try check(s.sceneTheme.isEmpty && !s.sceneCustomColors && s.sceneLight == 1 && s.sceneShadow == 1 && s.sceneSpeed == 1, "scene defaults")
+        try check(load(#"{"experimentalShader":"crystal"}"#).sceneTheme == "crystal", "legacy scene key")
+        try check(load(#"{"experimentalShader":"crystal","sceneTheme":"paper_light"}"#).sceneTheme == "paper_light", "new scene key wins")
+        try check(load(#"{"sceneTheme":"../x"}"#).sceneTheme.isEmpty && load(#"{"sceneLight":9,"sceneSpeed":-1}"#).sceneLight == 2
+                  && load(#"{"sceneSpeed":-1}"#).sceneSpeed == 0, "scene values are clamped")
+        s.sceneTheme = "crystal"; s.sceneCustomColors = true; s.sceneLight = 0.5
+        try check(JSONDecoder().decode(AppearanceSettings.self, from: JSONEncoder().encode(s)) == s, "scene fields survive save")
+    }
+
+    /// 旧版存下的另一套基础样式原样保留；阴影和标记的默认值与范围
     private static func checkBasicStyles() throws {
         var s = AppearanceSettings()
-        s.panelBackgroundHex = "#111111"
-        s.setDecorations(true)
-        try check(s.decorationsEnabled && s.panelBackgroundHex == "#111111", "first enable keeps current style")
-        s.panelBackgroundHex = "#222222"; s.fontSize = 20; s.shadowMode = PanelShadowMode.custom.rawValue; s.badgeOffsetY = 2
-        s.setDecorations(false)
-        try check(s.panelBackgroundHex == "#111111" && s.fontSize == 17 && s.shadowMode == "system" && s.badgeOffsetY == 0,
-                  "disable restores plain style")
+        s.otherBasicStyle = BasicStyle(.darkMinimal)
         let saved = try JSONDecoder().decode(AppearanceSettings.self, from: JSONEncoder().encode(s))
-        try check(saved == s && saved.otherBasicStyle?.panelBackgroundHex == "#222222", "other style survives save")
-        s.setDecorations(true)
-        try check(s.panelBackgroundHex == "#222222" && s.fontSize == 20 && s.shadowMode == "custom" && s.badgeOffsetY == 2,
-                  "enable restores decorated style")
+        try check(saved == s && saved.otherBasicStyle == BasicStyle(.darkMinimal), "other style survives save")
         var wild = AppearanceSettings()
         try check(wild.shadowMode == "system" && !wild.highlightShadow && wild.badgeOffsetX == 0, "shadow and badge defaults")
         wild.shadowMode = "bogus"; wild.shadowRadius = 99; wild.highlightShadowOffsetY = -99; wild.badgeOffsetX = -50
@@ -59,18 +144,12 @@ enum SkinChecks {
         try check(tamed.shadowMode == "system" && tamed.shadowRadius == 30 && tamed.highlightShadowOffsetY == -20
                   && tamed.badgeOffsetX == -8 && tamed.badgeScale == 2 && tamed.shadowSpread == 0,
                   "shadow and badge values are clamped")
-        var fresh = AppearanceSettings()
-        fresh.decorationsEnabled = true; fresh.panelBackgroundHex = "#333333"
-        fresh.setDecorations(false)
-        try check(fresh.panelBackgroundHex == AppearanceSettings.suzuDefault.panelBackgroundHex, "no backup falls back to Suzu default")
         var theme = AppearanceSettings()
         theme.decorationsEnabled = true; theme.panelBackgroundHex = "#444444"
         theme.otherBasicStyle = BasicStyle(.darkMinimal)
         var plain = AppearanceSettings(); plain.panelBackgroundHex = "#555555"
-        var imported = theme.adoptingOtherStyle(from: plain)
+        let imported = theme.adoptingOtherStyle(from: plain)
         try check(imported.otherBasicStyle?.panelBackgroundHex == "#555555", "import keeps local plain style")
-        imported.setDecorations(false)
-        try check(imported.panelBackgroundHex == "#555555", "disable after import restores local style")
     }
 
     /// 挂件水平翻转：左红右蓝的 2×1 图翻转后变成左蓝右红，帧数和停留时间不变
@@ -190,8 +269,16 @@ enum SkinChecks {
             ?? { throw Failure(detail: "per-side border missing") }()
         try check(path.contains(CGPoint(x: 50, y: 1), using: .evenOdd) && !path.contains(CGPoint(x: 50, y: 39), using: .evenOdd)
                   && !path.contains(CGPoint(x: 50, y: 20), using: .evenOdd), "bottom border only (AppKit y up)")
+        var bar = AppearanceSettings()
+        (bar.borderSegmented, bar.borderLeft, bar.borderSpanLeft) = (true, 3, 0.6)
+        let left = PanelBorder.path(size: CGSize(width: 100, height: 40), radius: 0, insets: bar, flipped: false)!.boundingBox
+        try check(abs(left.minX) < 0.01 && abs(left.width - 3) < 0.05 && abs(left.height - 24) < 0.5 && abs(left.midY - 20) < 0.05, "left bar")
         let flipped = PanelBorder.path(size: CGSize(width: 100, height: 40), radius: 0, insets: b, flipped: true)!
         try check(flipped.contains(CGPoint(x: 50, y: 39), using: .evenOdd), "bottom border in flipped coordinates")
+
+        try checkBorderPerSide()
+        try checkSceneFields()
+        try checkPagerFields()
 
         // 按高度裁切：普通图缩到候选框高度、按对齐放；像素画整数倍放大；重复拼接和滚动铺满宽度
         var st = SkinBackground.Style(AppearanceSettings())

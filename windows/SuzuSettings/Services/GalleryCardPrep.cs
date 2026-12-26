@@ -222,7 +222,7 @@ public sealed partial class ThemeLibrary
     {
         try
         {
-            return MakeThumbnailAsync(src, dst, maxPixel).GetAwaiter().GetResult();
+            return OperatingSystem.IsWindows() && MakeThumbnailAsync(src, dst, maxPixel).GetAwaiter().GetResult();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException
                                        or ArgumentException or InvalidOperationException)

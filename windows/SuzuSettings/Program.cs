@@ -14,7 +14,7 @@ public static class Program
     public static string? StartPage { get; private set; }
 
     /// <summary>
-    /// 启动参数 --preview-update：打开“状态与诊断”并用内置的 v1.7.0 说明展示更新弹窗，供查看界面。
+    /// 启动参数 --preview-update：打开“高级与诊断”并用内置的 v1.7.0 说明展示更新弹窗，供查看界面。
     /// 不下载、不写更新状态，正式版也可用。
     /// </summary>
     public static bool PreviewUpdate { get; private set; }
@@ -43,6 +43,20 @@ public static class Program
             }
         }
         return code;
+    }
+
+    [DllImport("kernel32.dll")] private static extern bool AttachConsole(int processId);
+    [DllImport("kernel32.dll")] private static extern IntPtr GetStdHandle(int which);
+
+    /// <summary>标准输入输出一律用不带 BOM 的 UTF-8。没有接管道、从终端直接运行时，输出写到那个终端。</summary>
+    private static int ThemeCli(string[] args)
+    {
+        if (GetStdHandle(-11) == IntPtr.Zero && AttachConsole(-1)) return Services.ThemeKit.ThemeCommand.RunCli(args, Console.In, Console.Out, Console.Error);
+        var utf8 = new System.Text.UTF8Encoding(false);
+        using var input = new StreamReader(Console.OpenStandardInput(), utf8);
+        using var output = new StreamWriter(Console.OpenStandardOutput(), utf8);
+        using var error = new StreamWriter(Console.OpenStandardError(), utf8) { AutoFlush = true };
+        return Services.ThemeKit.ThemeCommand.RunCli(args, input, output, error);
     }
 
     public static string? PageArg(IReadOnlyList<string> args)
@@ -80,12 +94,16 @@ public static class Program
         {
             return RunCli(args, (o, _) => GalleryCli.GallerySyncAsync(args[1], args[2], o));
         }
+        // 主题工具的命令行和 MCP 服务（theme mcp，AI 应用经 SuzuMcp.exe 启动它）
+        if (args.Length >= 1 && args[0] == "theme") return ThemeCli(args[1..]);
         StartPage = PageArg(args);
         PreviewUpdate = args.Contains(PreviewUpdateArg);
         ShowUpdate = args.Contains(ShowUpdateArg);
         if (PreviewUpdate || ShowUpdate) StartPage = "about";
 
 #if SUZU_SETTINGS_TEST_CLI
+        // 测试故意发坏请求，失败记录不写进本机正在使用的 Suzu 日志
+        Models.DiagnosticsLog.LogDirectory = Path.Combine(Path.GetTempPath(), "suzu-settings-tests", "logs");
         // Headless control-channel probe for CI & integration tests ONLY.
         if (args.Length >= 2 && args[0] == "--probe-control")
         {

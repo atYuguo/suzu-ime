@@ -48,6 +48,11 @@ constexpr char kShuangpinScheme[] = "suzu_shuangpin/scheme";
 constexpr char kT9Enabled[] = "suzu_t9/enabled";
 // 双拼时输入码显示实际按下的字母（如 ulp），不展开成全拼：打开时 translator/preedit_format 写成空列表
 constexpr char kShuangpinRawPreedit[] = "suzu_shuangpin/raw_preedit";
+// 每页候选数。Windows 外观页改它，由服务进程写进来；设置页、备份和同步都不列（外观是各设备自己的）
+constexpr char kPageSize[] = "menu/page_size";
+// 旧引擎的名次先验与模糊音扣分：新引擎的读音代价已算进基础分，这两项调了没有效果，不再列出，只保留读写以兼容旧设置
+constexpr char kRankPrior[] = "llm_rerank/unified/alpha";
+bool unlisted(const Field & f) { return f.path == kPageSize || f.path == kRankPrior || f.path == kFuzzyPenalty; }
 const char * yaml_path(const Field & f) {
     if (f.path == kFuzzySwitch) return kFuzzyEnabledYaml;
     if (f.path == kFuzzyPenalty) return kFuzzySwitch;
@@ -56,29 +61,29 @@ const char * yaml_path(const Field & f) {
 
 const Field kFields[] = {
     {"输入方案", kShuangpinScheme, Type::Choice, 0, 7, 1, 0, "拼音方式",
-     "切换全拼与双拼或更换双拼方案后，需要重新部署才会生效。", true, nullptr, false,
+     "切换全拼与双拼，或更换双拼方案。", true, nullptr, false,
      "全拼|小鹤双拼|自然码双拼|微软双拼|搜狗双拼|智能 ABC 双拼|紫光双拼|拼音加加双拼",
      "按完整拼音输入。|每个音节按声母、韵母两个键。|每个音节按声母、韵母两个键。|每个音节按两个键，部分韵母用分号键。|"
      "每个音节按两个键，部分韵母用分号键。|每个音节按声母、韵母两个键。|每个音节按两个键，部分韵母用分号键。|每个音节按声母、韵母两个键。"},
     {"输入方案", kShuangpinRawPreedit, Type::Bool, 0, 0, 0, 0, "双拼显示按键字母",
-     "用双拼时，输入码显示实际按下的字母，不展开成全拼。", true},
+     "输入码显示实际按下的字母，不展开成全拼。", true},
     {"输入方案", kT9Enabled, Type::Bool, 0, 0, 0, 0, "九键拼音",
      "中文键盘改用九宫格数字键，按全拼解码；26 键页仍可打全拼。打开或关闭后，需要重新部署才会生效。", true},
     {"模糊音", kFuzzySwitch, Type::Bool, 0, 0, 0, 0, "AI 模糊音增强",
-     "开启时把默认扣分 3 改为 2，关闭时把 2 改回 3；在“AI 与排序”中自定的其他扣分不受影响。", true},
+     "识别下面选中的模糊音。", true},
     {"模糊音", "suzu_fuzzy/nl", Type::Bool, 0, 0, 0, 0, "n ↔ l",
-     "允许混用声母 n 和 l。开启 AI 模糊音增强后生效。", true},
+     "开启 AI 模糊音增强后生效。", true},
     {"模糊音", "suzu_fuzzy/rl", Type::Bool, 0, 0, 0, 0, "r ↔ l",
-     "允许混用声母 r 和 l。开启 AI 模糊音增强后生效。", true},
+     "开启 AI 模糊音增强后生效。", true},
     {"模糊音", "suzu_fuzzy/fh", Type::Bool, 0, 0, 0, 0, "f ↔ h",
-     "允许混用声母 f 和 h。开启 AI 模糊音增强后生效。", true},
+     "开启 AI 模糊音增强后生效。", true},
     {"AI 排序", kFuzzyPenalty, Type::Float, 0, 10, 0.1, 3, "模糊音候选扣分",
      "默认 3。数值越小，模糊音候选越靠前。设为 0 只关闭扣分，保留模糊音匹配。"},
     {"AI 排序", "llm_rerank/unified/top_gate", Type::Float, 0, 10, 0.1, 1.5, "首位门控",
      "数值越大，AI 越倾向于保留原首选。0 为关闭。有上文且候选不超过 3 个字时改用短词首位门控。"},
     {"AI 排序", "llm_rerank/unified/short_gate", Type::Float, 0, 10, 0.1, 2.5, "短词首位门控",
      "有上文且候选不超过 3 个字时的首位门控。数值越大，AI 越倾向于保留原首选。0 为关闭。"},
-    {"AI 排序", "llm_rerank/unified/alpha", Type::Float, 0, 2, 0.01, 0.05, "名次先验系数",
+    {"AI 排序", kRankPrior, Type::Float, 0, 2, 0.01, 0.05, "名次先验系数",
      "数值越大，候选排序越倾向于词库原有顺序。"},
     {"AI 排序", "llm_rerank/max_candidates", Type::Int, 2, 20, 1, 10, "词语重排候选数",
      "参与 AI 评分与重排的词语候选数量，不影响整句候选数量。"},
@@ -91,8 +96,10 @@ const Field kFields[] = {
      "数值越大，常用的前后词搭配越靠前。0 为关闭。"},
     {"个人习惯", "llm_rerank/unified/fb", Type::Float, 0, 5, 0.1, 0, "词频系数",
      "数值越大，本次会话中使用过的词语越容易排在前面。0 为关闭。"},
+    {"个人习惯", "suzu_personal/phrases", Type::Bool, 0, 0, 0, 1, "动态个人词汇系统",
+     "自动记住常连着打的词，仅存本机。", true},
     {"个人习惯", "suzu_personal/recent", Type::Bool, 0, 0, 0, 1, "最近使用优先",
-     "最近上屏过的词排得更靠前。关闭后不再记录最近用过的词。", true},
+     "关闭后不再记录最近用过的词。", true},
     {"个人习惯", "suzu_personal/pairs", Type::Bool, 0, 0, 0, 1, "个人词对",
      "常用的前后词搭配再次出现时排得更靠前。关闭后不再记录新的搭配。", true},
     {"个人习惯", "suzu_personal/corr", Type::Bool, 0, 0, 0, 1, "纠错记忆",
@@ -112,35 +119,33 @@ const Field kFields[] = {
     {"输入编辑", "suzu_fix/hint", Type::Bool, 0, 0, 0, 1, "选错修正提示",
      "上屏后停顿片刻，工具栏提示“A → B”，点按才替换。", true},
     {"输入编辑", "suzu_fix/hint_pause", Type::Float, 0.5, 5, 0.5, 1.5, "修正提示停顿（秒）",
-     "上屏后停顿多久显示修正提示。数值越小，提示出现得越早。", true},
+     "上屏后停顿多久显示提示。", true},
     {"输入编辑", "suzu_fix/predict", Type::Bool, 0, 0, 0, 1, "联想",
      "上屏后在候选栏推荐接下来可能输入的词，点按即可上屏。", true, nullptr, true},
     {"输入编辑", "llm_rerank/typo", Type::Bool, 0, 0, 0, 1, "误触纠错",
-     "误触相邻按键或把相邻字母打反时，AI 会结合语境判断并优先显示更合理的纠错结果。", true},
+     "按到相邻键或字母打反时，结合语境给出纠正。", true},
     {"中英混输", kMixedMode, Type::Choice, 0, 2, 1, 1, "混输模式", "", true, nullptr, false, "关闭|仅大写开头|大小写",
      "关闭：不识别拼音中混入的英文单词。|仅大写开头：识别以大写字母开头的英文单词，如 Claude。|"
      "大小写：识别大小写英文单词，如 Claude、bug，偶尔可能将拼音误识别为英文。"},
     // 只作用于小写混输：混输模式不是“大小写”时设置页置灰，说明不提这一点
     {"中英混输", "llm_rerank/mixed_ambiguous", Type::Bool, 0, 0, 0, 0, "增强英文识别",
      "识别容易与拼音混淆的英文单词，可能增加输入延迟。", true},
-    {"AI 重排", "llm_rerank/stage2", Type::Bool, 0, 0, 0, 1, "长句嵌套推理",
-     "将前段推理结果纳入上文，对剩余拼音进行二次推理，补充更符合语境的整句候选。", true},
     {"AI 重排", "llm_rerank/generate", Type::Bool, 0, 0, 0, 1, "AI 候选生成",
-     "输入简拼时，通过模型补充原有候选中未出现的词语。", true},
+     "输入简拼时，补充候选里没有的词。", true},
     {"AI 重排", "llm_rerank/lattice_async", Type::Bool, 0, 0, 0, 1, "长句异步补刷",
-     "长句的整句候选在时限内没算完时，后台继续计算，算完后自动刷新候选。", true},
+     "长句候选来不及显示时，稍后自动补上。", true},
     {"AI 重排", "suzu_ai/crash_breaker", Type::Bool, 0, 0, 0, 0, "崩溃保护",
      "AI 重排开启时，输入法连续崩溃 3 次就停用 AI 重排，直到在菜单里手动恢复。", true},
     // 只有编入 GPU 后端的构建才列出；设备不满足要求时说明由 c_api 换掉（见 DeviceAvailability）
     {"AI 重排", kHwAccelPath, Type::Bool, 0, 0, 0, 0, "GPU 加速",
-     "使用独立显卡降低 AI 推理延迟（最高可降低约 50%），会占用部分显存。若加速效果不佳，将自动切换至 CPU。",
+     "AI 排序延迟最多降低约 50%，会占用部分显存。",
      true},
     {"候选显示", "emoji_defer_filter/min_position", Type::Int, 0, 20, 1, 5, "Emoji 推迟位置",
-     "将 Emoji 排在指定数量的文字候选之后，设为 0 时不调整位置。", true},
+     "排在几个文字候选之后。0 为不调整。", true},
     {"候选显示", "llm_rerank/sentence_keep", Type::Int, 0, 10, 1, 2, "整句候选上限",
-     "整句候选最多显示几条，不分字数，设为 0 时不限制。", true},
+     "不分字数。0 为不限。", true},
     {"候选显示", "emoji_defer_filter/max_count", Type::Int, 0, 20, 1, 0, "Emoji 数量上限",
-     "每次输入最多显示几个 Emoji 候选，设为 0 时不限制。自定义表情不受影响。", true},
+     "0 为不限。自定义表情不受影响。", true},
     {"快捷键", "key_binder/drop_cand", Type::Key, 0, 0, 0, 0, "删词",
      "高亮的候选以后不再出现。", true, "Control+d"},
     {"快捷键", "key_binder/hide_cand", Type::Key, 0, 0, 0, 0, "隐藏",
@@ -149,22 +154,23 @@ const Field kFields[] = {
      "将指定候选词降至第 4 位或更后。", true, "Control+j"},
     {"快捷键", "key_binder/pin_cand", Type::Key, 0, 0, 0, 0, "置顶",
      "高亮的候选在这个拼音下固定为首选，AI 排序不再改动；再按一次取消。", true, "Control+t"},
-    // 雾凇的 editor 把 Control+Delete 绑到 delete_candidate；改了键时由 native/session.cpp 换成 Control+Delete 交给 Rime
+    // 雾凇的 editor 把 Control+Delete 绑到 delete_candidate；改了键时由 core/session/pipeline_session.cpp 按新键处理
     {"快捷键", "key_binder/delete_candidate", Type::Key, 0, 0, 0, 0, "删除学到的词",
      "从用户词库删除高亮的候选，或降低它的词频。", true, "Control+Delete"},
     {"快捷键", "key_binder/select_first_character", Type::Key, 0, 0, 0, 0, "以词定字（首字）",
      "上屏高亮候选的第一个字。", true, "bracketleft"},
     {"快捷键", "key_binder/select_last_character", Type::Key, 0, 0, 0, 0, "以词定字（末字）",
      "上屏高亮候选的最后一个字。", true, "bracketright"},
-    // 以下随时可按（不输入时也生效），由 input-core 的原生按键入口处理（见 native/session.cpp 的 global_hotkey）
+    // 以下随时可按（不输入时也生效），由输入引擎的按键入口处理
     {"快捷键", "key_binder/toggle_ascii_punct", Type::Key, 0, 0, 0, 0, "中英标点",
-     "切换中文标点与英文标点。", true, "Control+Shift+3"},
+     "", true, "Control+Shift+3"},
     {"快捷键", "key_binder/toggle_traditionalization", Type::Key, 0, 0, 0, 0, "简繁切换",
-     "切换简体与繁体输出。", true, "Control+Shift+4"},
+     "", true, "Control+Shift+4"},
     {"快捷键", "key_binder/toggle_ai_rerank", Type::Key, 0, 0, 0, 0, "AI 排序开关",
      "只对当前输入框临时开关 AI 排序。", true, "Control+Shift+5"},
     {"快捷键", "key_binder/switcher", Type::Key, 0, 0, 0, 0, "方案菜单",
      "打开方案菜单，切换中英、全半角、简繁等。F4 也可打开。", true, "Control+Alt+grave"},
+    {"候选栏", kPageSize, Type::Int, 3, 9, 1, 5, "每页候选数", "", true},
 };
 
 // 只在一端有的功能：快捷键、崩溃保护、GPU 加速只在桌面端；中英混输在手机上不方便按 Shift，Android 固定关闭、不列出；

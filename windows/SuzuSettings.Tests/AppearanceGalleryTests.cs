@@ -40,11 +40,98 @@ public class AppearanceGalleryTests
     }
 
     [Fact]
+    public void Pager_follows_label_until_set_and_survives_export()
+    {
+        var names = new Dictionary<string, string>();
+        // 没设过的不写进外观包，读回来仍是跟随
+        AppearanceSettings plain = Parse("{}");
+        Assert.DoesNotContain("pager", AppearanceFormat.ToMac(plain, plain.Colors, names).ToJsonString());
+
+        AppearanceSettings s = Parse("""{"color_pager":"#ff8800","pager_font_size":20.5,"pager_font_weight":700,"pager_spacing":0}""");
+        var mac = AppearanceFormat.ToMac(s, s.Colors, names);
+        Assert.Equal("#FF8800", (string)mac["pagerColorHex"]!);
+        Assert.Equal(20.5, (double)mac["pagerFontSize"]!);
+        using JsonDocument doc = JsonDocument.Parse(mac.ToJsonString());
+        AppearanceSettings back = AppearanceFormat.FromFlat(AppearanceFormat.FromMac(doc.RootElement));
+        foreach (string k in AppearanceFormat.PagerKeys) Assert.Equal(s.Extras.Get(k), back.Extras.Get(k));
+
+        // 预设连箭头颜色一起换
+        Assert.Equal("", AppearanceFormat.ApplyPreset(s, AppearancePreset.DarkMinimal).Extras.Text("color_pager"));
+    }
+
+    [Fact]
     public void Preset_puts_highlight_weight_back_to_follow()
     {
         AppearanceSettings s = Parse("""{"highlight_font_weight":300}""");
         AppearanceSettings p = AppearanceFormat.ApplyPreset(s, AppearancePreset.WeChat);
         Assert.Equal(0, p.Extras.Number("highlight_font_weight"));
+    }
+
+    [Fact]
+    public void Scene_theme_round_trips_and_preset_clears_it()
+    {
+        AppearanceSettings s = Parse("""{"scene_theme":"frosted_glass"}""");
+        Assert.Equal("frosted_glass", s.Extras.Text("scene_theme"));
+        Assert.Contains("\"scene_theme\":\"frosted_glass\"", AppearanceFormat.Serialize(s));
+        Assert.Equal("", Parse("""{"scene_theme":"../x"}""").Extras.Text("scene_theme"));
+
+        var mac = AppearanceFormat.ToMac(s, s.Colors, new Dictionary<string, string>());
+        Assert.Equal("frosted_glass", (string)mac["sceneTheme"]!);
+
+        // 场景会盖住预设的配色，套用预设时一并取消
+        Assert.Equal("", AppearanceFormat.ApplyPreset(s, AppearancePreset.WeChat).Extras.Text("scene_theme"));
+    }
+
+    [Fact]
+    public void Scene_card_payload_is_a_single_row()
+    {
+        Assert.Null(AppearanceFormat.SceneCardJson(Parse("{}")));
+        string json = AppearanceFormat.SceneCardJson(Parse("""{"experimental_shader":"liquid_prism","layout":"vertical","show_preedit":true,"corner_radius":15}"""))!;
+        AppearanceSettings s = Parse(json);
+        Assert.Equal("liquid_prism", s.Extras.Text("scene_theme"));
+        Assert.Equal("horizontal", s.Layout);
+        Assert.False(s.Extras.Flag("show_preedit"));
+        Assert.False(s.ShowPagination);
+        Assert.Equal(15, s.CornerRadius);
+    }
+
+    [Fact]
+    public void Legacy_shader_becomes_scene_theme()
+    {
+        AppearanceSettings s = Parse("""{"experimental_shader":"celestial_orrery","other_style_saved":true,"other_experimental_shader":"liquid_prism"}""");
+        Assert.Equal("celestial_orrery", s.Extras.Text("scene_theme"));
+        Assert.Equal("liquid_prism", s.Extras.Text("other_scene_theme"));
+        Assert.DoesNotContain("experimental_shader", AppearanceFormat.Serialize(s));
+        Assert.Equal("crystal", Parse("""{"experimental_shader":"liquid_prism","scene_theme":"crystal"}""").Extras.Text("scene_theme"));
+        Assert.Equal("", Parse("""{"experimental_shader":""}""").Extras.Text("scene_theme"));
+
+        // 旧外观包
+        using JsonDocument doc = JsonDocument.Parse("""{"experimentalShader":"liquid_prism"}""");
+        Assert.Equal("liquid_prism", AppearanceFormat.FromFlat(AppearanceFormat.FromMac(doc.RootElement)).Extras.Text("scene_theme"));
+    }
+
+    [Fact]
+    public void Scene_themes_are_listed_from_files()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "suzu-scenes-" + Guid.NewGuid().ToString("N"));
+        string user = Path.Combine(root, "user"), shared = Path.Combine(root, "shared");
+        Directory.CreateDirectory(user);
+        Directory.CreateDirectory(shared);
+        try
+        {
+            File.WriteAllText(Path.Combine(shared, "a.json"), """{"name":"内置"}""");
+            File.WriteAllText(Path.Combine(user, "a.json"), """{"name":"自制"}""");
+            File.WriteAllText(Path.Combine(shared, "broken.json"), "{");
+            File.WriteAllText(Path.Combine(shared, "bad name.json"), """{"name":"x"}""");
+            File.WriteAllText(Path.Combine(shared, "a.glb"), "");
+
+            var list = SceneThemes.List(new[] { "", user, shared, Path.Combine(root, "none") });
+            Assert.Equal(new[] { "a:自制", "broken:broken" }, list.Select(t => t.Id + ":" + t.Name).OrderBy(x => x, StringComparer.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
     }
 
     [Fact]
@@ -87,31 +174,17 @@ public class AppearanceGalleryTests
     }
 
     [Fact]
-    public void Decorations_switch_swaps_two_basic_styles()
+    public void Decorations_switch_only_shows_or_hides_the_pictures()
     {
-        AppearanceSettings plain = Parse("""{"theme":"custom","color_panel_bg":"#111111","font_size":14}""");
-        AppearanceSettings on = AppearanceFormat.SetDecorations(plain, true);
+        // 旧版在这里存过另一套样式：开关装饰曾经把整套外观换成它
+        AppearanceSettings off = Parse("""
+            {"theme":"custom","color_panel_bg":"#111111","font_size":14,"scene_theme":"crystal",
+             "other_style_saved":true,"other_theme":"dark","other_font_size":20}
+            """);
+        AppearanceSettings on = AppearanceFormat.SetDecorations(off, true);
         Assert.True(on.Extras.Flag("decorations_enabled"));
-        Assert.Equal("#111111", on.Colors.PanelBackground);   // 第一次开启沿用当前样式
-
-        AppearanceSettings tuned = on with { Colors = on.Colors with { PanelBackground = "#222222" }, FontSize = 20 };
-        tuned = tuned with { Extras = Parse(AppearanceFormat.Serialize(tuned).Replace("\"shadow_mode\":\"system\"", "\"shadow_mode\":\"custom\"")).Extras };
-        AppearanceSettings off = AppearanceFormat.SetDecorations(tuned, false);
-        Assert.Equal("#111111", off.Colors.PanelBackground);
-        Assert.Equal(14, off.FontSize);
-        Assert.Equal("system", off.Extras.Text("shadow_mode"));
-
-        AppearanceSettings back = AppearanceFormat.SetDecorations(off, true);
-        Assert.Equal("#222222", back.Colors.PanelBackground);
-        Assert.Equal(20, back.FontSize);
-        Assert.Equal("custom", back.Extras.Text("shadow_mode"));
-        Assert.Equal(off, Parse(AppearanceFormat.Serialize(off)));   // 另一套样式能存下来
-
-        // 没存过另一套时关闭：换回 Suzu 默认
-        AppearanceSettings fresh = Parse("""{"decorations_enabled":true,"theme":"custom","color_panel_bg":"#333333"}""");
-        AppearanceSettings freshOff = AppearanceFormat.SetDecorations(fresh, false);
-        Assert.Equal("system", freshOff.Theme);
-        Assert.Equal(AppearanceColors.Light, freshOff.Colors);
+        Assert.Equal(("custom", "#111111", 14, "crystal"), (on.Theme, on.Colors.PanelBackground, on.FontSize, on.Extras.Text("scene_theme")));
+        Assert.Equal(off, AppearanceFormat.SetDecorations(on, false));
     }
 
     [Fact]
@@ -121,8 +194,6 @@ public class AppearanceGalleryTests
         AppearanceSettings theme = Parse("""{"theme":"custom","color_panel_bg":"#444444","decorations_enabled":true,"other_style_saved":true,"other_theme":"light"}""");
         AppearanceSettings merged = AppearanceFormat.AdoptOtherStyle(theme, local);
         Assert.Equal("dark", merged.Extras.Text("other_theme"));
-        AppearanceSettings off = AppearanceFormat.SetDecorations(merged, false);
-        Assert.Equal("dark", off.Theme);
     }
 
     [Fact]

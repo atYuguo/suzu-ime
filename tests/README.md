@@ -8,7 +8,9 @@
 tests/run_all.sh <core 的构建目录> <suzu.gguf> <suzu.vocab.txt> [--quick]
 ```
 
-构建目录用 `-DSUZU_BUILD_TOOLS=ON` 构建，须含 `suzu_engine_test` 与 `suzu_parity_cases`。含 `rimellmd` 时一并测试守护进程（守护进程只在 Linux 上构建）。构建方法见 `core/README.md`。
+构建目录用 `-DSUZU_BUILD_TOOLS=ON` 构建，须含 `suzu_engine_test` 与 `suzu_parity_cases`。含 `suzud` 时一并测试守护进程（守护进程只在 Linux 上构建）。构建方法见 `core/README.md`。
+
+如需验证综合增强组合，将 PG200 和对应词表作为位置参数，另用 `SUZU_TEST_MODEL_B`、`SUZU_TEST_VOCAB_B` 指定 Sophia 及其词表。还可以将 `SUZU_TEST_LEXICON` 设为已部署的 `cn_dicts` 目录，测试简拼、整句解码和词典复用。
 
 在 M1 Pro 上依次运行约 50 秒，6 核以上并行运行时耗时更短。测试的并行与超时策略如下：
 
@@ -18,12 +20,13 @@ tests/run_all.sh <core 的构建目录> <suzu.gguf> <suzu.vocab.txt> [--quick]
 
 ## 业务层、方案工具与管线（不需要模型）
 
-四个独立的 CMake 工程，各自用 `ctest` 跑，CI 在 Linux 上也跑：
+以下独立的 CMake 工程各自用 `ctest` 跑，CI 在 Linux 上也运行。输入会话测试覆盖受限输入框与普通输入框间的切换。
 
 ```bash
 for t in logic addons pipeline client; do
   cmake -G Ninja -S core/$t/tests -B tmp/$t-build && cmake --build tmp/$t-build && ctest --test-dir tmp/$t-build
 done
+cmake -G Ninja -S core/session -B tmp/session-build && cmake --build tmp/session-build && ctest --test-dir tmp/session-build
 ```
 
 `logic/tests` 里的两项差分对照（`suzu_logic_diff`、`suzu_filter_diff`）读 `core/logic/tests/data/` 里冻结的期望结果，这份数据是迁移前 Lua 参考实现的输出。
@@ -44,7 +47,7 @@ done
 | `core/tools/parity_cases.cpp`（`suzu_parity_cases`）、`parity/compare.py`、`parity/data/` | 1293 题留出集逐题打分，与所用权重的固定基准对照 | 是 |
 | `parity/ab_compare.sh` | 同一份权重下，改动前后两个构建逐题对照（不在 `run_all.sh` 里，手动运行） | 是 |
 | `daemon/test_daemon.py` | 守护进程：协议、认证、非法输入、时限、并发、换词典与附加词库变化后重读，合并请求 `U` 与分别请求 `Q`、`W` 的应答逐字相同。`--chaos` 做 kill -9、SIGSTOP、删除模型的恢复测试。`--host` 在本机运行，不加则经 adb 测手机上的守护进程 | 是 |
-| `daemon/test_embedded.py` | 应用内推理服务的嵌入入口（`rimellm_embedded`，与 Android 的 JNI 入口走同一个 `run_embedded`）：端口被占时等待而不退出、监听成功后才写令牌、认证与打分、`host` 字段为 `app`、没有监督进程、被杀后不自行重启 | 是 |
+| `daemon/test_embedded.py` | 应用内推理服务的嵌入入口（`suzu_ai_embedded`，与 Android 的 JNI 入口走同一个 `run_embedded`）：端口被占时等待而不退出、监听成功后才写令牌、认证与打分、`host` 字段为 `app`、没有监督进程、被杀后不自行重启 | 是 |
 | `daemon/test_student.py` | 在手机上另起一个守护进程核对排序与延迟（经 adb） | 是 |
 | `core/logic/tests/` | 业务层：重排、统一排序、个人词对、选词统计、输入事件流、上文接入层、中英混输，以及两项差分对照 | 否 |
 | `core/addons/tests/` | 方案工具的原生实现，逐个工具单测 | 否 |

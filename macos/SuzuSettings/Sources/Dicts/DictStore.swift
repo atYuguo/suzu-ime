@@ -203,7 +203,7 @@ final class DictStore: ObservableObject {
 
     enum DownloadFailure: LocalizedError {
         case integrity
-        var errorDescription: String? { String(localized: "文件校验没有通过，请重试") }
+        var errorDescription: String? { String(localized: "下载的文件不完整，请重试") }
     }
 
     /// 下载到临时目录并核对大小和 SHA-256，返回文件路径（调用方删掉所在目录）
@@ -326,7 +326,7 @@ final class DictStore: ObservableObject {
         parts.queryItems = [URLQueryItem(name: "t", value: String(Int(Date().timeIntervalSince1970)))]
         let request = URLRequest(url: parts.url!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         try HardenedAccess.requireInternet()
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await HardenedAccess.metadata(request, limit: 256 * 1024)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw URLError(.badServerResponse)
         }
@@ -374,7 +374,7 @@ final class DictStore: ObservableObject {
                                  cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         try HardenedAccess.requireInternet()
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await HardenedAccess.metadata(request, limit: 256 * 1024)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw URLError(.badServerResponse)
         }

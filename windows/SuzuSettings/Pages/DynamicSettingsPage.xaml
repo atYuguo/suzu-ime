@@ -244,7 +244,7 @@
             </StackPanel>
         </DataTemplate>
 
-        <!-- 双拼两级下拉框（suzu_shuangpin/scheme）：第一级全拼/双拼，第二级双拼方案，未部署时提示重新部署 -->
+        <!-- 双拼两级下拉框（suzu_shuangpin/scheme）：第一级全拼/双拼，第二级双拼方案，还没换上时有提示 -->
         <DataTemplate x:Key="ShuangpinFieldTemplate" x:DataType="vm:ChoiceFieldViewModel">
             <StackPanel Spacing="8">
                 <TextBlock
@@ -284,40 +284,13 @@
                                 </ComboBox>
                             </StackPanel>
                         </Grid>
-                        <StackPanel
-                            Tag="ShuangpinPendingRow"
-                            Spacing="10"
+                        <TextBlock
+                            Tag="ShuangpinHint"
+                            HorizontalAlignment="Right"
+                            FontSize="12"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                             Visibility="Collapsed"
-                            Loaded="ShuangpinRow_Loaded">
-                            <Rectangle
-                                Height="1"
-                                Margin="0,4,0,0"
-                                HorizontalAlignment="Stretch"
-                                Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
-                            <Grid ColumnSpacing="12">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                    <FontIcon Glyph="&#xE72C;" FontSize="13" Foreground="{ThemeResource SystemFillColorCautionBrush}" />
-                                    <TextBlock
-                                        Tag="ShuangpinPendingText"
-                                        Text="重新部署后生效"
-                                        FontSize="12"
-                                        Foreground="{ThemeResource SystemFillColorCautionBrush}"
-                                        VerticalAlignment="Center" />
-                                </StackPanel>
-                                <Button
-                                    Grid.Column="1"
-                                    Tag="ShuangpinDeployButton"
-                                    Style="{StaticResource AccentButtonStyle}"
-                                    Content="立即部署"
-                                    Padding="14,5,14,5"
-                                    FontSize="12"
-                                    Click="ShuangpinDeploy_Click" />
-                            </Grid>
-                        </StackPanel>
+                            Loaded="ShuangpinRow_Loaded" />
                         <TextBlock
                             Text="{x:Bind ErrorMessage, Mode=OneWay}"
                             FontSize="12"
@@ -354,7 +327,7 @@
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                     <Button
-                        Content="解除熔断"
+                        Content="恢复 AI 排序"
                         Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.CanResetBreaker), Mode=OneWay}"
                         Command="{x:Bind ViewModel.ResetBreakerCommand}" />
                     <ToggleSwitch
@@ -391,15 +364,14 @@
                             <TextBlock Text="注意" FontWeight="SemiBold" Foreground="#8957E5" />
                         </StackPanel>
                         <TextBlock
-                            Text="以下配置已针对模型调优，通常情况下无需手动修改，否则可能会降低准确率或导致部分功能不正常。"
+                            Text="已针对模型调优，改动可能降低准确率。"
                             TextWrapping="Wrap" />
                     </StackPanel>
                     <Button
                         Grid.Column="1"
                         VerticalAlignment="Center"
                         Content="恢复默认"
-                        IsEnabled="{x:Bind ViewModel.CanResetDefaults, Mode=OneWay}"
-                        ToolTipService.ToolTip="把本页参数恢复为默认值">
+                        IsEnabled="{x:Bind ViewModel.CanResetDefaults, Mode=OneWay}">
                         <Button.Flyout>
                             <Flyout x:Name="ResetDefaultsFlyout">
                                 <StackPanel Spacing="12" MaxWidth="280">
@@ -487,6 +459,51 @@
                 </ItemsPanelTemplate>
             </ItemsControl.ItemsPanel>
         </ItemsControl>
+
+        <!-- 停在英文时的辅助开关（“输入功能”页），存在本机，不经过设置服务 -->
+        <StackPanel Spacing="8" Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.HasEnglish), Mode=OneWay}">
+            <TextBlock Text="英文状态" Style="{StaticResource SectionTitleStyle}" AutomationProperties.HeadingLevel="Level2" />
+            <Border Style="{StaticResource SettingsCardStyle}">
+                <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="切框英文提示" Style="{StaticResource CardTitleStyle}" />
+                        <TextBlock Text="切到其他输入框且仍停在英文模式时，在光标旁提示“英”。" Style="{StaticResource CardDescriptionStyle}" />
+                    </StackPanel>
+                    <ToggleSwitch
+                        Grid.Column="1"
+                        MinWidth="0"
+                        VerticalAlignment="Center"
+                        OnContent=""
+                        OffContent=""
+                        IsOn="{x:Bind ViewModel.English.EnglishFocusHint, Mode=TwoWay}"
+                        AutomationProperties.Name="切框英文提示" />
+                </Grid>
+            </Border>
+            <Border Style="{StaticResource SettingsCardStyle}">
+                <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="英文闲置自动切回中文" Style="{StaticResource CardTitleStyle}" />
+                        <TextBlock Text="英文模式下十分钟无按键活动，自动切回中文模式。" Style="{StaticResource CardDescriptionStyle}" />
+                    </StackPanel>
+                    <ToggleSwitch
+                        Grid.Column="1"
+                        MinWidth="0"
+                        VerticalAlignment="Center"
+                        OnContent=""
+                        OffContent=""
+                        IsOn="{x:Bind ViewModel.English.EnglishIdleRevert, Mode=TwoWay}"
+                        AutomationProperties.Name="英文闲置自动切回中文" />
+                </Grid>
+            </Border>
+        </StackPanel>
 
         <!-- 只读说明（“快捷键”页） -->
         <ItemsRepeater

@@ -53,7 +53,6 @@ class MainFragment : PaddingPreferenceFragment() {
                 object : Preference(ctx), FullBleed {}.apply {
                     layoutResource = R.layout.preference_app_header
                     title = getString(R.string.trime_app_name)
-                    summary = getString(R.string.trime_app_slogan)
                     isSelectable = false
                 },
             )
@@ -61,7 +60,7 @@ class MainFragment : PaddingPreferenceFragment() {
                 addDestinationPreference(R.string.virtual_keyboard, "palette_outline", NavigationRoute.VirtualKeyboard)
                 addDestinationPreference(R.string.general, "keyboard_outline", NavigationRoute.General)
                 addDestinationPreference(R.string.clipboard, "clipboard_text_outline", NavigationRoute.Clipboard)
-                addDestinationPreference(R.string.emoji_custom, "emoticon_outline", NavigationRoute.EmojiCustom)
+                addDestinationPreference(R.string.suzu_personal_words, "playlist_plus", NavigationRoute.PersonalWords)
                 addDestinationPreference(R.string.suzu_formula_workshop, "auto_fix", NavigationRoute.FormulaWorkshop)
                 addDestinationPreference(R.string.dict_packs, "bookshelf", NavigationRoute.DictPacks)
             }

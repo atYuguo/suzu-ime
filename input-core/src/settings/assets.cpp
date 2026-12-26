@@ -1,10 +1,19 @@
 #include "settings/assets.h"
 
+#include <cmath>
+#include <ctime>
 #include <filesystem>
-#include <fstream>
 #include <map>
-#include <sstream>
+#include <mutex>
 #include <tuple>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/stat.h>
+#endif
 
 #include "settings/models/model_manager.h"
 
@@ -14,63 +23,74 @@ namespace suzu::input::assets {
 
 namespace {
 
+// 仅复用本进程算出的摘要。旧版用户目录里的 .asset_hashes 可以被改写，不作为信任来源。
+// 同路径文件被替换或者还原了修改时间，也要检查文件标识与元数据变更时间。
 struct Stamp {
-    uint64_t size = 0;
-    long long mtime = 0;
-    bool operator==(const Stamp & o) const { return size == o.size && mtime == o.mtime; }
+    uint64_t size, device, id, mtime, change;
+    bool operator==(const Stamp & o) const {
+        return std::tie(size, device, id, mtime, change) == std::tie(o.size, o.device, o.id, o.mtime, o.change);
+    }
 };
 
 bool stamp_of(const fs::path & p, Stamp * out) {
-    std::error_code ec;
-    if (!fs::is_regular_file(p, ec)) return false;
-    const auto sz = fs::file_size(p, ec);
-    if (ec) return false;
-    const auto t = fs::last_write_time(p, ec);
-    if (ec) return false;
-    out->size = (uint64_t)sz;
-    out->mtime = (long long)t.time_since_epoch().count();
+#ifdef _WIN32
+    HANDLE file = CreateFileW(p.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              nullptr, OPEN_EXISTING, 0, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    BY_HANDLE_FILE_INFORMATION info{};
+    FILE_BASIC_INFO basic{};
+    const bool ok = GetFileType(file) == FILE_TYPE_DISK && GetFileInformationByHandle(file, &info) &&
+                    GetFileInformationByHandleEx(file, FileBasicInfo, &basic, sizeof basic);
+    CloseHandle(file);
+    if (!ok || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    *out = {(uint64_t(info.nFileSizeHigh) << 32) | info.nFileSizeLow, info.dwVolumeSerialNumber,
+            (uint64_t(info.nFileIndexHigh) << 32) | info.nFileIndexLow,
+            uint64_t(basic.LastWriteTime.QuadPart), uint64_t(basic.ChangeTime.QuadPart)};
+#else
+    struct stat st{};
+    if (::stat(p.c_str(), &st) || !S_ISREG(st.st_mode)) return false;
+    const auto ns = [](const timespec & t) { return uint64_t(t.tv_sec) * 1000000000 + t.tv_nsec; };
+#ifdef __APPLE__
+    const auto mtime = ns(st.st_mtimespec), change = ns(st.st_ctimespec);
+#else
+    const auto mtime = ns(st.st_mtim), change = ns(st.st_ctim);
+#endif
+    *out = {uint64_t(st.st_size), uint64_t(st.st_dev), uint64_t(st.st_ino), mtime, change};
+#endif
     return true;
 }
 
-// 缓存文件每行：sha256 \t 大小 \t 修改时间 \t 路径
-using Cache = std::map<std::string, std::pair<Stamp, std::string>>;
-
-Cache read_cache(const std::string & file) {
-    Cache c;
-    if (file.empty()) return c;
-    std::ifstream in(fs::u8path(file), std::ios::binary);
-    std::string line;
-    while (std::getline(in, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        std::istringstream ls(line);
-        std::string sha, size, mtime, path;
-        if (!std::getline(ls, sha, '\t') || !std::getline(ls, size, '\t') || !std::getline(ls, mtime, '\t') ||
-            !std::getline(ls, path))
-            continue;
-        if (sha.size() != 64 || path.empty()) continue;
-        Stamp s;
-        s.size = std::strtoull(size.c_str(), nullptr, 10);
-        s.mtime = std::strtoll(mtime.c_str(), nullptr, 10);
-        c[path] = {s, sha};
+bool matches(const fs::path & p, const Stamp & st, const std::string & sha) {
+    static std::mutex mu;
+    static std::map<std::string, std::pair<Stamp, std::string>> cache;
+    const auto key = p.generic_u8string();
+    bool cacheable = st.change != 0 && st.id != 0;
+    // 部分文件系统的变更时间会按时钟节拍取整。刚写完又被覆盖的文件不能命中同一时间戳。
+#ifdef _WIN32
+    FILETIME now{};
+    GetSystemTimeAsFileTime(&now);
+    const auto ticks = (uint64_t(now.dwHighDateTime) << 32) | now.dwLowDateTime;
+    cacheable = cacheable && ticks > st.change && ticks - st.change > 10000000;
+#else
+    const auto now = std::time(nullptr);
+    cacheable = cacheable && now > 0 && uint64_t(now) > st.change / 1000000000 + 1;
+#endif
+    if (cacheable) {
+        std::lock_guard<std::mutex> lock(mu);
+        auto hit = cache.find(key);
+        if (hit != cache.end() && hit->second.first == st) return hit->second.second == sha;
     }
-    return c;
-}
-
-void write_cache(const std::string & file, const Cache & c) {
-    if (file.empty()) return;
-    std::error_code ec;
-    fs::create_directories(fs::u8path(file).parent_path(), ec);
-    fs::path tmp = fs::u8path(file);
-    tmp += ".tmp";
-    {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        if (!out) return;
-        for (const auto & kv : c)
-            out << kv.second.second << '\t' << kv.second.first.size << '\t' << kv.second.first.mtime << '\t' << kv.first << '\n';
-        if (!out) { fs::remove(tmp, ec); return; }
+    std::string hex;
+    uint64_t n = 0;
+    Stamp after;
+    if (!models::sha256_file(p.u8string(), &hex, &n) || n != st.size ||
+        !stamp_of(p, &after) || !(st == after)) return false;
+    if (cacheable) {
+        std::lock_guard<std::mutex> lock(mu);
+        if (cache.size() >= 128) cache.clear();
+        cache[key] = {st, hex};
     }
-    fs::rename(tmp, fs::u8path(file), ec);
-    if (ec) fs::remove(tmp, ec);
+    return hex == sha;
 }
 
 std::string lower(std::string s) {
@@ -80,34 +100,39 @@ std::string lower(std::string s) {
 
 }  // namespace
 
-std::string locate(const Want & want, const std::string & own_dir, const std::vector<std::string> & other_dirs,
-                   const std::string & cache_file) {
+bool plain_name(const std::string & name) {
+    return !name.empty() && name != "." && name != ".." && name.find_first_of("/\\:") == std::string::npos &&
+           name.find('\0') == std::string::npos;
+}
+
+uint64_t byte_count(double size) {
+    return size >= 1 && size <= 10'000'000'000 && std::floor(size) == size ? static_cast<uint64_t>(size) : 0;
+}
+
+bool complete(uint64_t size, const std::string & sha256, uint64_t vocab_size, const std::string & vocab_sha256) {
+    const auto digest = [](const std::string & s) {
+        return s.size() == 64 && s.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos;
+    };
+    return size && size <= 10'000'000'000 && vocab_size && vocab_size <= 10'000'000 && digest(sha256) && digest(vocab_sha256);
+}
+
+bool verified(const std::string & path, uint64_t size, const std::string & sha256) {
+    const auto p = fs::u8path(path);
+    Stamp st;
+    return size && sha256.size() == 64 && stamp_of(p, &st) && st.size == size && matches(p, st, lower(sha256));
+}
+
+std::string locate(const Want & want, const std::string & own_dir, const std::vector<std::string> & other_dirs) {
     std::error_code ec;
     const std::string sha = lower(want.sha256);
     const bool known = sha.size() == 64 && want.size != 0;
-    Cache cache;
-    bool loaded = false, dirty = false;
-    // 文件内容与 want 的 SHA-256 一致（哈希按 路径+大小+修改时间 缓存，同一个文件只算一次）
-    const auto matches = [&](const fs::path & p, const Stamp & st) {
-        if (!loaded) { cache = read_cache(cache_file); loaded = true; }
-        const std::string key = p.generic_u8string();
-        auto hit = cache.find(key);
-        if (hit != cache.end() && hit->second.first == st) return hit->second.second == sha;
-        std::string hex;
-        uint64_t n = 0;
-        if (!models::sha256_file(p.u8string(), &hex, &n)) return false;
-        cache[key] = {st, hex};
-        dirty = true;
-        return hex == sha;
-    };
-
     std::string found;
     if (!want.name.empty() && !own_dir.empty()) {
         const fs::path own = fs::u8path(own_dir) / fs::u8path(want.name);
         Stamp st;
-        // 自己目录里的文件：大小已知时要一致；verify_own 时还要校验值一致。不合格的不算，继续在其他目录里找
+        // 自己目录里的文件：大小已知时要一致；有摘要时还要校验值一致。不合格的不算，继续在其他目录里找
         if (stamp_of(own, &st) && (want.size == 0 || st.size == want.size) &&
-            (!want.verify_own || !known || matches(own, st)))
+            (sha.empty() || (known && matches(own, st, sha))))
             found = own.generic_u8string();
     }
     if (found.empty() && known) {
@@ -119,18 +144,10 @@ std::string locate(const Want & want, const std::string & own_dir, const std::ve
                 if (ec) break;
                 Stamp st;
                 if (!stamp_of(it->path(), &st) || st.size != want.size) continue;
-                if (matches(it->path(), st)) found = it->path().generic_u8string();
+                if (matches(it->path(), st, sha)) found = it->path().generic_u8string();
             }
             if (!found.empty()) break;
         }
-    }
-    if (dirty) {
-        // 只留仍然存在的文件，免得缓存越积越多
-        for (auto it = cache.begin(); it != cache.end();) {
-            if (fs::is_regular_file(fs::u8path(it->first), ec)) ++it;
-            else it = cache.erase(it);
-        }
-        write_cache(cache_file, cache);
     }
     return found;
 }

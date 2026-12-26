@@ -17,9 +17,11 @@
 #include <suzu/win/transport/pipe_server.h>
 
 #include <suzu/win/tip/host_adapter.h>
+#include "core_store.h"
 #include "cursor_swap.h"
 #include "ipc_session_client.h"
 #include "key_flow.h"
+#include "key_lag.h"
 #include "key_translator.h"
 #include "preedit_caret.h"
 
@@ -234,6 +236,9 @@ void TestKeyFlowShiftTap() {
 
   // Console hosts: the Shift press never reached the TIP and only
   // OnTestKeyUp arrives, once per release. Every release still toggles.
+  // 普通程序里没有按下就不算：那是别的工具补发的松开。
+  EXPECT(flow.OnKeyUp(shift_up, ++t, ++now) == SU::kDone);
+  flow.SetConsoleHost(true);
   EXPECT(flow.OnKeyUp(shift_up, ++t, ++now) == SU::kToggle);
   EXPECT(flow.OnKeyUp(shift_up, ++t, ++now) == SU::kToggle);
   // Same message time much later is a new release, not a duplicate.
@@ -278,15 +283,59 @@ void TestKeyFlowShiftTap() {
   flow.Reset(/*shift_held=*/false);
   EXPECT(flow.OnKeyUp(shift_up, ++t, ++now) == SU::kToggle);
 
+  // 按着 Shift 用过鼠标，或按得太久，松开都不切换；下一次单按照常。
+  const auto press = [&] {
+    flow.TestKeyDown(shift_down, TranslateVirtualKey(shift_down));
+    flow.OnShiftPressed(now);
+  };
+  press();
+  EXPECT(flow.OnKeyUp(shift_up, ++t, now += 100, /*mouse_used=*/true) == SU::kDone);
+  press();
+  EXPECT(flow.OnKeyUp(shift_up, ++t, now += 100) == SU::kToggle);
+  press();
+  EXPECT(flow.OnKeyUp(shift_up, ++t, now += KeyFlow::kShiftTapMs + 1) == SU::kDone);
+  // 没看到按下（控制台）时不看鼠标：那可能是很早以前的点击。
+  EXPECT(!flow.shift_press_seen());
+  EXPECT(flow.OnKeyUp(shift_up, ++t, ++now, /*mouse_used=*/true) == SU::kToggle);
+
   // Non-Shift key ups always pass.
   KeyStateInput a_up = Key('A');
   a_up.key_up = true;
   EXPECT(flow.OnKeyUp(a_up, ++t, ++now) == SU::kPass);
 }
 
-// 空闲时的 Ctrl/Alt 组合键（issue #8）：不在 TIP 里猜 key_binder 绑了什么，先到的回调发给
+// Ctrl/Alt 组合键（issue #8）：不在 TIP 里猜 key_binder 绑了什么，先到的回调发给
 // Rime，按结果吞或放行；同一次按下的后一个回调只报告结果，不再发。
-void TestKeyFlowIdleChord() {
+void TestCoreConfig() {
+  EXPECT(IsCoreFileName(L"SuzuTipCore-0123456789ab.dll"));
+  for (const wchar_t* bad : {L"", L"SuzuTipCore-0123456789AB.dll", L"SuzuTipCore-0123456789a.dll", L"SuzuTipCore-0123456789abc.dll",
+                             L"..\\SuzuTipCore-0123456789ab.dll", L"SuzuTipCore-..\\..\\evil.dll", L"SuzuTipCore-0123456789ab.exe"}) {
+    EXPECT(!IsCoreFileName(bad));
+  }
+  const CoreConfig c = ParseCoreConfig(
+      "current=SuzuTipCore-0123456789ab.dll\r\nprevious=SuzuTipCore-ba9876543210.dll\r\nfuture=1\r\nhot_switch=1\r\n");
+  EXPECT(c.current == L"SuzuTipCore-0123456789ab.dll" && c.previous == L"SuzuTipCore-ba9876543210.dll" && c.hot_switch);
+  const CoreConfig d = ParseCoreConfig("current=C:\\evil.dll\nhot_switch=0");
+  EXPECT(d.current.empty() && d.previous.empty() && !d.hot_switch);
+  EXPECT(ParseCoreConfig("").current.empty());
+}
+
+void TestKeyFlowRefusedChord() {
+  using RC = KeyFlow::RefusedChord;
+  for (const uint32_t vk : {uint32_t{'A'}, uint32_t{'V'}, uint32_t{'X'}, uint32_t{'Y'}, uint32_t{VK_HOME}, uint32_t{VK_END}}) {
+    EXPECT(KeyFlow::OnRefusedChord(Key(vk, false, true)) == RC::kCancelThenPass);
+    EXPECT(KeyFlow::OnRefusedChord(Key(vk)) == RC::kKeep);
+  }
+  EXPECT(KeyFlow::OnRefusedChord(Key('Z', false, true)) == RC::kCancelOnly);
+  EXPECT(KeyFlow::OnRefusedChord(Key('Z', true, true)) == RC::kCancelThenPass);  // 重做
+  EXPECT(KeyFlow::OnRefusedChord(Key('C', false, true)) == RC::kKeep);
+  EXPECT(KeyFlow::OnRefusedChord(Key('S', false, true)) == RC::kKeep);
+  KeyStateInput altgr_a = Key('A', false, true);
+  altgr_a.alt = true;
+  EXPECT(KeyFlow::OnRefusedChord(altgr_a) == RC::kKeep);
+}
+
+void TestKeyFlowChord() {
   using CD = KeyFlow::ChordDown;
   // Ctrl+Shift+3 在美式布局下是 '#' 加 Shift|Control，对应 key_binder 的 Control+Shift+numbersign。
   const KeyStateInput ctrl_shift_3 = Key('3', true, true);
@@ -304,10 +353,10 @@ void TestKeyFlowIdleChord() {
     flow.OnSnapshot(false, ascii);
     // 纯预测仍不声明吞掉：是否吞由 Rime 的实际结果决定。
     EXPECT(!flow.TestKeyDown(ctrl_shift_3, t3));
-    EXPECT(flow.IsIdleChord(ctrl_shift_3, t3));
-    EXPECT(flow.IsIdleChord(ctrl_grave, tg));
+    EXPECT(flow.IsChord(ctrl_shift_3, t3));
+    EXPECT(flow.IsChord(ctrl_grave, tg));
     const KeyStateInput ctrl_c = Key('C', false, true);
-    EXPECT(flow.IsIdleChord(ctrl_c, TranslateVirtualKey(ctrl_c)));
+    EXPECT(flow.IsChord(ctrl_c, TranslateVirtualKey(ctrl_c)));
 
     // OnTestKeyDown 先到：发给 Rime；Rime 处理了（切换中英标点）。
     EXPECT(flow.OnChordDown(ctrl_shift_3, t3, 100, 10000) == CD::kSend);
@@ -321,9 +370,8 @@ void TestKeyFlowIdleChord() {
     flow.OnSnapshot(true, ascii);
     EXPECT(flow.OnChordDown(ctrl_grave, tg, 200, 10201) == CD::kDone);
     EXPECT(flow.chord_eaten());
-    // 组字中不走这条路，由 TestKeyDown 照旧声明吞掉。
-    EXPECT(!flow.IsIdleChord(ctrl_grave, tg));
-    EXPECT(flow.OnChordDown(ctrl_grave, tg, 300, 10300) == CD::kNone);
+    // 组字中同样先问 Rime，不预先声明吞掉。
+    EXPECT(flow.OnChordDown(ctrl_grave, tg, 300, 10300) == CD::kSend);
     flow.OnSnapshot(false, ascii);
 
     // Ctrl+C：Rime 拒绝，交给应用；后一个回调也不吞。
@@ -352,7 +400,7 @@ void TestKeyFlowIdleChord() {
     const KeyStateInput f4 = Key(VK_F4);
     const TranslatedKey tf4 = TranslateVirtualKey(f4);
     EXPECT(tf4.valid && tf4.keycode == 0xFFC1 && tf4.modifiers == 0);
-    EXPECT(flow.IsIdleChord(f4, tf4));
+    EXPECT(flow.IsChord(f4, tf4));
     EXPECT(flow.OnChordDown(f4, tf4, 504, 10504) == CD::kSend);
     KeyStateInput ctrl_f5 = Key(VK_F5, false, true);
     EXPECT(TranslateVirtualKey(ctrl_f5).keycode == 0xFFC2);
@@ -418,6 +466,7 @@ struct FakeServer {
   std::atomic<int> key_mode{static_cast<int>(FakeKeyMode::kSnapshot)};
   std::atomic<int> connections{0};
   std::atomic<bool> activate_ascii{false};   // 新会话 Activate 回报的中英文状态
+  std::atomic<bool> english_prefs{false};      // 快照带上两个英文状态开关
   std::atomic<int> command_error{0};          // 非 0 时 Command 回这个错误码
   std::atomic<uint64_t> caps{suzu::win::protocol::kCapPing | suzu::win::protocol::kCapInputSession};
   std::mutex log_mu;
@@ -477,12 +526,14 @@ struct FakeServer {
         s.session_id = req.session_id;
         s.focus_gen = req.focus_gen;
         s.ascii_mode = activate_ascii.load();
+        s.english_focus_hint = s.english_idle_revert = english_prefs.load();
         EncodeSnapshotResponse(s, out);
         conn.SendFrame(static_cast<uint16_t>(MessageType::kSnapshotResponse), f.header.request_id, out, 1000);
       } else if (type == MessageType::kProcessKeyRequest) {
         ProcessKeyRequest req;
         DecodeProcessKeyRequest(f.payload, req);
-        Log(req.host_edit != 0 ? "key+edit:" + std::to_string(req.host_edit) : std::string("key"));
+        Log((req.host_edit != 0 ? "key+edit:" + std::to_string(req.host_edit) : std::string("key")) +
+            (req.late_ms != 0 ? "+late:" + std::to_string(req.late_ms) : std::string()));
         const auto mode = static_cast<FakeKeyMode>(key_mode.load());
         if (mode == FakeKeyMode::kStall) {
           continue;  // never answer
@@ -519,6 +570,11 @@ struct FakeServer {
         SetHostContextRequest req;
         DecodeSetHostContextRequest(f.payload, req);
         Log("ctx:" + req.text_before_cursor);
+        conn.SendFrame(static_cast<uint16_t>(MessageType::kAckResponse), f.header.request_id, out, 1000);
+      } else if (type == MessageType::kCommitResultRequest) {
+        CommitResultRequest req;
+        DecodeCommitResultRequest(f.payload, req);
+        Log("commit:" + std::to_string(req.commit_id) + (req.ok ? ":ok" : ":failed"));
         conn.SendFrame(static_cast<uint16_t>(MessageType::kAckResponse), f.header.request_id, out, 1000);
       } else if (type == MessageType::kDestroySessionRequest) {
         return;
@@ -645,6 +701,28 @@ void TestCursorSwapHelpers() {
   // 孤立的代理项换成 U+FFFD，不崩。
   EXPECT(suzu::win::tip::ToScalars(std::wstring(L"\xDC00")).front() == 0xFFFD);
   EXPECT(suzu::win::tip::IsHan(0x4F60) && !suzu::win::tip::IsHan('a') && !suzu::win::tip::IsHan(0x3042));
+}
+
+// 服务没起来时一直在打字（装机、重启服务），服务一起来就要能接上，不能等拉长了的重试间隔。
+void TestClientReconnectsSoonAfterServerStarts() {
+  const std::wstring pipe =
+      L"\\\\.\\pipe\\Suzu.TipUnitTest." + std::to_wstring(GetCurrentProcessId()) + L".late";
+  IpcSessionClient client(pipe);
+  suzu::win::protocol::SnapshotResponse snap;
+  const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
+  while (std::chrono::steady_clock::now() < until) {
+    EXPECT(!client.ProcessKey('a', 0, snap));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  FakeServer fake(pipe);
+  const auto t0 = std::chrono::steady_clock::now();
+  long long ms = 0;
+  while (!client.ProcessKey('a', 0, snap) && ms < 5000) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+  }
+  std::cout << "reconnected " << ms << " ms after the server started\n";
+  EXPECT(ms < 600);
 }
 
 void TestClientBackoffAndFocusGeneration() {
@@ -789,20 +867,127 @@ void TestClientHostEditFailureKeepsPending() {
          log[1] == "ctx:后读到的");
 }
 
+// 上屏失败：先于下一个请求送到（核心把下一次操作视为上屏成功），只报一次；
+// 切焦点、断开也先报。旧服务不认这条消息，不发。
+void TestClientReportsCommitFailure() {
+  using namespace suzu::win::protocol;
+  using Log = std::vector<std::string>;
+  const std::wstring pipe =
+      L"\\\\.\\pipe\\Suzu.TipUnitTest." + std::to_wstring(GetCurrentProcessId()) + L".commit";
+  FakeServer fake(pipe);
+  fake.caps = kCapPing | kCapInputSession | kCapKeyHostEdit | kCapPageCommit;
+  SnapshotResponse snap;
+  {
+    IpcSessionClient client(pipe);
+    EXPECT(client.Activate("notepad.exe", false, snap));
+    client.NoteCommitFailed(0);  // 旧引擎没有提交号
+    EXPECT(client.ProcessKey('a', 0, snap));
+    EXPECT(fake.TakeLog() == Log{"key"});
+    client.NoteCommitFailed(5);
+    EXPECT(client.ProcessKey('a', 0, snap) && client.ProcessKey('b', 0, snap));
+    EXPECT((fake.TakeLog() == Log{"commit:5:failed", "key", "key"}));
+    client.NoteCommitFailed(6);
+    EXPECT(client.SetHostContext(0, false, "上文"));
+    EXPECT((fake.TakeLog() == Log{"commit:6:failed", "ctx:上文"}));
+    client.NoteCommitFailed(7);
+    client.NoteHostEdit(1);
+    client.FlushPending();
+    EXPECT((fake.TakeLog() == Log{"commit:7:failed", "cmd:1"}));
+    client.NoteCommitFailed(8);
+    client.AdvanceFocusGeneration();
+    EXPECT(client.Activate("notepad.exe", false, snap));
+    EXPECT(fake.TakeLog() == Log{"commit:8:failed"});
+    client.NoteCommitFailed(9);
+    client.Disconnect();
+    EXPECT(fake.TakeLog() == Log{"commit:9:failed"});
+  }
+  fake.caps = kCapPing | kCapInputSession;
+  IpcSessionClient client(pipe);
+  EXPECT(client.Activate("notepad.exe", false, snap));
+  client.NoteCommitFailed(5);
+  EXPECT(client.ProcessKey('a', 0, snap));
+  EXPECT(fake.TakeLog() == Log{"key"});
+}
+
+// 两个英文状态开关随快照带来，关着时为 false；专用命令不带宿主编辑
+void TestClientEnglishPrefs() {
+  using Log = std::vector<std::string>;
+  const std::wstring pipe =
+      L"\\\\.\\pipe\\Suzu.TipUnitTest." + std::to_wstring(GetCurrentProcessId()) + L".english";
+  FakeServer fake(pipe);
+  suzu::win::protocol::SnapshotResponse snap;
+  IpcSessionClient client(pipe);
+  EXPECT(client.Activate("notepad.exe", false, snap));
+  EXPECT(!client.english_focus_hint() && !client.english_idle_revert());
+  fake.english_prefs = true;
+  EXPECT(client.Activate("notepad.exe", false, snap));
+  EXPECT(client.english_focus_hint() && client.english_idle_revert());
+  fake.TakeLog();
+  client.NoteHostEdit(1);
+  EXPECT(client.NoteEnglishKey(700, snap) && client.HasPendingEdit());
+  EXPECT(fake.TakeLog() == Log{"cmd:700"});
+}
+
+// 前一键还没处理完就按下的才算晚到；时间按 GetTickCount 回绕也要对。
+void TestKeyLag() {
+  for (const uint32_t base : {1000u, 0xFFFFFF80u}) {
+    suzu::win::tip::KeyLag lag;
+    EXPECT(lag.Begin(base, base + 30) == 0);           // 第一键：没有前一键
+    EXPECT(lag.End(base + 230) == 200);                // 等了模型 200 ms
+    EXPECT(lag.Begin(base + 100, base + 231) == 131);  // 等待期间按下的
+    lag.End(base + 240);
+    EXPECT(lag.Begin(base + 300, base + 380) == 0);    // 空闲时按下，应用自己慢，不算排队
+    lag.End(base + 390);
+    lag.Busy(base + 500, base + 700);                  // 停手后的补排
+    EXPECT(lag.Begin(base + 600, base + 700) == 100);
+  }
+  // 宿主转发的按键消息时间一直不变：不拿它算，只看上一键处理得久、刚完就到
+  suzu::win::tip::KeyLag stale;
+  stale.Begin(10, 5000);
+  stale.End(5010);
+  EXPECT(stale.Begin(10, 5011) == 0);
+  stale.End(5200);
+  EXPECT(stale.Begin(10, 5201) == 50);
+}
+
+// 晚到时间随按键送出；旧服务不认，不发。
+void TestClientSendsLateness() {
+  using namespace suzu::win::protocol;
+  using Log = std::vector<std::string>;
+  const std::wstring pipe =
+      L"\\\\.\\pipe\\Suzu.TipUnitTest." + std::to_wstring(GetCurrentProcessId()) + L".late";
+  FakeServer fake(pipe);
+  SnapshotResponse snap;
+  {
+    IpcSessionClient client(pipe);
+    EXPECT(client.ProcessKey('a', 0, snap, 90) && !client.CanCatchUp());
+    EXPECT(fake.TakeLog() == Log{"key"});
+  }
+  fake.caps = kCapPing | kCapInputSession | kCapKeyHostEdit | kCapCatchUp;
+  IpcSessionClient client(pipe);
+  EXPECT(client.ProcessKey('a', 0, snap, 90) && client.CanCatchUp());
+  EXPECT(fake.TakeLog() == Log{"key+late:90"});
+}
+
 int main() {
+  TestKeyLag();
+  TestClientSendsLateness();
   TestKeyTranslator();
   TestKeyFlowTestIsPure();
   TestKeyFlowModifiersAreNeverEaten();
   TestKeyFlowCapsDown();
   TestKeyFlowCapsResync();
   TestKeyFlowShiftTap();
-  TestKeyFlowIdleChord();
+  TestCoreConfig();
+  TestKeyFlowRefusedChord();
+  TestKeyFlowChord();
   TestHostCapabilitiesByToken();
   TestToastAnchor();
   TestCursorSwapHelpers();
   TestPreeditCaretIsUtf16();
   TestKeyFlowCompositionTerminated();
   TestLayoutTranslationFallback();
+  TestClientReconnectsSoonAfterServerStarts();
   TestClientBackoffAndFocusGeneration();
   TestClientRestoreWithoutKey();
   TestClientDetectsDeadServerWithoutKey();
@@ -812,6 +997,8 @@ int main() {
   TestClientHostEditDropsOlderContext();
   TestClientHostEditFailureKeepsPending();
   TestClientHostEditRidesOnKey();
+  TestClientReportsCommitFailure();
+  TestClientEnglishPrefs();
 
   if (g_failures > 0) {
     std::cerr << g_failures << " TIP unit test(s) failed.\n";

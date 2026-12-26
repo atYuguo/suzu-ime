@@ -301,21 +301,19 @@ public static class PleromaDownloads
         IModelDownloadService downloader, PleromaModel m, string libraryDir,
         IProgress<double>? progress, CancellationToken cancellationToken)
     {
-        if (!ModelDownloadService.IsSafeFileName(m.File) || !ModelDownloadService.IsSafeFileName(m.Vocab))
+        if (!ModelDownloadService.IsSafeFileName(m.Vocab) || string.Equals(m.File, m.Vocab, StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException("模型库清单里的文件名不合法，已拒绝下载。");
         }
         ModelCatalogItem item = ToCatalogItem(m);
+        ModelDownloadService.ValidateDownload(item);
         var (modelPath, vocabPath) = await downloader.DownloadAiModelAsync(item, progress, cancellationToken);
         try
         {
-            if (m.Sha256.Length > 0 && !string.Equals(await Sha256Async(modelPath), m.Sha256, StringComparison.OrdinalIgnoreCase))
+            if (!await MatchesAsync(modelPath, m.SizeBytes, m.Sha256, cancellationToken) ||
+                !await MatchesAsync(vocabPath, m.VocabSizeBytes, m.VocabSha256, cancellationToken))
             {
-                throw new InvalidOperationException("文件校验失败。请重新下载。");
-            }
-            if (m.VocabSha256.Length > 0 && !string.Equals(await Sha256Async(vocabPath), m.VocabSha256, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException("词表校验失败。请重新下载。");
+                throw new InvalidDataException("模型或词表的大小、SHA-256 与名录不符，已拒绝安装。");
             }
             Directory.CreateDirectory(libraryDir);
             string vocabDst = Path.Combine(libraryDir, m.Vocab);
@@ -323,8 +321,7 @@ public static class PleromaDownloads
             {
                 File.Move(vocabPath, vocabDst);
             }
-            else if (m.VocabSha256.Length > 0 &&
-                     !string.Equals(await Sha256Async(vocabDst), m.VocabSha256, StringComparison.OrdinalIgnoreCase))
+            else if (!await MatchesAsync(vocabDst, m.VocabSizeBytes, m.VocabSha256, cancellationToken))
             {
                 // 已在的共享词表校验不通过（核心此时显示为需下载）：换上这份校验过的
                 File.Move(vocabPath, vocabDst, overwrite: true);
@@ -343,16 +340,55 @@ public static class PleromaDownloads
         }
     }
 
+    /// <summary>
+    /// 安装时用：补齐一个预设缺的模型并启用这个组合。已经下好的不重复下载，全部到位后才写选择。
+    /// report 收到（已下载字节，总字节），只算缺的部分。
+    /// </summary>
+    public static async Task InstallPresetAsync(
+        IPleromaService pleroma, IModelDownloadService downloader, string presetId,
+        Action<long, long>? report, CancellationToken cancellationToken)
+    {
+        PleromaLibrary library = await pleroma.LibraryAsync() ?? throw new InvalidOperationException("没有读到模型列表");
+        PleromaPreset preset = library.Presets.FirstOrDefault(p => p.Id == presetId)
+            ?? throw new InvalidOperationException($"模型列表里没有 {presetId}");
+        List<PleromaModel> missing = new[] { preset.A, preset.B }
+            .Select(id => library.Models.FirstOrDefault(m => m.Id == id)
+                ?? throw new InvalidOperationException($"模型列表里没有 {id}"))
+            .Where(m => !m.Available).ToList();
+
+        long total = missing.Sum(TotalBytes), done = 0;
+        foreach (PleromaModel m in missing)
+        {
+            long start = done, size = TotalBytes(m);
+            var progress = new Progress<double>(p => report?.Invoke(start + (long)(p * size), total));
+            await InstallAsync(downloader, m, library.Dir, progress, cancellationToken);
+            done += size;
+        }
+
+        PleromaWriteResult written = await pleroma.WriteAsync(new Dictionary<string, object>
+        {
+            ["enabled"] = true, ["mode"] = "fused",
+            ["id_a"] = preset.A, ["id_b"] = preset.B, ["weight_a"] = preset.WeightA,
+        });
+        if (!written.Ok)
+        {
+            throw new InvalidOperationException(written.Message ?? written.Errors.Values.FirstOrDefault() ?? "没能启用模型");
+        }
+    }
+
+    private static long TotalBytes(PleromaModel m) => m.SizeBytes + m.VocabSizeBytes;
+
     /// <summary>交给下载器的条目（与“模型”页同一套下载、暂存与续传）。</summary>
     public static ModelCatalogItem ToCatalogItem(PleromaModel m) =>
         new(m.Id, m.Title, m.File, m.SizeBytes, false, false, m.Repo, m.Revision,
             VocabSizeBytes: m.VocabSizeBytes, VocabFile: m.VocabRemote, Sha256: m.Sha256, VocabSha256: m.VocabSha256);
 
-    private static async Task<string> Sha256Async(string path)
+    private static async Task<bool> MatchesAsync(string path, long size, string sha256, CancellationToken ct)
     {
         await using FileStream fs = File.OpenRead(path);
-        byte[] hash = await System.Security.Cryptography.SHA256.HashDataAsync(fs);
-        return Convert.ToHexString(hash).ToLowerInvariant();
+        if (fs.Length != size) return false;
+        byte[] hash = await System.Security.Cryptography.SHA256.HashDataAsync(fs, ct);
+        return string.Equals(Convert.ToHexString(hash), sha256, StringComparison.OrdinalIgnoreCase);
     }
 }
 

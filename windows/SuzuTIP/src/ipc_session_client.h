@@ -45,9 +45,23 @@ class IpcSessionClient {
   // 会话是重建出来时取走一次：has_snapshot 为真表示补发 Activate 得到了服务端当前状态。
   bool TakeRebuilt(protocol::SnapshotResponse& out_snap, bool& has_snapshot) noexcept;
 
+  // late_ms：这个键晚到了多少毫秒（KeyLag）。旧服务不认，不发。
   bool ProcessKey(int32_t keycode,
                   int32_t modifiers,
-                  protocol::SnapshotResponse& out_snap);
+                  protocol::SnapshotResponse& out_snap,
+                  int32_t late_ms = 0);
+  // 停手后要一次补排（SUZU_CMD_REFRESH）。没有要补的时 handled 为 false。
+  bool RefreshCandidates(protocol::SnapshotResponse& out_snap);
+  // 服务认晚到时间和补排命令。
+  bool CanCatchUp() const noexcept { return (server_caps_ & protocol::kCapCatchUp) != 0; }
+
+  // 最近一次快照里的两个英文状态开关。旧服务不带，一直为 false。
+  bool english_focus_hint() const noexcept { return english_focus_hint_; }
+  bool english_idle_revert() const noexcept { return english_idle_revert_; }
+  // 停在英文时按了键，ms_ago 是已过去的毫秒数。回复里的 ascii_mode 是服务现在的状态。
+  bool NoteEnglishKey(uint32_t ms_ago, protocol::SnapshotResponse& out_snap);
+  // 焦点停在输入框里，问服务要不要提示“英”。
+  bool ClaimFocusHint(protocol::SnapshotResponse& out_snap);
 
   bool SendCommand(int32_t command,
                    int32_t arg,
@@ -57,6 +71,11 @@ class IpcSessionClient {
   // 有一次无法推算就整体记为无法推算。下一次按键、命令、推送上文或 FlushPending 时合成一条发出。
   // 新编辑让更早读到、还没发出的上文作废。
   void NoteHostEdit(int32_t kind);
+  // 宿主没能写入这次上屏的文字（snap.commit_id）。同样只记在内存里，可在编辑会话里调用：
+  // 核心把会话的下一次操作视为上屏成功，所以下一个请求（含切焦点、断开）发出前先回报。
+  void NoteCommitFailed(uint64_t commit_id) noexcept {
+    if (commit_id != 0) failed_commit_id_ = commit_id;
+  }
   // 编辑后读到的光标前文字，等 FlushPending 时推送（新的一次覆盖旧的）。
   void SetPendingHostContext(int32_t source, bool secure_input, std::string text_before_cursor);
   bool HasPending() const noexcept { return HasPendingEdit() || pending_context_; }
@@ -99,7 +118,7 @@ class IpcSessionClient {
   bool EnsureSession(uint64_t now_ms, bool reactivate = true);
   // host_edit 非 0 时随命令带上（kCapKeyHostEdit），收到回复才算送到。
   bool SendCommandNow(int32_t command, int32_t arg, protocol::SnapshotResponse& out_snap,
-                      int32_t host_edit = 0);
+                      int32_t host_edit = 0, uint32_t timeout_ms = 0);
   bool SetHostContextNow(int32_t source, bool secure_input, const std::string& text_before_cursor);
   // 记下的编辑合成一条发出。没有可发的或发出成功返回 true；失败时保留，不当作已同步。
   bool FlushPendingEdits();
@@ -112,7 +131,9 @@ class IpcSessionClient {
   // 编辑没送到：断线、会话失效、回复属于旧焦点时丢弃，服务忙等保留，下次再带。
   void KeepOrDropFailedEdits();
   void DropPending() noexcept;
+  void FlushCommitFailure();
   bool SendActivate(protocol::SnapshotResponse& out_snap);
+  void NoteEnglishPrefs(const protocol::SnapshotResponse& snap) noexcept;
   void HandleTransportFailure(uint64_t now_ms);
   uint32_t NextRequestId();
   static uint64_t NowMs() noexcept;
@@ -120,6 +141,8 @@ class IpcSessionClient {
   std::wstring pipe_override_;
   transport::PipeClient pipe_;
   std::string server_instance_id_;
+  bool english_focus_hint_ = false;
+  bool english_idle_revert_ = false;
   uint64_t server_caps_ = 0;  // 握手协商出的能力
   uint64_t session_id_ = 0;
   uint32_t focus_gen_ = 1;
@@ -141,6 +164,7 @@ class IpcSessionClient {
   int32_t pending_backspaces_ = 0;
   bool pending_delete_ = false;
   bool pending_unsure_ = false;
+  uint64_t failed_commit_id_ = 0;    // 还没回报的上屏失败，见 NoteCommitFailed
   bool host_edit_rejected_ = false;  // 服务不认这条命令（旧核心）：本连接不再发
   bool pending_context_ = false;
   int32_t pending_source_ = 0;

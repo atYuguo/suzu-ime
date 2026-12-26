@@ -1,17 +1,11 @@
 import AppKit
 import SwiftUI
 
-// MARK: - 状态与诊断
+// MARK: - 高级与诊断
 
 struct StatusView: View {
     @AppStorage(HardenedAccess.internetKey, store: HardenedAccess.preferences) private var internet = false
     @ObservedObject var store: SettingsStore
-
-    private static let dateFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return f
-    }()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -21,7 +15,7 @@ struct StatusView: View {
                 } header: {
                     Text("网络与隐私")
                 } footer: {
-                    Text("控制应用更新、模型、词库和在线画廊的新请求。局域网同步在“同步与迁移”中单独开启。")
+                    Text("控制应用更新、模型、词库和在线画廊的新请求。蓝牙同步在“同步与迁移”中单独开启。")
                 }
                 NetworkRoutesSection()
                     .disabled(!internet)
@@ -55,19 +49,9 @@ struct StatusView: View {
                         case nil: Text("尚无记录").foregroundStyle(.secondary)
                         }
                     }
-                    LabeledContent("AI 熔断状态") {
-                        Text(store.statusInfo.breakerTripped ? String(localized: "已熔断（可在输入法菜单恢复）") : String(localized: "正常"))
+                    LabeledContent("AI 排序") {
+                        Text(store.statusInfo.breakerTripped ? String(localized: "出错，已暂停（可在输入法菜单恢复）") : String(localized: "正常"))
                             .foregroundStyle(store.statusInfo.breakerTripped ? .orange : .green)
-                    }
-                    LabeledContent("最近部署时间") {
-                        if let builtAt = store.statusInfo.builtAt {
-                            Text(Self.dateFormatter.string(from: builtAt))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Text("尚未部署")
-                                .foregroundStyle(.secondary)
-                        }
                     }
                     LabeledContent("自定义候选映射") {
                         Text(String(localized: "\(store.statusInfo.emojiCount) 条"))
@@ -87,7 +71,19 @@ struct StatusView: View {
                     Text("包含输入设置、快捷键、候选映射和外观，不含词库、个人习惯和模型。可用于重装或换电脑。")
                 }
 
-                Section("快捷操作") {
+                Section("维护工具") {
+                    LabeledContent {
+                        HStack(spacing: 8) {
+                            if store.isRebuildingIndex {
+                                ProgressView().controlSize(.small)
+                            }
+                            Button("重建索引") { store.triggerRebuildIndex() }
+                                .disabled(store.isRebuildingIndex)
+                        }
+                    } label: {
+                        Text("词库索引")
+                        Text("保留已学词和设置。")
+                    }
                     HStack(spacing: 10) {
                         Button("打开数据目录") { NSWorkspace.shared.open(store.statusInfo.userDataDir) }
                         Button("打开日志目录") {
@@ -104,13 +100,21 @@ struct StatusView: View {
                 Button("刷新状态") { store.refreshStatus() }
                 Spacer()
                 Button("同步用户数据") { store.triggerSyncFromStatus() }
-                Button("重新部署") { store.triggerDeployFromStatus() }
-                    .buttonStyle(.borderedProminent)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
         }
         .onAppear { store.refreshStatus() }
+        .onReceive(DistributedNotificationCenter.default().publisher(
+            for: Notification.Name("izumiii.suzu.inputmethod.Suzu.updateFinished")
+        )) { _ in
+            store.finishIndexRebuild(failed: false)
+        }
+        .onReceive(DistributedNotificationCenter.default().publisher(
+            for: Notification.Name("izumiii.suzu.inputmethod.Suzu.updateFailed")
+        )) { _ in
+            store.finishIndexRebuild(failed: true)
+        }
         .appToastClearance(56)   // 底部按钮栏
     }
 }

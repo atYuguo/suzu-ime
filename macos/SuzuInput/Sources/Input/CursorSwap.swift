@@ -5,20 +5,41 @@ import InputMethodKit
 /// 光标换词专用的辅助功能线程。所有会话共用这一条线程，同一时刻最多一个跨进程辅助功能调用在等宿主回复；
 /// 订阅、通知回调、读取、替换都在这里，主线程从不同步等宿主
 final class AXWorker: CaretExecutor, @unchecked Sendable {
-    static let shared = AXWorker()
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var current: AXWorker?
+    static var shared: AXWorker {
+        lock.withLock {
+            if let current { return current }
+            let made = AXWorker()
+            current = made
+            return made
+        }
+    }
 
+    /// 结束这条线程。已经排队的工作先做完；停用前端时调用
+    static func stopShared() {
+        guard let worker = lock.withLock({ let w = current; current = nil; return w }) else { return }
+        worker.run {
+            worker.flag.stopped = true
+            CFRunLoopStop(worker.loop)
+        }
+    }
+
+    private final class Flag: @unchecked Sendable { var stopped = false }   // 只在这条线程上读写
+    private let flag = Flag()
     private let loop: CFRunLoop
 
     private init() {
         final class Box: @unchecked Sendable { var loop: CFRunLoop? }
         let box = Box()
         let ready = DispatchSemaphore(value: 0)
+        let flag = self.flag
         let thread = Thread {
             box.loop = CFRunLoopGetCurrent()
             // 没有输入源时运行循环会立即返回，添加一个端口，使运行循环持续等待
             RunLoop.current.add(NSMachPort(), forMode: .default)
             ready.signal()
-            RunLoop.current.run()
+            while !flag.stopped { _ = RunLoop.current.run(mode: .default, before: .distantFuture) }
         }
         thread.name = "suzu.caret-ax"
         thread.qualityOfService = .userInitiated
@@ -50,8 +71,11 @@ final class AXCaretSource: CaretSource {
     private var observer: AXObserver?
     private var focused: AXUIElement?
 
+    let wakesSlowly: Bool
+
     init(pid: pid_t) {
         self.pid = pid
+        wakesSlowly = CursorSwapper.isFirefox(NSRunningApplication(processIdentifier: pid)?.bundleIdentifier)
         app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, Self.timeout)
     }
@@ -68,6 +92,11 @@ final class AXCaretSource: CaretSource {
 
     func start() -> CaretProbe<Void> {
         guard AXIsProcessTrusted() else { return .none }
+        if wakesSlowly {
+            // Firefox 平时不开辅助功能，有程序查询应用的角色时才开；没开时焦点只能取到窗口
+            var role: CFTypeRef?
+            _ = AXUIElementCopyAttributeValue(app, kAXRoleAttribute as CFString, &role)
+        }
         if observer == nil {
             var created: AXObserver?
             let callback: AXObserverCallback = { _, element, notification, refcon in
@@ -180,6 +209,14 @@ final class AXCaretSource: CaretSource {
         return st == .success ? .value(()) : Self.miss(st)
     }
 
+    func canInsert() -> Bool {
+        // Firefox 自称可写，实际只插入、不删掉选中的原文
+        guard let focused, !wakesSlowly else { return false }
+        var settable = DarwinBoolean(false)
+        // 问不到时照旧直接写，由写入的结果说明
+        return AXUIElementIsAttributeSettable(focused, kAXSelectedTextAttribute as CFString, &settable) != .success || settable.boolValue
+    }
+
     func insert(_ text: String) -> CaretProbe<Void> {
         guard let focused, !IsSecureEventInputEnabled() else { return .none }
         let st = AXUIElementSetAttributeValue(focused, kAXSelectedTextAttribute as CFString, text as CFString)
@@ -235,9 +272,11 @@ final class CaretObserver {
     }
 
     /// 选词时同步调用：按键代次和截止时间从这一刻算起。done 在辅助功能线程上调用
-    func replace(epoch: UInt64, caret: Int, range: NSRange, original: String, with word: String,
-                 done: @escaping @Sendable (CaretTracker.ReplaceResult) -> Void = { _ in }) {
-        tracker.replace(epoch: epoch, caret: caret, range: range, original: original, with: word, done: done)
+    func replace(epoch: UInt64, caret: Int, range: NSRange, original: String, with word: String, typed: String?,
+                 commit: @escaping @MainActor @Sendable () -> Bool) {
+        tracker.replace(epoch: epoch, caret: caret, range: range, original: original, with: word, typed: typed, commit: { stillOwned, giveUp in
+            Task { @MainActor in if !stillOwned() || !commit() { giveUp() } }
+        })
     }
 
     /// 辅助功能的屏幕矩形（原点在主屏左上）换成 Cocoa 坐标（原点在主屏左下）
@@ -260,6 +299,7 @@ final class CursorSwapper {
         let originals: [String]              // 各候选替换掉的原文
         let epoch: UInt64                    // 读取时的焦点代次，替换时核对
         let anchor: NSRect?                  // 候选窗锚点（Cocoa 坐标）
+        let writable: Bool                   // 宿主能否直接写入选区；不能时选词按的键可能漏进宿主
     }
 
     private static let readBefore = 40
@@ -338,7 +378,7 @@ final class CursorSwapper {
                     // 核对光标没动，顺便取候选窗锚点；只用整次期限的剩余时间
                     let now = Self.nowMs()
                     guard now < deadline,
-                          case .placed(let rect) = await observer.place(
+                          case .placed(let rect, let writable) = await observer.place(
                               ticket: observer.extend(ticket, ms: min(Self.placeBudgetMs, Int(deadline - now))),
                               epoch: epoch, caret: caret),
                           self.token == current else { return }
@@ -353,7 +393,8 @@ final class CursorSwapper {
                         originals.append(String(String.UnicodeScalarView(scalars[o.start..<o.end])))
                     }
                     let offer = Offer(caret: caret, options: options, ranges: ranges, originals: originals,
-                                      epoch: epoch, anchor: rect.map { CaretObserver.cocoaRect($0) })
+                                      epoch: epoch, anchor: rect.map { CaretObserver.cocoaRect($0) },
+                                      writable: writable)
                     self.offer = offer
                     show(offer)
                 }
@@ -363,11 +404,11 @@ final class CursorSwapper {
 
     private static func nowMs() -> UInt64 { DispatchTime.now().uptimeNanoseconds / 1_000_000 }
 
-    /// 候选窗内容：替换范围不全相同时在注释里标出各自替换的原文
+    /// 候选窗内容：替换范围不全相同时在注释里写出各自替换的原文
     func page(_ offer: Offer) -> CandidatePage {
         let mixed = Set(offer.ranges.map { "\($0.location):\($0.length)" }).count > 1
         let rows = offer.options.indices.map { i in
-            CandidatePage.Row(text: offer.options[i].text, comment: mixed ? "替 \(offer.originals[i])" : nil,
+            CandidatePage.Row(text: offer.options[i].text, comment: mixed ? offer.originals[i] : nil,
                               label: "\(i + 1)")
         }
         return CandidatePage(rows: rows, highlighted: 0, number: 0, last: true)
@@ -375,15 +416,19 @@ final class CursorSwapper {
 
     /// 替换第 i 个候选。返回 true 只表示这次选择已处理，不表示宿主已经改动：
     /// 替换交给后台，在截止时间内核对按键代次、焦点、光标和原文后才写入，结果计入 CaretTracker 的计数
+    /// 宿主不让直接写入时由 commit 上屏，没能上屏时它返回 false
     @discardableResult
-    func choose(_ i: Int, observer: CaretObserver?) -> Bool {
+    func choose(_ i: Int, typed: String?, observer: CaretObserver?, commit: @escaping @MainActor @Sendable (String) -> Bool) -> Bool {
         guard let offer, i >= 0, i < offer.options.count else { return false }
         cancel()
         guard let observer else { return false }
+        let word = offer.options[i].text
         observer.replace(epoch: offer.epoch, caret: offer.caret, range: offer.ranges[i], original: offer.originals[i],
-                         with: offer.options[i].text)
+                         with: word, typed: offer.writable ? nil : typed) { commit(word) }
         return true
     }
+
+    nonisolated static func isFirefox(_ appID: String?) -> Bool { appID?.hasPrefix("org.mozilla.") == true }
 
     /// 终端：光标与文字不属于可编辑的文本框，替换没有意义，不做光标换词
     static func unsupported(_ appID: String?) -> Bool {

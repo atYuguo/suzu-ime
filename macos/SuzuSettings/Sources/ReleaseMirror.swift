@@ -45,7 +45,7 @@ enum ReleaseMirror {
 class DownloadRedirectPolicy: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest) async -> URLRequest? {
-        guard HardenedAccess.internet, !ReleaseMirror.isMirror(response.url) else { return nil }
+        guard HardenedAccess.internet, HardenedAccess.secureTarget(request.url), !ReleaseMirror.isMirror(response.url) else { return nil }
         return request
     }
 }

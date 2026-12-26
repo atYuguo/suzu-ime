@@ -139,8 +139,19 @@ public sealed partial class AppearanceViewModel
 
     // ---------------------------------------------------------------- 外观包
 
-    /// <summary>导入外观包前的外观，可以从菜单恢复。只在本次打开设置期间有效（与 Mac 相同）。</summary>
+    /// <summary>换主题前的样子，可以从菜单恢复。只在本次打开设置期间有效（与 Mac 相同）。</summary>
     private AppearanceSettings? _previous;
+
+    /// <summary>那时自制场景的内容（场景可能就地改过），以及用的是哪张卡片。</summary>
+    private string _previousScene = "";
+    private string? _previousTheme;
+
+    /// <summary>最近套用的主题原样。连着换几个主题看看时，<see cref="_previous"/> 仍是最后一次自己调过的样子。</summary>
+    private AppearanceSettings? _applied;
+    private string _appliedScene = "";
+
+    /// <summary>画廊视图模型，供绘境资源库列出并直接套用已安装的外观包。</summary>
+    public GalleryViewModel? Gallery { get; set; }
 
     /// <summary>外观页右上角“保存到方寸画廊”由组合根注入到画廊视图模型。</summary>
     public Func<string, string, Task>? SaveToGallery { get; set; }
@@ -153,21 +164,24 @@ public sealed partial class AppearanceViewModel
 
     public bool CanRestorePrevious => _previous != null;
 
+    /// <summary>画布上还是刚套用的主题，没再改过：这时撤销就是回到套用之前。</summary>
+    private bool CanUndoTheme => _previous != null && ToSettings() == _applied && SceneDraft.Text == _appliedScene;
+
     /// <summary>
     /// 导入外观包：图片写进 skins（换成本机新文件名），外观换成包里的，行为项和另一套基础样式保留本机的。
     /// 原来的图片不删，方便恢复上一次的外观。
     /// </summary>
     public async Task ImportThemeAsync(string zipPath)
     {
-        await ApplyPackageAsync(() => AppearanceArchive.ReadForInstall(zipPath), "导入失败", "已应用外观");
+        await ApplyPackageAsync(() => AppearanceArchive.ReadForInstall(zipPath), "导入失败", "已套用主题");
     }
 
     /// <summary>
     /// 应用方寸画廊里的一项外观：读画廊文件夹里的外观包，走与导入外观包相同的流程（展示图交服务端 skin.normalize）。
     /// 成功时返回应用后的外观（画廊据此标“当前使用”），失败或外观在读包期间被改动时返回 null（已提示）。
     /// </summary>
-    public Task<AppearanceSettings?> ApplyGalleryThemeAsync(GalleryThemeItem item) =>
-        ApplyPackageAsync(() => AppearanceArchive.ReadFolder(item.Folder), "应用失败", "已应用外观：" + item.Meta.Name);
+    public Task<AppearanceSettings?> ApplyGalleryThemeAsync(GalleryThemeItem item, string title = "已套用主题") =>
+        ApplyPackageAsync(() => AppearanceArchive.ReadFolder(item.Folder), "应用失败", title + "：" + item.Meta.Name);
 
     /// <summary>
     /// 把当前外观打成外观包文件表，供方寸画廊保存或覆盖（Mac ThemeArchive.snapshot）。外观页没读到外观、正在处理图片时返回 null。
@@ -178,11 +192,12 @@ public sealed partial class AppearanceViewModel
         if (!_loaded || SkinBusy || SkinsDir is not string skinsDir) return null;
         AppearanceSettings s = ToSettings();
         AppearanceColors colors = DisplayColors;
+        Func<PackagedScene?> scene = SceneToPackage();
         return await RunSkinJobAsync(async () =>
         {
             try
             {
-                Dictionary<string, byte[]> package = await Task.Run(() => AppearanceArchive.BuildPackage(s, colors, skinsDir, author));
+                Dictionary<string, byte[]> package = await Task.Run(() => AppearanceArchive.BuildPackage(s, colors, skinsDir, author, scene()));
                 return ((IReadOnlyDictionary<string, byte[]>)package, s);
             }
             catch (Exception ex) when (IsArchiveError(ex))
@@ -197,6 +212,7 @@ public sealed partial class AppearanceViewModel
     {
         if (!_loaded || SkinBusy || SkinsDir is not string skinsDir) return null;
         AppearanceSettings current = ToSettings();
+        string currentScene = SceneDraft.Text;
         return await RunSkinJobAsync(async () =>
         {
             AppearanceArchive.Contents contents;
@@ -211,7 +227,7 @@ public sealed partial class AppearanceViewModel
             }
             if (ToSettings() != current)
             {
-                Feedback.Show(FeedbackSeverity.Warning, failTitle, "当前外观已更改，请重新导入");
+                Feedback.Show(FeedbackSeverity.Warning, failTitle, "样式刚刚改过，请重试");
                 return null;
             }
             AppearanceSettings next = AppearanceFormat.AdoptOtherStyle(contents.Settings, current) with
@@ -223,6 +239,7 @@ public sealed partial class AppearanceViewModel
             // 展示图逐张交给服务端 skin.normalize 按用途缩放重编码（像素画挂件顺便生成 SVG），原图直接写入 skins（C4）
             Dictionary<string, object> flat = AppearanceFormat.ToFlat(next);
             var createdSkins = new List<string>();
+            string? createdScene = null;
             var normalizedByLocal = new Dictionary<string, string>();
             string tempDir = Path.Combine(Path.GetTempPath(), "suzu-theme-" + Guid.NewGuid().ToString("N"));
             try
@@ -243,7 +260,7 @@ public sealed partial class AppearanceViewModel
                         if (!res.Ok)
                         {
                             await _service.RemoveSkinsAsync(createdSkins);
-                            Feedback.Show(FeedbackSeverity.Error, failTitle, res.Error ?? "无法处理外观包中的图片");
+                            Feedback.Show(FeedbackSeverity.Error, failTitle, res.Error ?? "无法处理主题包中的图片");
                             return null;
                         }
                         Remember(res);
@@ -266,6 +283,13 @@ public sealed partial class AppearanceViewModel
                     createdSkins.Add(local);
                 }
 
+                if (contents.Scene is { } scene && UserDir is { } userDir)
+                {
+                    await FlushScenesAsync();   // 先写完手头的改动，下面按文件内容认同一个场景
+                    string sceneId = await Task.Run(() => ScenePackage.Install(userDir, scene, out createdScene));
+                    _droppedScenes.Remove(sceneId);   // 刚撤销掉、还没删的那份又用上了
+                    flat["scene_theme"] = sceneId;
+                }
                 next = AppearanceFormat.FromFlat(flat!);
             }
             catch (Exception ex) when (IsArchiveError(ex))
@@ -283,14 +307,21 @@ public sealed partial class AppearanceViewModel
             if (!ok)
             {
                 await _service.RemoveSkinsAsync(createdSkins);
+                if (createdScene != null) DeleteSceneFile(Path.GetFileNameWithoutExtension(createdScene));
                 Feedback.Show(FeedbackSeverity.Error, failTitle, error ?? "外观没有保存");
                 return null;
             }
-            _previous = current;
+            if (_previous == null || current != _applied || currentScene != _appliedScene)
+                (_previous, _previousScene, _previousTheme) = (current, currentScene, Gallery?.ActiveId);
             ApplySettings(next);
+            (_applied, _appliedScene) = (ToSettings(), SceneDraft.Text);
+            ResetHistory();
             OnPropertyChanged(nameof(CanRestorePrevious));
             await PruneSkinsAsync();
-            Feedback.Show(FeedbackSeverity.Success, successTitle, "");
+            AppearanceSettings? applied = _applied;
+            // 提示还在时又换了主题或恢复过，这个按钮就不再起作用
+            Feedback.Show(FeedbackSeverity.Success, successTitle, "", "撤销",
+                () => ReferenceEquals(applied, _applied) ? RestorePreviousAsync() : Task.CompletedTask);
             return (AppearanceSettings?)next;
         });
     }
@@ -338,12 +369,13 @@ public sealed partial class AppearanceViewModel
         if (!_loaded || SkinBusy || SkinsDir is not string skinsDir) return;
         AppearanceSettings s = ToSettings();
         AppearanceColors colors = DisplayColors;
+        Func<PackagedScene?> scene = SceneToPackage();
         await RunSkinJobAsync(async () =>
         {
             try
             {
-                await Task.Run(() => AppearanceArchive.Export(s, colors, skinsDir, zipPath));
-                Feedback.Show(FeedbackSeverity.Success, "外观已导出", Path.GetFileName(zipPath));
+                await Task.Run(() => AppearanceArchive.Export(s, colors, skinsDir, zipPath, scene: scene()));
+                Feedback.Show(FeedbackSeverity.Success, "主题包已导出", Path.GetFileName(zipPath));
                 return true;
             }
             catch (Exception ex) when (IsArchiveError(ex))
@@ -358,20 +390,29 @@ public sealed partial class AppearanceViewModel
     public async Task RestorePreviousAsync()
     {
         if (_previous is not AppearanceSettings previous || SkinBusy) return;
-        await RunSkinJobAsync(async () =>
+        string? theme = _previousTheme;
+        bool restored = await RunSkinJobAsync(async () =>
         {
+            string scene = previous.Extras.Text("scene_theme");
+            if (_previousScene.Length > 0)
+            {
+                _droppedScenes.Remove(scene);
+                _unsavedScenes[scene] = _previousScene;
+            }
             var (ok, error) = await SaveUnderGateAsync(previous);
             if (!ok)
             {
                 Feedback.Show(FeedbackSeverity.Error, "恢复失败", error ?? "外观没有保存");
                 return false;
             }
-            _previous = null;
+            _previous = _applied = null;
             ApplySettings(previous);
+            ResetHistory();
             OnPropertyChanged(nameof(CanRestorePrevious));
             await PruneSkinsAsync();
             return true;
         });
+        if (restored && Gallery is { } gallery) await gallery.ReturnedAsync(theme);
     }
 
     /// <summary>
@@ -429,7 +470,7 @@ public sealed partial class AppearanceViewModel
     private static string ArchiveMessage(Exception ex) => ex switch
     {
         AppearanceArchive.InvalidArchiveException => ex.Message,
-        System.IO.InvalidDataException or System.Text.Json.JsonException or FormatException => "请选择 Suzu 导出的外观 ZIP 文件",
+        System.IO.InvalidDataException or System.Text.Json.JsonException or FormatException => "请选择 Suzu 导出的主题包 ZIP 文件",
         FileNotFoundException => "找不到这个文件",
         _ => ex.Message,
     };

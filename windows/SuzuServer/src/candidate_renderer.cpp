@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <iterator>
 #include <string>
 
@@ -20,17 +21,10 @@ constexpr wchar_t kCandidateWndClass[] = L"SuzuWinCandidateRenderer";
 constexpr wchar_t kFontFamily[] = L"Microsoft YaHei UI";
 // 内置候选字体：安装目录 share\fonts\LXGWNeoXiHei.ttf（霞鹜新晰黑，IPA 字体许可）
 constexpr wchar_t kBundledFamily[] = L"LXGW Neo XiHei";
-// Sizes in pixels at 96 DPI; scaled by the anchor monitor's DPI.
-constexpr float kCommentGap = 4.0f;
-// 注释字号相对候选字的比例。Mac 候选字 17pt、注释 12pt（约 0.7）。
-constexpr float kCommentScale = 0.75f;
 constexpr float kRowGap = 6.0f;
-constexpr float kBadgeGap = 12.0f;
-// AI 标记正方形的边长，按字号的比例。Android 把标记放大到注释字号的 1.25 倍。
+// AI 标记正方形的边长，按字号的比例。
 constexpr float kMarkerSide = 0.74f;
 constexpr int kShadowSteps = 6;
-// 翻页箭头与两个箭头之间的距离
-constexpr float kPagerGap = 6.0f;
 constexpr float kMinWidth = 140.0f;
 constexpr float kMaxWidth = 960.0f;
 
@@ -45,9 +39,206 @@ bool EnsureWindowClassRegistered() {
   }();
   return atom != 0;
 }
+
+std::string WideToUtf8(const std::wstring& w) {
+  if (w.empty()) return {};
+  const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()),
+                                    nullptr, 0, nullptr, nullptr);
+  if (n <= 0) return {};
+  std::string out(static_cast<size_t>(n), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()),
+                      out.data(), n, nullptr, nullptr);
+  return out;
+}
+
+suzu::render::Rgba ToRgba(const D2D1_COLOR_F& c) noexcept {
+  auto clamp_u8 = [](float v) noexcept -> uint8_t {
+    return static_cast<uint8_t>(std::clamp(std::lround(v * 255.0f), 0L, 255L));
+  };
+  return suzu::render::Rgba{clamp_u8(c.r), clamp_u8(c.g), clamp_u8(c.b), clamp_u8(c.a)};
+}
+
+D2D1_COLOR_F ToD2D(suzu::render::Rgba c) noexcept {
+  return D2D1::ColorF(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, c.a / 255.0f);
+}
+
+suzu::render::Rgba HexToRgba(uint32_t rgba) noexcept {
+  return suzu::render::Rgba::FromHexRgba(rgba);
+}
+
+Palette ResolvePalette(const AppearanceConfig& ap, bool dark) noexcept {
+  Palette p = (ap.theme != ThemeMode::kCustom) ? BuiltinPalette(dark) : [&] {
+    Palette c{};
+    c.bg = Hex(ap.panel_bg);
+    c.hl_bg = Hex(ap.highlight_bg);
+    c.text = Hex(ap.text);
+    c.hl_fg = Hex(ap.highlight_text);
+    c.label = Hex(ap.label);
+    c.comment = Hex(ap.comment);
+    c.preedit = c.text;
+    c.marker = c.comment;
+    c.border = Mix(c.bg, c.text, 0.16f);
+    // AI 标志用高亮色；高亮背景太接近面板底色（浅色高亮块）时改用高亮文字色。
+    c.badge = std::fabs(Luma(c.hl_bg) - Luma(c.bg)) >=
+                      std::fabs(Luma(c.hl_fg) - Luma(c.bg))
+                  ? c.hl_bg
+                  : c.hl_fg;
+    return c;
+  }();
+  if (ap.has_ai_badge_color) {
+    p.badge = Hex(ap.ai_badge_color);
+  }
+  return p;
+}
+
+suzu::render::Appearance ToRenderAppearance(const AppearanceConfig& ap,
+                                            const Palette& pal,
+                                            float scale,
+                                            UINT work_width,
+                                            bool in_scene,
+                                            bool scene_colors) {
+  suzu::render::Appearance out = ap.own;
+  out.orientation = ap.vertical ? suzu::render::LayoutOrientation::kVertical
+                                : suzu::render::LayoutOrientation::kHorizontal;
+  out.font_size = std::clamp(ap.font_size, 12.0f, 24.0f);
+  out.label_font_size = std::clamp(ap.label_font_size, 9.0f, 24.0f);
+  out.font_weight = std::clamp(ap.font_weight, 100, 900);
+  out.label_weight = ap.LabelWeight();
+  out.highlight_weight = ap.HighlightWeight();
+  out.corner_radius = ap.corner_radius;
+  out.padding_x = ap.panel_padding_x;
+  out.padding_y = ap.panel_padding_y;
+  out.item_gap = ap.item_spacing;
+  out.row_gap = ap.vertical ? ap.item_spacing : kRowGap;
+  out.item_padding_x = ap.item_padding_x;
+  out.item_height = ap.item_height;
+  const float max_width = out.max_width > 0.0f ? out.max_width : kMaxWidth;
+  out.max_width = work_width ? std::min(max_width, static_cast<float>(work_width) * 0.9f / scale) : max_width;
+  out.min_width = std::min(out.min_width > 0.0f ? out.min_width : kMinWidth, out.max_width);
+  out.show_preedit = ap.show_preedit;
+  out.show_comment = ap.show_comment;
+  out.show_comment_text = ap.show_comment_text;
+  out.show_model_badge = ap.show_model_badge;
+  out.show_ai_badge = ap.show_ai_badge;
+  out.show_pager = ap.show_pagination;
+  out.vertical_pager_inline = true;
+  out.pager_prev = "\xE2\x80\xB9";  // ‹
+  out.pager_next = "\xE2\x80\xBA";  // ›
+  out.pager_font_size = ap.pager_font_size;
+  out.pager_weight = ap.pager_font_weight;
+  if (ap.pager_spacing >= 0.0f) {
+    // 与 Mac 一样：每个箭头占字号的 12/14 宽，两格之间留 pager_spacing
+    const float size = ap.pager_font_size > 0.0f ? ap.pager_font_size : out.label_font_size;
+    out.pager_cell_width = size * 12.0f / 14.0f;
+    out.pager_spacing = ap.pager_spacing;
+  }
+  out.badge_scale = ap.badge_scale;
+  out.badge_offset_x = ap.badge_offset_x;
+  out.badge_offset_y = ap.badge_offset_y;
+  out.shadow_mode = (ap.shadow_mode == ShadowMode::kNone)
+                        ? suzu::render::ShadowMode::kNone
+                        : (ap.shadow_mode == ShadowMode::kCustom
+                               ? suzu::render::ShadowMode::kCustom
+                               : suzu::render::ShadowMode::kSystem);
+  out.shadow = suzu::render::ShadowStyle{ap.shadow.radius, ap.shadow.spread,
+                                         ap.shadow.offset_x, ap.shadow.offset_y,
+                                         HexToRgba(ap.shadow.color)};
+  out.highlight_shadow = ap.highlight_shadow;
+  out.hl_shadow = suzu::render::ShadowStyle{ap.hl_shadow.radius, ap.hl_shadow.spread,
+                                            ap.hl_shadow.offset_x, ap.hl_shadow.offset_y,
+                                            HexToRgba(ap.hl_shadow.color)};
+  out.border_width = 0.0f;  // 面板四边描边与九宫格花边由薄后端 DrawPanelBorder / CandidateSkin 绘制
+  out.decorations_enabled = false;
+  out.palette.bg = ToRgba(pal.bg);
+  out.palette.border = ToRgba(pal.border);
+  out.palette.text = ToRgba(pal.text);
+  out.palette.preedit = ToRgba(pal.preedit);
+  out.palette.label = ToRgba(pal.label);
+  out.palette.comment = ToRgba(pal.comment);
+  out.palette.hl_bg = ToRgba(pal.hl_bg);
+  out.palette.hl_fg = ToRgba(pal.hl_fg);
+  out.palette.marker = ToRgba(pal.marker);
+  out.palette.badge = ToRgba(pal.badge);
+  if (ap.has_pager_color) out.palette.pager = HexToRgba(ap.pager_color);
+  // 场景有自己的拼音行和标记颜色；用场景配色时，选中时的几种颜色也按场景的
+  if (!in_scene && ap.has_preedit_color) out.palette.preedit = HexToRgba(ap.preedit_color);
+  if (!in_scene && ap.has_marker_color) out.palette.marker = HexToRgba(ap.marker_color);
+  if (in_scene && scene_colors) out.palette.hl_label = out.palette.hl_comment = out.palette.hl_marker = std::nullopt;
+  return out;
+}
+
+suzu::render::RenderPipelineConfig ToRenderPipeline(const AppearanceConfig& ap,
+                                                    const Palette& pal) {
+  suzu::render::RenderPipelineConfig pipe{};
+  if (ap.render_template == "pill") {
+    pipe.render_template.kind = suzu::render::RenderTemplateKind::kFloatingPill;
+  } else if (ap.render_template == "card_grid") {
+    pipe.render_template.kind = suzu::render::RenderTemplateKind::kCardGrid;
+  } else if (ap.render_template == "minimal_inline") {
+    pipe.render_template.kind = suzu::render::RenderTemplateKind::kMinimalInline;
+  }
+  if (ap.has_panel_gradient) {
+    suzu::render::MaterialSpec m{};
+    m.id = 1;
+    m.kind = suzu::render::MaterialKind::kLinearGradient;
+    m.primary_color = ToRgba(pal.bg);
+    m.secondary_color = HexToRgba(ap.panel_gradient_end);
+    m.angle_deg = ap.panel_gradient_angle;
+    pipe.materials.push_back(m);
+  }
+  if (ap.has_highlight_gradient) {
+    suzu::render::MaterialSpec m{};
+    m.id = 2;
+    m.kind = suzu::render::MaterialKind::kLinearGradient;
+    m.primary_color = ToRgba(pal.hl_bg);
+    m.secondary_color = HexToRgba(ap.highlight_gradient_end);
+    m.angle_deg = ap.highlight_gradient_angle;
+    pipe.materials.push_back(m);
+  }
+  return pipe;
+}
+
+// 底色比这亮时，玻璃高光换成浅色底的画法
+constexpr float kLightPanelLuma = 0.6f;
+
+ID2D1LinearGradientBrush* CreateLinearGradientBrush(
+    ID2D1RenderTarget* rt,
+    const D2D1_RECT_F& rect,
+    const suzu::render::MaterialSpec& mat,
+    float opacity) {
+  if (rt == nullptr) return nullptr;
+  D2D1_GRADIENT_STOP stops[2] = {
+      {0.0f, ToD2D(mat.primary_color)},
+      {1.0f, ToD2D(mat.secondary_color)},
+  };
+  ID2D1GradientStopCollection* col = nullptr;
+  if (FAILED(rt->CreateGradientStopCollection(stops, 2, &col)) || col == nullptr) {
+    return nullptr;
+  }
+  const float rad = mat.angle_deg * 3.14159265f / 180.0f;
+  const float cx = (rect.left + rect.right) * 0.5f;
+  const float cy = (rect.top + rect.bottom) * 0.5f;
+  const float hw = (rect.right - rect.left) * 0.5f;
+  const float hh = (rect.bottom - rect.top) * 0.5f;
+  const float dx = std::cos(rad) * hw;
+  const float dy = std::sin(rad) * hh;
+  ID2D1LinearGradientBrush* grad = nullptr;
+  const D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES props =
+      D2D1::LinearGradientBrushProperties(D2D1::Point2F(cx - dx, cy - dy),
+                                          D2D1::Point2F(cx + dx, cy + dy));
+  if (SUCCEEDED(rt->CreateLinearGradientBrush(props, col, &grad)) && grad != nullptr) {
+    grad->SetOpacity(opacity);
+  }
+  col->Release();
+  return grad;
+}
+
 }  // namespace
 
-CandidateRenderer::~CandidateRenderer() { Destroy(); }
+CandidateRenderer::~CandidateRenderer() {
+  Destroy();
+  shared_->scenes.Return(std::move(scene_canvas_));
+}
 
 bool CandidateRenderer::EnsureCreated() {
   if (d2d_ == nullptr) {
@@ -79,13 +270,11 @@ bool CandidateRenderer::EnsureTextFormat(UINT dpi) {
   const float desired_font = std::clamp(appearance_.font_size, 12.0f, 24.0f);
   if (!bundled_fonts_tried_) {
     bundled_fonts_tried_ = true;
-    bundled_fonts_ = LoadBundledFonts(dwrite_, GetModuleHandleW(nullptr));
+    bundled_fonts_ = LoadBundledFonts(dwrite_);
     if (bundled_fonts_ != nullptr && FAILED(dwrite_->GetSystemFontCollection(&system_fonts_))) {
       system_fonts_ = nullptr;
     }
   }
-  // 没选字体时用内置的霞鹜新晰黑；内置字体加载不了（旧系统、文件缺失）退回微软雅黑。
-  // 显式选了霞鹜新晰黑也走内置副本，系统里没装也能用。
   std::wstring family = appearance_.font_family;
   if (family.empty()) family = bundled_fonts_ != nullptr ? kBundledFamily : kFontFamily;
   IDWriteFontCollection* collection = family == kBundledFamily ? bundled_fonts_ : nullptr;
@@ -99,7 +288,6 @@ bool CandidateRenderer::EnsureTextFormat(UINT dpi) {
   ref_line_valid_ = false;
   ref_format_ = nullptr;
   scale_ = static_cast<float>(dpi) / 96.0f;
-  // 系统里没有这个字体时 DirectWrite 自动回退，不会失败。
   if (FAILED(dwrite_->CreateTextFormat(
           family.c_str(), collection, static_cast<DWRITE_FONT_WEIGHT>(weight),
           DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
@@ -116,150 +304,165 @@ bool CandidateRenderer::EnsureTextFormat(UINT dpi) {
   return true;
 }
 
-void CandidateRenderer::ReleaseRuns() {
-  for (auto& r : runs_) {
-    SafeRelease(r.layout);
+void CandidateRenderer::ReleaseTextCache() {
+  for (auto& e : text_cache_) {
+    SafeRelease(e.layout);
   }
-  runs_.clear();
-  has_highlight_ = false;
+  text_cache_.clear();
+  SafeRelease(toast_layout_);
 }
 
-IDWriteTextLayout* CandidateRenderer::MakeLayout(const std::wstring& text,
-                                               float& width,
-                                               float& height) {
-  width = 0;
-  height = 0;
+void CandidateRenderer::EnsureRefLineMetrics() {
+  if (ref_line_valid_ && ref_format_ == format_ && ref_scale_ == scale_ &&
+      ref_font_size_ == format_font_size_ && ref_font_weight_ == format_font_weight_) {
+    return;
+  }
+  ref_line_valid_ = false;
+  ref_format_ = format_;
+  ref_scale_ = scale_;
+  ref_font_size_ = format_font_size_;
+  ref_font_weight_ = format_font_weight_;
+  if (dwrite_ == nullptr || format_ == nullptr) return;
+  const wchar_t sample[] = L"\u5B57";
+  IDWriteTextLayout* ref = nullptr;
+  if (SUCCEEDED(dwrite_->CreateTextLayout(sample, 1, format_, 8192.0f, 1024.0f, &ref)) &&
+      ref != nullptr) {
+    DWRITE_LINE_METRICS lm{};
+    UINT32 count = 0;
+    if (SUCCEEDED(ref->GetLineMetrics(&lm, 1, &count)) && count > 0) {
+      ref_line_height_ = lm.height;
+      ref_line_baseline_ = lm.baseline;
+      ref_line_valid_ = true;
+    }
+    ref->Release();
+  }
+}
+
+IDWriteTextLayout* CandidateRenderer::BuildDWriteLayout(
+    const std::wstring& wide,
+    suzu::render::TextRole role,
+    float font_size_px,
+    int font_weight,
+    suzu::render::TextMetrics& out_metrics) {
+  out_metrics = {};
+  if (dwrite_ == nullptr || format_ == nullptr || wide.empty()) return nullptr;
   IDWriteTextLayout* layout = nullptr;
-  if (FAILED(dwrite_->CreateTextLayout(text.c_str(),
-                                       static_cast<UINT32>(text.size()),
+  if (FAILED(dwrite_->CreateTextLayout(wide.c_str(), static_cast<UINT32>(wide.size()),
                                        format_, 8192.0f, 1024.0f, &layout)) ||
       layout == nullptr) {
     return nullptr;
   }
-  ApplyEmojiFont(layout, text, format_bundled_ ? system_fonts_ : nullptr);
+  const DWRITE_TEXT_RANGE all{0, static_cast<UINT32>(wide.size())};
+  // 这种文字单独选了字体
+  bool bundled = format_bundled_;
+  if (const std::wstring& own = appearance_.role_fonts[static_cast<size_t>(role)]; !own.empty() && own != format_family_) {
+    const bool want_bundled = own == kBundledFamily && bundled_fonts_ != nullptr;
+    IDWriteFontCollection* fonts = want_bundled ? bundled_fonts_ : system_fonts_;
+    if (want_bundled != bundled && fonts != nullptr) {
+      layout->SetFontCollection(fonts, all);
+      bundled = want_bundled;
+    }
+    layout->SetFontFamilyName(own.c_str(), all);
+  }
+  ApplyEmojiFont(layout, wide, bundled ? system_fonts_ : nullptr);
+  if (font_size_px > 0.0f && std::fabs(font_size_px - format_->GetFontSize()) > 0.05f) {
+    layout->SetFontSize(font_size_px, all);
+  }
+  const int clamped_weight = std::clamp(font_weight, 100, 900);
+  if (clamped_weight != format_font_weight_) {
+    layout->SetFontWeight(static_cast<DWRITE_FONT_WEIGHT>(clamped_weight), all);
+  }
+
   DWRITE_TEXT_METRICS m{};
   if (SUCCEEDED(layout->GetMetrics(&m))) {
-    width = m.widthIncludingTrailingWhitespace;
-    height = m.height;
+    out_metrics.width = m.widthIncludingTrailingWhitespace;
+    out_metrics.height = m.height;
   }
-  return layout;
-}
-
-IDWriteTextLayout* CandidateRenderer::MakeCandidateLayout(
-    const std::wstring& label,
-    const std::wstring& text,
-    bool selected,
-    float& width,
-    float& height) {
-  width = 0;
-  height = 0;
-  const UINT32 label_len = static_cast<UINT32>(label.size());
-  const float label_size = std::clamp(appearance_.label_font_size, 9.0f, 24.0f);
-  const int label_weight = appearance_.LabelWeight();
-  const int highlight_weight = appearance_.HighlightWeight();
-  // 建一段“序号 + 文字”的排版，序号字号、字重与高亮字重照外观设置
-  auto build = [&](const std::wstring& body) -> IDWriteTextLayout* {
-    const std::wstring all = label + body;
-    IDWriteTextLayout* l = nullptr;
-    if (FAILED(dwrite_->CreateTextLayout(all.c_str(),
-                                         static_cast<UINT32>(all.size()),
-                                         format_, 8192.0f, 1024.0f, &l)) ||
-        l == nullptr) {
-      return nullptr;
-    }
-    ApplyEmojiFont(l, all, format_bundled_ ? system_fonts_ : nullptr);
-    if (label_len > 0 && label_size != format_font_size_) {
-      l->SetFontSize(label_size * scale_, DWRITE_TEXT_RANGE{0, label_len});
-    }
-    // 字重：整段先按候选文字（format_），序号、高亮词不同时再单独设
-    if (label_len > 0 && label_weight != format_font_weight_) {
-      l->SetFontWeight(static_cast<DWRITE_FONT_WEIGHT>(label_weight),
-                       DWRITE_TEXT_RANGE{0, label_len});
-    }
-    if (selected && !body.empty() && highlight_weight != format_font_weight_) {
-      l->SetFontWeight(static_cast<DWRITE_FONT_WEIGHT>(highlight_weight),
-                       DWRITE_TEXT_RANGE{label_len, static_cast<UINT32>(body.size())});
-    }
-    return l;
-  };
-  IDWriteTextLayout* layout = build(text);
-  if (layout == nullptr) return nullptr;
-  DWRITE_TEXT_METRICS m{};
-  if (SUCCEEDED(layout->GetMetrics(&m))) {
-    width = m.widthIncludingTrailingWhitespace;
-    height = m.height;
-  }
-  // emoji（Segoe UI Emoji）和回退字体的行高比主字体大，会把这一格撑高、文字下移。
-  // 按字体/字号/字重/缩放缓存“序号 + 汉字”的参考行高，避免每次按键为每个候选多建一次排版。
-  if (!ref_line_valid_ || ref_format_ != format_ || ref_scale_ != scale_ ||
-      ref_label_size_ != label_size || ref_label_weight_ != label_weight ||
-      ref_font_size_ != format_font_size_ || ref_font_weight_ != format_font_weight_) {
-    ref_line_valid_ = false;
-    ref_format_ = format_;
-    ref_scale_ = scale_;
-    ref_label_size_ = label_size;
-    ref_label_weight_ = label_weight;
-    ref_font_size_ = format_font_size_;
-    ref_font_weight_ = format_font_weight_;
-    if (IDWriteTextLayout* ref = build(L"\u5B57")) {
-      DWRITE_LINE_METRICS lm{};
-      UINT32 count = 0;
-      if (SUCCEEDED(ref->GetLineMetrics(&lm, 1, &count)) && count > 0) {
-        ref_line_height_ = lm.height;
-        ref_line_baseline_ = lm.baseline;
-        ref_line_valid_ = true;
-      }
-      ref->Release();
+  // 候选字含 Emoji（Segoe UI Emoji）或回退字体时行高偏大，压齐到主字体参考行高，
+  // 再把真实基线交回 core/render 做整行统一基线对齐。
+  if (role == suzu::render::TextRole::kCandidate) {
+    EnsureRefLineMetrics();
+    // 选中文字可以单独设字号，参考行高按比例换算
+    const float base = format_->GetFontSize();
+    const float k = font_size_px > 0.0f && std::fabs(font_size_px - base) > 0.05f ? font_size_px / base : 1.0f;
+    if (ref_line_valid_ && out_metrics.height > ref_line_height_ * k + 0.5f &&
+        SUCCEEDED(layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM,
+                                         ref_line_height_ * k, ref_line_baseline_ * k)) &&
+        SUCCEEDED(layout->GetMetrics(&m))) {
+      out_metrics.width = m.widthIncludingTrailingWhitespace;
+      out_metrics.height = m.height;
     }
   }
-  if (ref_line_valid_ && height > ref_line_height_ + 0.5f &&
-      SUCCEEDED(layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM,
-                                       ref_line_height_, ref_line_baseline_)) &&
-      SUCCEEDED(layout->GetMetrics(&m))) {
-    width = m.widthIncludingTrailingWhitespace;
-    height = m.height;
-  }
-  return layout;
-}
-
-namespace {
-
-float FirstBaseline(IDWriteTextLayout* layout) {
   DWRITE_LINE_METRICS lm{};
   UINT32 count = 0;
-  if (layout != nullptr && SUCCEEDED(layout->GetLineMetrics(&lm, 1, &count)) &&
-      count > 0) {
-    return lm.baseline;
+  if (SUCCEEDED(layout->GetLineMetrics(&lm, 1, &count)) && count > 0) {
+    out_metrics.baseline = lm.baseline;
   }
-  return 0.0f;
+  return layout;
 }
 
-}  // namespace
+void CandidateRenderer::LiftPager(suzu::render::Appearance& ap) {
+  if (!ap.show_pager || ap.pager_font_size <= 0.0f) return;
+  // 箭头的中心比行的中心低多少（像素）
+  const auto drop = [&](float size, int weight) {
+    suzu::render::TextMetrics m{};
+    IDWriteTextLayout* layout =
+        BuildDWriteLayout(L"\u203A", suzu::render::TextRole::kPager, size * scale_, weight, m);
+    if (layout == nullptr) return 0.0f;
+    DWRITE_OVERHANG_METRICS ink{};
+    float d = 0.0f;
+    if (SUCCEEDED(layout->GetOverhangMetrics(&ink))) {
+      d = (layout->GetMaxHeight() + ink.bottom - ink.top - m.height) * 0.5f;
+    }
+    layout->Release();
+    return d;
+  };
+  const int weight = ap.pager_weight > 0 ? ap.pager_weight : ap.label_weight;
+  ap.pager_lift = (drop(ap.pager_font_size, weight) - drop(ap.label_font_size, ap.label_weight)) / scale_;
+}
 
-IDWriteTextLayout* CandidateRenderer::MakeCommentLayout(
-    const std::wstring& text,
-    IDWriteTextLayout* main_layout,
-    float& width,
-    float& height,
-    float& baseline_dy) {
-  baseline_dy = 0;
-  IDWriteTextLayout* layout = MakeLayout(text, width, height);
-  if (layout == nullptr || format_ == nullptr) {
-    return layout;
+suzu::render::TextMetrics CandidateRenderer::MeasureText(std::string_view utf8,
+                                                         suzu::render::TextRole role,
+                                                         float font_size_px,
+                                                         int font_weight) {
+  suzu::render::TextMetrics metrics{};
+  if (utf8.empty()) return metrics;
+  std::wstring wide;
+  transport::Utf8ToWide(std::string(utf8), wide);
+  IDWriteTextLayout* layout = BuildDWriteLayout(wide, role, font_size_px, font_weight, metrics);
+  if (layout != nullptr) {
+    CachedLayout entry{};
+    entry.utf8.assign(utf8.data(), utf8.size());
+    entry.role = role;
+    entry.font_size_px = font_size_px;
+    entry.font_weight = font_weight;
+    entry.layout = layout;
+    if (role == suzu::render::TextRole::kComment) {
+      entry.dim_ranges = FindDimMarkers(wide);
+    }
+    text_cache_.push_back(std::move(entry));
   }
-  const DWRITE_TEXT_RANGE all{0, static_cast<UINT32>(text.size())};
-  layout->SetFontSize(format_->GetFontSize() * kCommentScale, all);
-  DWRITE_TEXT_METRICS m{};
-  if (SUCCEEDED(layout->GetMetrics(&m))) {
-    width = m.widthIncludingTrailingWhitespace;
-    height = m.height;
+  return metrics;
+}
+
+const CandidateRenderer::CachedLayout* CandidateRenderer::FindOrCreateLayout(
+    std::string_view utf8,
+    suzu::render::TextRole role,
+    float font_size_px,
+    int font_weight) {
+  for (const CachedLayout& e : text_cache_) {
+    if (e.role == role && e.font_weight == font_weight &&
+        std::fabs(e.font_size_px - font_size_px) < 0.05f && e.utf8 == utf8) {
+      return &e;
+    }
   }
-  baseline_dy = std::max(0.0f, FirstBaseline(main_layout) - FirstBaseline(layout));
-  return layout;
+  MeasureText(utf8, role, font_size_px, font_weight);
+  return text_cache_.empty() ? nullptr : &text_cache_.back();
 }
 
 bool CandidateRenderer::Draw(render::Surface& surface, uint32_t request,
-                           render::Request options, const protocol::SnapshotResponse& snapshot) {
+                             render::Request options,
+                             const protocol::SnapshotResponse& snapshot) {
   surface_ = &surface;
   request_ = request;
   dpi_ = options.dpi;
@@ -268,6 +471,12 @@ bool CandidateRenderer::Draw(render::Surface& surface, uint32_t request,
   if (options.toast) ShowModeToast(options.toast == 2);
   else Update(snapshot);
   return published_;
+}
+
+void CandidateRenderer::CurrentBackgrounds(suzu::render::Rgba& panel, suzu::render::Rgba& selected) const {
+  const Palette pal = ResolvePalette(appearance_, dark_);
+  panel = ToRgba(pal.bg);
+  selected = ToRgba(pal.hl_bg);
 }
 
 void CandidateRenderer::Update(const protocol::SnapshotResponse& snapshot) {
@@ -280,226 +489,54 @@ void CandidateRenderer::Update(const protocol::SnapshotResponse& snapshot) {
     return;
   }
   RefreshDarkMode();
+  SyncScene(user_dir_);
   if (!EnsureTextFormat(dpi_)) return;
-  ReleaseRuns();
-  const float s = scale_;
-  const AppearanceConfig& ap = appearance_;
-  const float pad_x = ap.panel_padding_x * s;
-  const float pad_y = ap.panel_padding_y * s;
-  // 每个候选是一个“格子”：左右各留 item_padding_x 的一半，高至少 item_height，
-  // 高亮块填满格子；格子之间隔 item_spacing。与 Mac 的候选栏一致。
-  const float cell_pad = ap.item_padding_x * 0.5f * s;
-  const float spacing = ap.item_spacing * s;
-  const float min_cell_h = ap.item_height * s;
-  const float row_gap = kRowGap * s;
-  has_rows_ = !snapshot.candidates.empty();
+  ReleaseTextCache();
 
-  float width = (pad_x + cell_pad) * 2;
-  float y = pad_y;
+  const Palette pal = ResolvePalette(appearance_, dark_);
+  suzu::render::Appearance render_ap =
+      ToRenderAppearance(appearance_, pal, scale_, work_width_, scene_ != nullptr, SceneUsesOwnColors());
+  ApplyScene(render_ap);
+  LiftPager(render_ap);
+  palette_ = render_ap.palette;
 
-  // Row 1: preedit (aligned with candidate text), AI badge right-aligned.
-  // 外观里关掉“显示输入码”时整行（连同 AI 标识）都不画，宿主里的组字照常显示。
-  std::wstring preedit_w;
-  transport::Utf8ToWide(snapshot.preedit, preedit_w);
-  preedit_w = Ellipsize(preedit_w, kMaxPreeditUnits, /*keep_tail=*/true);
-  float badge_w = 0;
-  size_t badge_index = static_cast<size_t>(-1);
-  if (ap.show_preedit && !preedit_w.empty()) {
-    float pw = 0, ph = 0;
-    IDWriteTextLayout* pl = MakeLayout(preedit_w, pw, ph);
-    const float row_h = std::max(min_cell_h, ph);
-    const float ty = y + (row_h - ph) * 0.5f;
-    if (pl != nullptr) {
-      runs_.push_back(Run{pl, pad_x + cell_pad, ty, Role::kPreedit, false});
+  suzu::render::CandidateSnapshot render_snap{};
+  render_snap.highlighted = snapshot.highlighted;
+  render_snap.page_no = snapshot.page_no;
+  render_snap.is_last_page = snapshot.is_last_page;
+  render_snap.dark_mode = dark_;
+  render_snap.elapsed_s = AnimationElapsed();
+
+  if (appearance_.show_preedit && !snapshot.preedit.empty()) {
+    std::wstring preedit_w;
+    transport::Utf8ToWide(snapshot.preedit, preedit_w);
+    preedit_w = Ellipsize(preedit_w, kMaxPreeditUnits, /*keep_tail=*/true);
+    render_snap.preedit = WideToUtf8(preedit_w);
+    if (appearance_.show_ai_badge) {
+      render_snap.ai_badge = WideToUtf8(BuildAiBadgeText(snapshot.ai_state));
     }
-    float row_w = (pad_x + cell_pad) * 2 + pw;
-    const std::wstring badge = ap.show_ai_badge ? BuildAiBadgeText(snapshot.ai_state) : std::wstring{};
-    if (!badge.empty()) {
-      float bh = 0;
-      if (IDWriteTextLayout* l = MakeLayout(badge, badge_w, bh)) {
-        runs_.push_back(Run{l, pad_x + cell_pad + pw + kBadgeGap * s,
-                            y + (row_h - bh) * 0.5f, Role::kBadge, false});
-        badge_index = runs_.size() - 1;
-        row_w += kBadgeGap * s + badge_w;
-      }
-    }
-    width = std::max(width, row_w);
-    y += row_h + row_gap;
   }
 
-  // 放一个候选：格子左上角 (cell_x, cell_y)，返回格子的宽和高。
-  auto add_candidate = [&](size_t i, float cell_x, float cell_y, float& cell_w,
-                           float& cell_h) -> bool {
-    const auto& c = snapshot.candidates[i];
-    std::wstring label_w;
-    if (!c.label.empty()) {
-      transport::Utf8ToWide(c.label, label_w);
-    } else {
-      label_w = std::to_wstring(i + 1);
-    }
-    label_w += L". ";
+  render_snap.candidates.reserve(snapshot.candidates.size());
+  for (const auto& c : snapshot.candidates) {
     std::wstring text_w;
     transport::Utf8ToWide(c.text, text_w);
     text_w = Ellipsize(text_w, kMaxCandidateUnits, /*keep_tail=*/false);
-    const bool selected = static_cast<int32_t>(i) == snapshot.highlighted;
+    render_snap.candidates.push_back(
+        suzu::render::CandidateItem{c.label, WideToUtf8(text_w), c.comment});
+  }
+  has_rows_ = !render_snap.candidates.empty();
 
-    float mw = 0, mh = 0;
-    IDWriteTextLayout* main_l =
-        MakeCandidateLayout(label_w, text_w, selected, mw, mh);
-    if (main_l == nullptr) return false;
-    cell_h = std::max(min_cell_h, mh);
-    const float tx = cell_x + cell_pad;
-    const float ty = cell_y + (cell_h - mh) * 0.5f;
-    Run run{main_l, tx, ty, Role::kCandidate, selected};
-    run.label_len = static_cast<UINT32>(label_w.size());
-    runs_.push_back(std::move(run));
-    float item_w = mw;
-    if (ap.show_comment && !c.comment.empty()) {
-      std::wstring comment_w;
-      transport::Utf8ToWide(c.comment, comment_w);
-      // 文字注释（拼音等）在前，推理标识画成图形跟在后面，两者各有开关
-      const CommentParts parts = SplitComment(comment_w, ap);
-      float cw = 0, ch = 0, dy = 0;
-      if (!parts.text.empty()) {
-        if (IDWriteTextLayout* l =
-                MakeCommentLayout(parts.text, main_l, cw, ch, dy)) {
-          runs_.push_back(Run{l, tx + item_w + kCommentGap * s, ty + dy,
-                              Role::kComment, selected});
-          runs_.back().dim_ranges = FindDimMarkers(parts.text);
-          item_w += kCommentGap * s + cw;
-          cell_h = std::max(cell_h, (ty - cell_y) + dy + ch);
-        }
-      }
-      if (!parts.marks.empty()) {
-        const float mark_w = AddMarkerRuns(
-            parts.marks, tx + item_w + kCommentGap * s, ty, mh, selected);
-        if (mark_w >= 0) item_w += kCommentGap * s + mark_w;
-      }
-    }
-    cell_w = item_w + cell_pad * 2;
-    if (selected) {
-      has_highlight_ = true;
-      hl_left_ = cell_x;
-      hl_top_ = cell_y;
-      hl_right_ = cell_x + cell_w;
-      hl_bottom_ = cell_y + cell_h;
-    }
-    return true;
+  auto measurer = [this](std::string_view utf8, suzu::render::TextRole role,
+                         float font_size_px, int font_weight) {
+    return MeasureText(utf8, role, font_size_px, font_weight);
   };
-
-  // 翻页箭头：有上一页或下一页时显示，没有的那个方向画淡。
-  const bool show_pager = ap.show_pagination && !snapshot.candidates.empty() &&
-                          (snapshot.page_no > 0 || !snapshot.is_last_page);
-  size_t pager_first = static_cast<size_t>(-1);
-  float pager_w = 0, pager_h = 0;
-  if (show_pager) {
-    float w1 = 0, h1 = 0, w2 = 0, h2 = 0;
-    IDWriteTextLayout* prev = MakeLayout(L"‹", w1, h1);
-    IDWriteTextLayout* next = MakeLayout(L"›", w2, h2);
-    if (prev != nullptr && next != nullptr) {
-      pager_first = runs_.size();
-      Run a{prev, 0, 0, Role::kPager, false};
-      a.dim = snapshot.page_no == 0;
-      Run b{next, w1 + kPagerGap * s, 0, Role::kPager, false};
-      b.dim = snapshot.is_last_page;
-      runs_.push_back(std::move(a));
-      runs_.push_back(std::move(b));
-      pager_w = w1 + kPagerGap * s + w2;
-      pager_h = std::max(h1, h2);
-    } else {
-      SafeRelease(prev);
-      SafeRelease(next);
-    }
-  }
-  auto place_pager = [&](float x, float row_top, float row_h) {
-    if (pager_first >= runs_.size()) return;
-    const float ty = row_top + (row_h - pager_h) * 0.5f;
-    runs_[pager_first].x += x;
-    runs_[pager_first].y = ty;
-    runs_[pager_first + 1].x += x;
-    runs_[pager_first + 1].y = ty;
-  };
-
-  // Row 2+: candidates laid out horizontally or vertically per appearance.
-  if (!snapshot.candidates.empty()) {
-    if (!ap.vertical) {
-      float x = pad_x;
-      float row_top = y;
-      float row_h = 0;
-      // 一行放不下时换行，不让后面的候选跑到窗口或屏幕外面。
-      float max_row_w = kMaxWidth * s;
-      if (work_width_) max_row_w = std::min(max_row_w, work_width_ * 0.9f);
-      const float right_limit = max_row_w - pad_x;
-      for (size_t i = 0; i < snapshot.candidates.size(); ++i) {
-        const size_t first_run = runs_.size();
-        float cw = 0, ch = 0;
-        if (!add_candidate(i, x, row_top, cw, ch)) continue;
-        if (x > pad_x && x + cw > right_limit) {
-          // 换到下一行：把这个候选刚加的各段整体挪过去。
-          const float dx = pad_x - x;
-          const float dy = row_h + row_gap;
-          for (size_t k = first_run; k < runs_.size(); ++k) {
-            runs_[k].x += dx;
-            runs_[k].y += dy;
-          }
-          if (static_cast<int32_t>(i) == snapshot.highlighted && has_highlight_) {
-            hl_left_ += dx;
-            hl_right_ += dx;
-            hl_top_ += dy;
-            hl_bottom_ += dy;
-          }
-          width = std::max(width, x - spacing + pad_x);
-          x = pad_x;
-          row_top += dy;
-          row_h = 0;
-        }
-        row_h = std::max(row_h, ch);
-        x += cw + spacing;
-      }
-      float x_end = x - spacing;
-      if (show_pager && pager_first < runs_.size()) {
-        place_pager(x_end + spacing + cell_pad, row_top, row_h);
-        x_end += spacing + cell_pad * 2 + pager_w;
-      }
-      width = std::max(width, x_end + pad_x);
-      y = row_top + row_h;
-    } else {
-      float last_top = y, last_h = 0, last_w = 0;
-      for (size_t i = 0; i < snapshot.candidates.size(); ++i) {
-        float cw = 0, ch = 0;
-        if (!add_candidate(i, pad_x, y, cw, ch)) continue;
-        width = std::max(width, pad_x * 2 + cw);
-        last_top = y;
-        last_h = ch;
-        last_w = cw;
-        y += ch + spacing;
-      }
-      y -= spacing;
-      if (show_pager && pager_first < runs_.size()) {
-        // 竖排：箭头靠右放在最后一行，先留够宽度，最后再贴到右边。
-        width = std::max(width, pad_x * 2 + last_w + spacing + cell_pad * 2 + pager_w);
-        place_pager(0, last_top, last_h);
-      }
-    }
-  } else {
-    y -= row_gap;
-  }
-
-  width = std::clamp(width, kMinWidth * s, kMaxWidth * s);
-  if (ap.vertical && has_highlight_) {
-    hl_right_ = width - pad_x;
-  }
-  if (badge_index < runs_.size()) {
-    Run& b = runs_[badge_index];
-    b.x = std::max(b.x, width - pad_x - cell_pad - badge_w);
-  }
-  if (ap.vertical && pager_first < runs_.size()) {
-    const float px = width - pad_x - cell_pad - pager_w;
-    runs_[pager_first].x += px;
-    runs_[pager_first + 1].x += px;
-  }
-  width_ = static_cast<int>(std::ceil(width));
-  height_ = static_cast<int>(std::ceil(y + pad_y));
+  suzu::render::RenderPipelineConfig pipe = ToRenderPipeline(appearance_, pal);
+  if (scene_ != nullptr && scene_->has_layout_template) pipe.render_template.kind = scene_->layout_template;
+  const suzu::render::DisplayList& dl =
+      render_session_.Build(render_snap, render_ap, scale_, measurer, &pipe);
+  width_ = dl.panel_w;
+  height_ = dl.panel_h;
 
   UpdateCanvas();
   Render();
@@ -510,27 +547,48 @@ void CandidateRenderer::ShowModeToast(bool ascii_mode) {
   if (!EnsureCreated()) return;
   ReloadAppearanceIfNeeded();
   RefreshDarkMode();
+  SyncScene(user_dir_);
   if (!EnsureTextFormat(dpi_)) return;
-  ReleaseRuns();
+  ReleaseTextCache();
   toast_mode_ = true;
+  toast_chinese_ = !ascii_mode;
   const float s = scale_;
   const std::wstring label = ascii_mode ? L"英" : L"中";
-  float tw = 0, th = 0;
-  IDWriteTextLayout* l = MakeLayout(label, tw, th);
-  if (l == nullptr) {
+  suzu::render::TextMetrics tm{};
+  toast_layout_ = BuildDWriteLayout(label, suzu::render::TextRole::kPreedit,
+                                    format_->GetFontSize(), format_font_weight_, tm);
+  if (toast_layout_ == nullptr) {
     toast_mode_ = false;
     return;
   }
-
   const float pad_x = 12.0f * s;
   const float pad_y = 6.0f * s;
   has_rows_ = false;
-  const float box_w = std::max(tw + pad_x * 2, 36.0f * s);
-  const float box_h = std::max(th + pad_y * 2, 32.0f * s);
-  runs_.push_back(Run{l, (box_w - tw) * 0.5f, (box_h - th) * 0.5f,
-                      Role::kToast, !ascii_mode});
+  const float box_w = std::max(tm.width + pad_x * 2.0f, 36.0f * s);
+  const float box_h = std::max(tm.height + pad_y * 2.0f, 32.0f * s);
   width_ = static_cast<int>(std::ceil(box_w));
   height_ = static_cast<int>(std::ceil(box_h));
+  // 只有一个字，按笔画的实际范围居中：字体在字的上下留白不等，按行高居中会偏低
+  toast_x_ = (width_ - tm.width) * 0.5f;
+  toast_y_ = (height_ - tm.height) * 0.5f;
+  DWRITE_OVERHANG_METRICS ink{};
+  if (SUCCEEDED(toast_layout_->GetOverhangMetrics(&ink))) {
+    toast_x_ = (width_ - (toast_layout_->GetMaxWidth() + ink.right - ink.left)) * 0.5f;
+    toast_y_ = (height_ - (toast_layout_->GetMaxHeight() + ink.bottom - ink.top)) * 0.5f;
+  }
+  if (scene_ != nullptr) {
+    toast_list_ = {};
+    toast_list_.canvas_w = toast_list_.panel_w = width_;
+    toast_list_.canvas_h = toast_list_.panel_h = height_;
+    suzu::render::DrawCommand panel{};
+    // 没有整块面板的主题用选中框的样式
+    panel.selected = !scene_->panel.enabled;
+    panel.layer = panel.selected ? suzu::render::RenderLayer::kHighlight : suzu::render::RenderLayer::kPanelFill;
+    panel.rect = suzu::render::RectF{0, 0, static_cast<float>(width_), static_cast<float>(height_)};
+    panel.radius = std::min(std::clamp(appearance_.corner_radius, 0.0f, 16.0f) * s,
+                            std::min(panel.rect.right, panel.rect.bottom) * 0.5f);
+    toast_list_.commands.push_back(panel);
+  }
 
   UpdateCanvas();
   Render();
@@ -539,21 +597,19 @@ void CandidateRenderer::ShowModeToast(bool ascii_mode) {
 
 void CandidateRenderer::Destroy() {
   skin_.CancelAsync();
-  // 先销毁窗口（期间可能还会收到 WM_PAINT），再释放绘制资源。
   if (hwnd_ != nullptr) {
     HWND hwnd = hwnd_;
     hwnd_ = nullptr;
-    // 窗口过程不能再找回本对象：本对象可能马上被释放。
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
     if (GetWindowThreadProcessId(hwnd, nullptr) == GetCurrentThreadId()) {
       DestroyWindow(hwnd);
     } else {
-      // DestroyWindow 只能在创建窗口的线程上调用，交给那个线程。
       PostMessageW(hwnd, WM_CLOSE, 0, 0);
     }
   }
-  ReleaseRuns();
+  ReleaseTextCache();
   anim_timer_ = false;
+  anim_ms_ = 0;
   skin_.ReleaseDeviceResources();
   SafeRelease(rt_);
   ReleaseDib();
@@ -571,82 +627,24 @@ void CandidateRenderer::Destroy() {
 }
 
 void CandidateRenderer::RefreshDarkMode() noexcept {
-  // 注册表只在显示或更新时读，不在每次重绘时读。自定义配色不看深浅色。
   dark_ = appearance_.theme == ThemeMode::kDark ||
           (appearance_.theme == ThemeMode::kSystem && IsSystemDarkMode());
 }
 
-float CandidateRenderer::AddMarkerRuns(const std::wstring& comment, float x,
-                                     float y, float line_h, bool selected) {
-  // 与 Android 的判断相同：注释只由 ◇ ◈ ❖、空格和 U+FE0E 组成才算标记。
-  for (wchar_t ch : comment) {
-    if (ch != 0x25C7 && ch != 0x25C8 && ch != 0x2756 && ch != L' ' &&
-        ch != 0xFE0E) {
-      return -1.0f;
-    }
-  }
-  const float em = format_ != nullptr ? format_->GetFontSize() : 16.0f * scale_;
-  // 外观可调大小（中心高度不变）和偏移，与 Mac 的 BadgeGlyph 一致
-  const skin::BadgeMetrics bm = skin::BadgeLayout(
-      em, kMarkerSide, y, line_h, scale_, appearance_.badge_scale, appearance_.badge_offset_x,
-      appearance_.badge_offset_y, kCommentGap);
-  const float side = bm.side;
-  const float gap = bm.gap;
-  const float top = bm.top;
-  float w = bm.lead;
-  int count = 0;
-  const size_t n = comment.size();
-  for (size_t i = 0; i < n; ++i) {
-    Marker m;
-    size_t end = i + 1;
-    if (comment[i] == 0x2756) {
-      // ❖ 后面（可隔空格）跟 ◇：组合标记
-      size_t j = end;
-      while (j < n && comment[j] == L' ') ++j;
-      if (j < n && comment[j] == 0x25C7) {
-        m = Marker::kCombo;
-        end = j + 1;
-      } else {
-        m = Marker::kPetals;
-      }
-    } else if (comment[i] == 0x25C7) {
-      m = Marker::kHollow;
-    } else if (comment[i] == 0x25C8) {
-      m = Marker::kNested;
-    } else {
-      continue;  // 空格、单独的 U+FE0E
-    }
-    bool dim = false;
-    if (end < n && comment[end] == 0xFE0E) {
-      dim = true;
-      ++end;
-    }
-    Run r;
-    r.x = x + w;
-    r.y = top;
-    r.role = Role::kMarker;
-    r.selected = selected;
-    r.marker = m;
-    r.dim = dim;
-    r.side = side;
-    runs_.push_back(std::move(r));
-    w += side + gap;
-    ++count;
-    i = end - 1;
-  }
-  return count > 0 ? std::max(0.0f, w - gap) : 0.0f;
-}
-
-void CandidateRenderer::DrawMarker(const Run& r, ID2D1SolidColorBrush* brush) {
+void CandidateRenderer::DrawMarker(const suzu::render::DrawCommand& cmd,
+                                   float ox, float oy,
+                                   ID2D1SolidColorBrush* brush) {
   if (d2d_ == nullptr || rt_ == nullptr || brush == nullptr) return;
-  const float em = r.side / kMarkerSide;
-  // 空心菱形的线条：比 Mac 的 0.055 em 粗一些，小字号下也看得清（Android 也给 ◇ 加了描边）。
-  const float stroke = std::max(1.0f * scale_, em * 0.075f);
-  const float cx = r.x + r.side * 0.5f;
-  const float cy = r.y + r.side * 0.5f;
-  const float outer = r.side * 0.5f - stroke * 0.5f;
+  const float side = std::min(cmd.rect.Width(), cmd.rect.Height());
+  if (side <= 0.0f) return;
+  const float em = side / kMarkerSide;
+  const float thin = std::max(1.0f * scale_, em * 0.075f);   // 默认的线宽
+  const float stroke = std::min(thin * appearance_.badge_stroke, side * 0.3f);
+  const float cx = (cmd.rect.left + ox) + side * 0.5f;
+  const float cy = (cmd.rect.top + oy) + side * 0.5f;
+  const float outer = side * 0.5f - stroke * 0.71f;   // 尖角沿对角线伸出 √2/2 倍线宽，留够才不会被裁平
   const float old_opacity = brush->GetOpacity();
-  if (r.dim) brush->SetOpacity(0.35f);   // 暗标记：模型参与了排序但没改首位
+  brush->SetOpacity(cmd.opacity);
 
   auto diamond = [&](float x, float y, float rad, bool fill) {
     ID2D1PathGeometry* g = nullptr;
@@ -671,35 +669,38 @@ void CandidateRenderer::DrawMarker(const Run& r, ID2D1SolidColorBrush* brush) {
     }
     g->Release();
   };
-  // 四瓣的 ❖：中心偏移 off，每瓣半径 rad，瓣间留缝。
   auto petals = [&](float off, float rad) {
     diamond(cx + off, cy, rad, true);
     diamond(cx - off, cy, rad, true);
     diamond(cx, cy + off, rad, true);
     diamond(cx, cy - off, rad, true);
   };
-  const float gap = std::max(0.5f * scale_, stroke * 0.45f);
-  switch (r.marker) {
-    case Marker::kHollow:
+  // 实心的四瓣没有线，越粗瓣间的缝越窄
+  const float gap = std::max(0.5f * scale_, thin * 0.45f) / appearance_.badge_stroke;
+  switch (cmd.marker_kind) {
+    // 注释里的 ◇ 也画成应用图标里的 ◈，画法同 Mac 的 BadgeGlyph
+    case suzu::render::MarkerKind::kHollow:
+    case suzu::render::MarkerKind::kNested: {
       diamond(cx, cy, outer, false);
+      // 小菱形约为外框的 0.45；线加粗时让出至少一条缝，不与外框连成一片
+      const float inside = outer - stroke * 0.71f - std::max(0.5f * scale_, thin * 0.7f);
+      diamond(cx, cy, std::max(0.5f, std::min(outer * 0.45f, inside)), true);
       break;
-    case Marker::kNested:
-      diamond(cx, cy, outer, false);
-      diamond(cx, cy, outer * 0.45f, true);
-      break;
-    case Marker::kPetals: {
-      const float full = r.side * 0.5f;
+    }
+    case suzu::render::MarkerKind::kPetals: {
+      const float full = side * 0.5f;
       const float off = full * 0.5f;
       petals(off, std::max(0.5f, off - gap * 0.5f));
       break;
     }
-    case Marker::kCombo: {
-      // 与 Mac、Android 相同：外框 ◇，里面的 ❖ 半径为外框的一半
+    case suzu::render::MarkerKind::kCombo: {
       diamond(cx, cy, outer, false);
       const float off = outer * 0.5f / 2.0f;
       petals(off, std::max(0.5f, off - gap * 0.5f));
       break;
     }
+    case suzu::render::MarkerKind::kCustom:
+      break;
   }
   brush->SetOpacity(old_opacity);
 }
@@ -712,7 +713,7 @@ bool CandidateRenderer::EnsureDib(HDC screen, int full_w, int full_h) {
   BITMAPINFO bi{};
   bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
   bi.bmiHeader.biWidth = full_w;
-  bi.bmiHeader.biHeight = -full_h;  // 自上而下
+  bi.bmiHeader.biHeight = -full_h;
   bi.bmiHeader.biPlanes = 1;
   bi.bmiHeader.biBitCount = 32;
   bi.bmiHeader.biCompression = BI_RGB;
@@ -750,6 +751,297 @@ void CandidateRenderer::ReleaseDib() noexcept {
   dib_h_ = 0;
 }
 
+bool CandidateRenderer::DrawScene(double elapsed) {
+  settling_ = false;
+  if (scene_ == nullptr) return false;
+  SceneCanvas& c = *scene_canvas_;
+  const suzu::render::DisplayList& dl = ActiveList();
+  if (!suzu::render::BuildSceneWithMotion(dl, *scene_, scale_, elapsed, c.motion, reduced_motion_,
+                                          c.frame, render::kPixels) ||
+      !c.renderer.Render(c.frame.scene, c.pixels)) {
+    return false;
+  }
+  settling_ = c.frame.settling;
+  const UINT w = static_cast<UINT>(c.frame.scene.width);
+  const UINT h = static_cast<UINT>(c.frame.scene.height);
+  ID2D1Bitmap* bitmap = nullptr;
+  if (FAILED(rt_->CreateBitmap(D2D1::SizeU(w, h), c.pixels.data(), w * 4,
+                               D2D1::BitmapProperties(D2D1::PixelFormat(
+                                   DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)),
+                               &bitmap))) {
+    return false;
+  }
+  const float x = -static_cast<float>(c.frame.origin_x + dl.panel_x);
+  const float y = -static_cast<float>(c.frame.origin_y + dl.panel_y);
+  rt_->DrawBitmap(bitmap, D2D1::RectF(x, y, x + w, y + h), 1.0f,
+                  D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+  bitmap->Release();
+  return true;
+}
+
+namespace {
+
+// 三次方框模糊，近似高斯。radii 之和就是向外扩多远
+void BoxBlur(std::vector<float>& a, int w, int h, const std::array<int, 3>& radii) {
+  std::vector<float> line(static_cast<size_t>(std::max(w, h)));
+  const auto run = [&](size_t at, size_t step, int n) {
+    for (const int r : radii) {
+      if (r <= 0) continue;
+      float sum = 0.0f;
+      for (int i = 0; i < std::min(r, n); ++i) sum += a[at + step * i];
+      const float k = 1.0f / static_cast<float>(2 * r + 1);
+      for (int i = 0; i < n; ++i) {
+        if (i + r < n) sum += a[at + step * (i + r)];
+        if (i - r - 1 >= 0) sum -= a[at + step * (i - r - 1)];
+        line[static_cast<size_t>(i)] = sum * k;
+      }
+      for (int i = 0; i < n; ++i) a[at + step * i] = line[static_cast<size_t>(i)];
+    }
+  };
+  for (int y = 0; y < h; ++y) run(static_cast<size_t>(y) * w, 1, w);
+  for (int x = 0; x < w; ++x) run(static_cast<size_t>(x), static_cast<size_t>(w), h);
+}
+
+// 把 text（预乘 BGRA）里的字晕开、染色，叠到 out 上
+void AddGlow(const uint8_t* text, int w, int h, const TextGlow& g, float scale, std::vector<uint8_t>& out) {
+  int x0 = w, y0 = h, x1 = 0, y1 = 0;
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      if (text[(static_cast<size_t>(y) * w + x) * 4 + 3] == 0) continue;
+      x0 = std::min(x0, x), x1 = std::max(x1, x + 1), y0 = std::min(y0, y), y1 = std::max(y1, y + 1);
+    }
+  }
+  if (x0 >= x1) return;
+  // 与 Mac 的 CGContext 阴影一致：模糊半径是标准差的两倍
+  const std::array<int, 3> radii = skin::BoxBlurRadii(g.size * scale * 0.5f);
+  const int pad = radii[0] + radii[1] + radii[2];
+  x0 = std::max(0, x0 - pad), y0 = std::max(0, y0 - pad), x1 = std::min(w, x1 + pad), y1 = std::min(h, y1 + pad);
+  const int bw = x1 - x0, bh = y1 - y0;
+  std::vector<float> a(static_cast<size_t>(bw) * bh);
+  for (int y = 0; y < bh; ++y) {
+    for (int x = 0; x < bw; ++x) a[static_cast<size_t>(y) * bw + x] = text[(static_cast<size_t>(y + y0) * w + x + x0) * 4 + 3] / 255.0f;
+  }
+  BoxBlur(a, bw, bh, radii);
+  const suzu::render::Rgba c = suzu::render::Rgba::FromHexRgba(g.color);
+  const float own = c.a / 255.0f, first = own * std::min(g.strength, 1.0f), more = own * std::max(g.strength - 1.0f, 0.0f);
+  const float rgb[3] = {static_cast<float>(c.b), static_cast<float>(c.g), static_cast<float>(c.r)};
+  for (int y = 0; y < bh; ++y) {
+    for (int x = 0; x < bw; ++x) {
+      const float m = a[static_cast<size_t>(y) * bw + x];
+      if (m < 0.002f) continue;
+      const float k = 1.0f - (1.0f - m * first) * (1.0f - m * more);
+      uint8_t* o = &out[(static_cast<size_t>(y + y0) * w + x + x0) * 4];
+      for (int i = 0; i < 3; ++i) o[i] = static_cast<uint8_t>(std::min(255.0f, rgb[i] * k + o[i] * (1.0f - k) + 0.5f));
+      o[3] = static_cast<uint8_t>(std::min(255.0f, 255.0f * k + o[3] * (1.0f - k) + 0.5f));
+    }
+  }
+}
+
+}  // namespace
+
+suzu::render::Rgba CandidateRenderer::TextColor(const suzu::render::DrawCommand& cmd, Look look) const {
+  using suzu::render::TextRole;
+  const suzu::render::Palette& p = palette_;
+  if (OwnDisabledPager(cmd)) return suzu::render::Rgba::FromHexRgba(appearance_.disabled_pager_color);
+  if (look == Look::kShown) return cmd.color;
+  const bool lit = look == Look::kWet;
+  if (cmd.kind == suzu::render::DrawOpKind::kDrawMarker) {
+    // 平时只是一道刻痕，与注释同色，选中才亮
+    return lit ? p.hl_marker.value_or(p.marker) : p.comment;
+  }
+  const bool minimal = render_session_.CurrentList().active_template == suzu::render::RenderTemplateKind::kMinimalInline;
+  const suzu::render::Rgba on = minimal ? p.hl_bg : p.hl_fg;
+  suzu::render::Rgba soft = on;
+  soft.a = static_cast<uint8_t>(std::lround(on.a * std::clamp(appearance_.own.secondary_opacity, 0.0f, 1.0f)));
+  switch (cmd.text_role) {
+    case TextRole::kCandidate: return lit ? on : p.text;
+    case TextRole::kLabel: return lit ? p.hl_label.value_or(soft) : p.label;
+    case TextRole::kComment: return lit ? p.hl_comment.value_or(soft) : p.comment;
+    default: return cmd.color;
+  }
+}
+
+bool CandidateRenderer::OwnDisabledPager(const suzu::render::DrawCommand& cmd) const {
+  return appearance_.has_disabled_pager_color && cmd.dim && cmd.kind == suzu::render::DrawOpKind::kDrawText &&
+         cmd.text_role == suzu::render::TextRole::kPager;
+}
+
+const TextGlow* CandidateRenderer::GlowOf(const suzu::render::DrawCommand& cmd, Look look) const {
+  using suzu::render::TextRole;
+  GlowText which;
+  if (cmd.kind == suzu::render::DrawOpKind::kDrawMarker) which = GlowText::kMarker;
+  else if (cmd.kind != suzu::render::DrawOpKind::kDrawText) return nullptr;
+  else if (cmd.text_role == TextRole::kCandidate) which = GlowText::kText;
+  else if (cmd.text_role == TextRole::kLabel) which = GlowText::kLabel;
+  else if (cmd.text_role == TextRole::kComment) which = GlowText::kComment;
+  else if (cmd.text_role == TextRole::kPager) which = GlowText::kPager;
+  else return nullptr;
+  const bool active = which == GlowText::kPager ? cmd.dim : look == Look::kShown ? cmd.selected : look == Look::kWet;
+  const TextGlow& g = appearance_.Glow(which, active);
+  return g.on && g.strength > 0.0f ? &g : nullptr;
+}
+
+float CandidateRenderer::TextTop(const suzu::render::DrawCommand& cmd) const {
+  const float lift = scene_ != nullptr ? suzu::render::SceneTextLift(*scene_, cmd, scale_) : 0.0f;
+  return -static_cast<float>(render_session_.CurrentList().panel_y) - lift;
+}
+
+std::vector<uint8_t> CandidateRenderer::MakeGlow(Look look, int full_w, int full_h) {
+  std::vector<uint8_t> out;
+  if (toast_mode_) return out;
+  const suzu::render::DisplayList& dl = render_session_.CurrentList();
+  std::vector<TextGlow> kinds;  // 设置相同的光一次画完
+  for (const suzu::render::DrawCommand& cmd : dl.commands) {
+    const TextGlow* g = GlowOf(cmd, look);
+    if (g != nullptr && std::find(kinds.begin(), kinds.end(), *g) == kinds.end()) kinds.push_back(*g);
+  }
+  for (const TextGlow& kind : kinds) {
+    ID2D1SolidColorBrush* brush = nullptr;
+    if (FAILED(rt_->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 0), &brush))) return {};
+    rt_->BeginDraw();
+    rt_->Clear(D2D1::ColorF(0, 0, 0, 0));
+    rt_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    rt_->SetTransform(D2D1::Matrix3x2F::Translation(static_cast<float>(margin_left_), static_cast<float>(margin_top_)));
+    for (const suzu::render::DrawCommand& cmd : dl.commands) {
+      const TextGlow* g = GlowOf(cmd, look);
+      if (g == nullptr || !(*g == kind)) continue;
+      // 字淡，光也淡
+      DrawTextCommand(cmd, -static_cast<float>(dl.panel_x), TextTop(cmd), {255, 255, 255, TextColor(cmd, look).a}, brush);
+    }
+    const HRESULT hr = rt_->EndDraw();
+    SafeRelease(brush);
+    if (FAILED(hr)) return {};
+    GdiFlush();
+    if (out.empty()) out.assign(static_cast<size_t>(full_w) * full_h * 4, 0);
+    AddGlow(static_cast<const uint8_t*>(bits_), full_w, full_h, kind, scale_, out);
+  }
+  return out;
+}
+
+void CandidateRenderer::DrawGlow(const std::vector<uint8_t>& pixels, int full_w, int full_h) {
+  if (pixels.empty()) return;
+  ID2D1Bitmap* bitmap = nullptr;
+  if (FAILED(rt_->CreateBitmap(D2D1::SizeU(full_w, full_h), pixels.data(), full_w * 4,
+                               D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)),
+                               &bitmap))) return;
+  const float x = -static_cast<float>(margin_left_), y = -static_cast<float>(margin_top_);
+  rt_->DrawBitmap(bitmap, D2D1::RectF(x, y, x + full_w, y + full_h), 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+  bitmap->Release();
+}
+
+void CandidateRenderer::DrawTextCommand(const suzu::render::DrawCommand& cmd, float ox, float oy,
+                                        suzu::render::Rgba color, ID2D1SolidColorBrush* brush) {
+  const bool marker = cmd.kind == suzu::render::DrawOpKind::kDrawMarker;
+  brush->SetColor(ToD2D(color));
+  if (marker && cmd.marker_kind != suzu::render::MarkerKind::kCustom) {
+    DrawMarker(cmd, ox, oy, brush);
+    return;
+  }
+  const CachedLayout* cl = FindOrCreateLayout(render_session_.CurrentList().TextOf(cmd),
+                                              marker ? suzu::render::TextRole::kComment : cmd.text_role,
+                                              cmd.font_size_px, cmd.font_weight);
+  if (cl == nullptr || cl->layout == nullptr) return;
+  brush->SetOpacity(OwnDisabledPager(cmd) ? 1.0f : cmd.opacity);
+  ID2D1SolidColorBrush* dim = nullptr;
+  if (!marker && !cl->dim_ranges.empty() &&
+      SUCCEEDED(rt_->CreateSolidColorBrush(brush->GetColor(), D2D1::BrushProperties(0.45f), &dim))) {
+    for (const DWRITE_TEXT_RANGE& range : cl->dim_ranges) cl->layout->SetDrawingEffect(dim, range);
+  }
+  rt_->DrawTextLayout(D2D1::Point2F(std::round(cmd.rect.left + ox), std::round(cmd.rect.top + oy)),
+                      cl->layout, brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+  if (dim != nullptr) {
+    for (const DWRITE_TEXT_RANGE& range : cl->dim_ranges) cl->layout->SetDrawingEffect(nullptr, range);
+    dim->Release();
+  }
+  brush->SetOpacity(1.0f);
+}
+
+void CandidateRenderer::HandInk(int full_w, int full_h) {
+  ink_ = false;
+  suzu::render::PixelInk ink;
+  // 中英提示仍由平台画：它要按实际底色保证看得清
+  if (!toast_mode_ && (scene_->pixel != nullptr || scene_->transitions.select.TakesText())) {
+    const suzu::render::DisplayList& dl = render_session_.CurrentList();
+    // 抬高的选中文字会超出候选框，四周多留一圈
+    ink.margin = static_cast<int>(std::ceil(24.0f * scale_));
+    ink.width = dl.canvas_w + ink.margin * 2;
+    ink.height = dl.canvas_h + ink.margin * 2;
+    ink.stride = ink.width * 4;
+    // 借候选窗的位图画，再把候选框一带搬出来。窗口外面的文字反正看不见
+    const int left = margin_left_ - dl.panel_x - ink.margin, top = margin_top_ - dl.panel_y - ink.margin;
+    const int x0 = std::max(0, left), x1 = std::min(full_w, left + ink.width);
+    const int y0 = std::max(0, top), y1 = std::min(full_h, top + ink.height);
+    ID2D1SolidColorBrush* brush = nullptr;
+    if (x0 < x1 && SUCCEEDED(rt_->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 0), &brush))) {
+      ink_ = true;
+      for (const bool lit : {false, true}) {
+        const Look look = lit ? Look::kWet : Look::kDry;
+        const std::vector<uint8_t> glow = MakeGlow(look, full_w, full_h);
+        rt_->BeginDraw();
+        rt_->Clear(D2D1::ColorF(0, 0, 0, 0));
+        rt_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        rt_->SetTransform(D2D1::Matrix3x2F::Translation(static_cast<float>(margin_left_), static_cast<float>(margin_top_)));
+        DrawGlow(glow, full_w, full_h);
+        for (const suzu::render::DrawCommand& cmd : dl.commands) {
+          if (cmd.kind != suzu::render::DrawOpKind::kDrawText && cmd.kind != suzu::render::DrawOpKind::kDrawMarker) continue;
+          DrawTextCommand(cmd, -static_cast<float>(dl.panel_x), TextTop(cmd), TextColor(cmd, look), brush);
+        }
+        if (FAILED(rt_->EndDraw())) {
+          ink_ = false;
+          break;
+        }
+        GdiFlush();
+        std::vector<uint8_t>& to = lit ? ink.wet : ink.dry;
+        to.resize(static_cast<size_t>(ink.stride) * ink.height);
+        for (int y = y0; y < y1; ++y) {
+          std::memcpy(&to[static_cast<size_t>(y - top) * ink.stride + static_cast<size_t>(x0 - left) * 4],
+                      static_cast<const uint8_t*>(bits_) + (static_cast<size_t>(y) * full_w + x0) * 4,
+                      static_cast<size_t>(x1 - x0) * 4);
+        }
+      }
+    }
+    SafeRelease(brush);
+    if (!ink_) ink = {};
+  }
+  scene_canvas_->renderer.SetInk(std::move(ink));
+}
+
+namespace {
+
+// 中英提示的字和底色太接近就换成黑或白：看不见提示，用户会以为输入法失效了。
+suzu::render::Rgba ReadableOn(const suzu::render::Rgba& text, const suzu::render::Rgba& bg) {
+  if (bg.a < 128) return text;  // 底色主要取决于后面的窗口，判断不了
+  const auto luminance = [](const suzu::render::Rgba& c) {
+    const auto linear = [](uint8_t v) {
+      const float f = v / 255.0f;
+      return f <= 0.04045f ? f / 12.92f : std::pow((f + 0.055f) / 1.055f, 2.4f);
+    };
+    return 0.2126f * linear(c.r) + 0.7152f * linear(c.g) + 0.0722f * linear(c.b);
+  };
+  const float a = text.a / 255.0f;
+  const auto over = [a](uint8_t t, uint8_t b) { return static_cast<uint8_t>(t * a + b * (1.0f - a)); };
+  const float lt = luminance({over(text.r, bg.r), over(text.g, bg.g), over(text.b, bg.b)});
+  const float lb = luminance(bg);
+  if ((std::max(lt, lb) + 0.05f) / (std::min(lt, lb) + 0.05f) >= 2.0f) return text;
+  return lb > 0.18f ? suzu::render::Rgba{0x1F, 0x1F, 0x1F} : suzu::render::Rgba{0xFF, 0xFF, 0xFF};
+}
+
+// 预乘 BGRA 画面里一块区域的平均颜色
+suzu::render::Rgba AverageColor(const uint8_t* px, int w, int h, int left, int top, int right, int bottom) {
+  uint64_t b = 0, g = 0, r = 0, a = 0, n = 0;
+  for (int y = std::max(top, 0); y < std::min(bottom, h); ++y) {
+    for (int x = std::max(left, 0); x < std::min(right, w); ++x, ++n) {
+      const uint8_t* p = px + (static_cast<size_t>(y) * w + x) * 4;
+      b += p[0]; g += p[1]; r += p[2]; a += p[3];
+    }
+  }
+  if (n == 0 || a == 0) return {0, 0, 0, 0};
+  const auto c = [a](uint64_t v) { return static_cast<uint8_t>(std::min<uint64_t>(v * 255 / a, 255)); };
+  return {c(r), c(g), c(b), static_cast<uint8_t>(a / n)};
+}
+
+}  // namespace
+
 void CandidateRenderer::Render() {
   if (hwnd_ == nullptr || d2d_ == nullptr || width_ <= 0 || height_ <= 0) {
     return;
@@ -767,30 +1059,7 @@ void CandidateRenderer::Render() {
   }
   HDC mem = dib_dc_;
 
-  const Palette pal = [&] {
-    Palette p = (appearance_.theme != ThemeMode::kCustom) ? BuiltinPalette(dark_) : [&] {
-      Palette c{};
-      c.bg = Hex(appearance_.panel_bg);
-      c.hl_bg = Hex(appearance_.highlight_bg);
-      c.text = Hex(appearance_.text);
-      c.hl_fg = Hex(appearance_.highlight_text);
-      c.label = Hex(appearance_.label);
-      c.comment = Hex(appearance_.comment);
-      c.preedit = c.text;
-      c.marker = c.comment;
-      c.border = Mix(c.bg, c.text, 0.16f);
-      // AI 标志用高亮色；高亮背景太接近面板底色（浅色高亮块）时改用高亮文字色。
-      c.badge = std::fabs(Luma(c.hl_bg) - Luma(c.bg)) >=
-                        std::fabs(Luma(c.hl_fg) - Luma(c.bg))
-                    ? c.hl_bg
-                    : c.hl_fg;
-      return c;
-    }();
-    if (appearance_.has_ai_badge_color) {
-      p.badge = Hex(appearance_.ai_badge_color);
-    }
-    return p;
-  }();
+  const Palette pal = ResolvePalette(appearance_, dark_);
   const float s = scale_;
   const float w = static_cast<float>(width_);
   const float h = static_cast<float>(height_);
@@ -804,10 +1073,22 @@ void CandidateRenderer::Render() {
                            ? skin_.WidgetFrameIndex(elapsed)
                            : 0;
 
+  // 提示框的文字颜色；场景主题指定了就用它的
+  suzu::render::Palette toast_colors{};
+  toast_colors.text = ToRgba(pal.text);
+  toast_colors.preedit = ToRgba(pal.preedit);
+  if (scene_ != nullptr) {
+    ApplySceneColors(toast_colors);
+    if (!scene_->panel.enabled) toast_colors.text = toast_colors.preedit = toast_colors.hl_fg;
+  }
+
+  const suzu::render::DisplayList& dl = render_session_.CurrentList();
+  const float dl_ox = -static_cast<float>(dl.panel_x);
+  const float dl_oy = -static_cast<float>(dl.panel_y);
+
   for (int attempt = 0; attempt < 2; ++attempt) {
     if (rt_ == nullptr) {
       const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
-          // 输出到 CPU 可读的 DIB，避免每个新连接都初始化 GPU 设备。
           D2D1_RENDER_TARGET_TYPE_SOFTWARE,
           D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
                             D2D1_ALPHA_MODE_PREMULTIPLIED),
@@ -816,29 +1097,49 @@ void CandidateRenderer::Render() {
         rt_ = nullptr;
         break;
       }
+      IDWriteRenderingParams* def_params = nullptr;
+      if (dwrite_ != nullptr && SUCCEEDED(dwrite_->CreateRenderingParams(&def_params)) &&
+          def_params != nullptr) {
+        IDWriteRenderingParams* crisp_params = nullptr;
+        const float gamma = std::min(def_params->GetGamma(), 1.45f);
+        const float contrast = std::max(def_params->GetEnhancedContrast(), 1.0f);
+        if (SUCCEEDED(dwrite_->CreateCustomRenderingParams(
+                gamma, contrast, def_params->GetClearTypeLevel(),
+                def_params->GetPixelGeometry(), DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+                &crisp_params)) &&
+            crisp_params != nullptr) {
+          rt_->SetTextRenderingParams(crisp_params);
+          crisp_params->Release();
+        } else {
+          rt_->SetTextRenderingParams(def_params);
+        }
+        def_params->Release();
+      }
     }
     const RECT rc{0, 0, full_w, full_h};
     if (FAILED(rt_->BindDC(mem, &rc))) {
       break;
     }
+    if (text_dirty_) {
+      text_dirty_ = false;
+      ink_ = false;
+      if (scene_ != nullptr) HandInk(full_w, full_h);
+      glow_ = ink_ ? std::vector<uint8_t>{} : MakeGlow(Look::kShown, full_w, full_h);
+    }
     ID2D1SolidColorBrush* brush = nullptr;
-    ID2D1SolidColorBrush* label_brush = nullptr;
-    ID2D1SolidColorBrush* label_hl_brush = nullptr;
     rt_->BeginDraw();
     rt_->Clear(D2D1::ColorF(0, 0, 0, 0));
-    // 文字都画在面板里。面板底色不透明时，背景图、高亮块叠上去仍不透明，可以用 ClearType；
-    // 底色半透明时 ClearType 会在透出的地方留下彩边，用灰度抗锯齿。系统关了 ClearType 也用灰度。
-    rt_->SetTextAntialiasMode(pal.bg.a >= 1.0f && SystemClearType()
-                                  ? D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE
-                                  : D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    const bool opaque = scene_ != nullptr ? scene_->panel.enabled && scene_->panel.material.opacity >= 1.0f
+                        : toast_mode_     ? pal.bg.a >= 1.0f
+                                          : dl.allow_cleartype;
+    const bool allow_ct = opaque && SystemClearType();
+    rt_->SetTextAntialiasMode(allow_ct ? D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE
+                                       : D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     rt_->SetTransform(D2D1::Matrix3x2F::Translation(static_cast<float>(margin_left_),
                                                     static_cast<float>(margin_top_)));
     if (SUCCEEDED(rt_->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 0), &brush))) {
-      rt_->CreateSolidColorBrush(pal.label, &label_brush);
-      rt_->CreateSolidColorBrush(pal.hl_fg, &label_hl_brush);
-      // 自定义阴影（模糊后贴图）：shape 向四周扩 spread，圆角跟着加大
-      auto custom_shadow = [&](int slot, const ShadowStyle& st, float l, float t, float r,
-                               float b, float corner) {
+      auto draw_custom_shadow = [&](int slot, const ShadowStyle& st, float l, float t,
+                                    float r, float b, float corner) {
         const float sp = std::round(st.spread * s);
         skin_.DrawShadow(rt_, slot,
                          skin::RectF{std::round(l) - sp, std::round(t) - sp,
@@ -846,8 +1147,7 @@ void CandidateRenderer::Render() {
                          corner + sp, st.radius * s, st.color, std::round(st.offset_x * s),
                          std::round(st.offset_y * s));
       };
-      if (ap.shadow_mode == ShadowMode::kSystem) {
-        // 系统样式阴影：由外向内一圈圈叠半透明的圆角矩形，略向下偏。
+      auto draw_system_shadow = [&] {
         for (int k = kShadowSteps; k >= 1; --k) {
           const float e = static_cast<float>(sys_shadow_) * k / kShadowSteps;
           brush->SetColor(D2D1::ColorF(0, 0, 0, 0.022f));
@@ -856,105 +1156,235 @@ void CandidateRenderer::Render() {
                                 radius + e, radius + e),
               brush);
         }
-      } else if (ap.shadow_mode == ShadowMode::kCustom) {
-        custom_shadow(0, ap.shadow, 0, 0, w, h, radius);
-      }
-      brush->SetColor(pal.bg);
-      rt_->FillRoundedRectangle(
-          D2D1::RoundedRect(D2D1::RectF(0, 0, w, h), radius, radius), brush);
-      const float hl_r = std::min(radius, (hl_bottom_ - hl_top_) * 0.5f);
-      const bool art = ap.decorations_enabled && skin_.HasBackground();
-      const bool hl_shadow = has_highlight_ && ap.highlight_shadow && !toast_mode_;
-      if (art || hl_shadow) {
-        // 背景图、蒙版和选中候选的阴影都裁在面板的圆角里
-        PanelClip clip(d2d_, rt_, w, h, radius);
-        if (art) skin_.DrawBackground(rt_, ap, w, h, elapsed, s);
-        if (hl_shadow) {
-          custom_shadow(1, ap.hl_shadow, hl_left_, hl_top_, hl_right_, hl_bottom_, hl_r);
-        }
-      }
-      // 细边线：提示框，以及没有自定义描边时的系统样式（与原来的外观一致）
-      if (toast_mode_ || (!ap.HasBorder() && ap.shadow_mode == ShadowMode::kSystem)) {
-        brush->SetColor(pal.border);
-        rt_->DrawRoundedRectangle(
-            D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, w - 0.5f, h - 0.5f),
-                              std::max(0.0f, radius - 0.5f),
-                              std::max(0.0f, radius - 0.5f)),
-            brush, 1.0f);
-      }
-      if (has_highlight_) {
-        brush->SetColor(pal.hl_bg);
-        rt_->FillRoundedRectangle(
-            D2D1::RoundedRect(
-                D2D1::RectF(hl_left_, hl_top_, hl_right_, hl_bottom_), hl_r, hl_r),
-            brush);
-      }
-      for (const Run& r : runs_) {
-        if (r.role == Role::kMarker) {
-          brush->SetColor(r.selected ? pal.hl_fg : pal.marker);
-          DrawMarker(r, brush);
-          continue;
-        }
-        if (r.layout == nullptr) continue;
-        float opacity = 1.0f;
-        switch (r.role) {
-          case Role::kPreedit:
-            brush->SetColor(pal.preedit);
-            break;
-          case Role::kBadge:
-            brush->SetColor(pal.badge);
-            break;
-          case Role::kCandidate:
-            brush->SetColor(r.selected ? pal.hl_fg : pal.text);
-            break;
-          case Role::kComment:
-            brush->SetColor(r.selected ? pal.hl_fg : pal.comment);
-            break;
-          case Role::kToast:
-            brush->SetColor(r.selected ? pal.preedit : pal.text);
-            break;
-          case Role::kPager:
-            brush->SetColor(pal.label);
-            if (r.dim) opacity = 0.3f;
-            break;
-          case Role::kMarker:
-            break;
-        }
-        brush->SetOpacity(opacity);
-        // 序号用序号颜色（选中时用高亮文字色）
-        ID2D1SolidColorBrush* lb = r.selected ? label_hl_brush : label_brush;
-        const DWRITE_TEXT_RANGE label_range{0, r.label_len};
-        if (r.role == Role::kCandidate && r.label_len > 0 && lb != nullptr) {
-          r.layout->SetDrawingEffect(lb, label_range);
-        }
-        // ENABLE_COLOR_FONT draws emoji from color fonts (Segoe UI Emoji) in
-        // color; GDI TextOut could only draw their monochrome outlines.
-        ID2D1SolidColorBrush* dim = nullptr;
-        if (!r.dim_ranges.empty() &&
-            SUCCEEDED(rt_->CreateSolidColorBrush(
-                brush->GetColor(), D2D1::BrushProperties(0.45f), &dim))) {
-          for (const DWRITE_TEXT_RANGE& range : r.dim_ranges) {
-            r.layout->SetDrawingEffect(dim, range);
+      };
+
+      const bool scene = DrawScene(elapsed);
+
+      if (toast_mode_) {
+        if (!scene) {
+          if (ap.shadow_mode == ShadowMode::kSystem) {
+            draw_system_shadow();
+          } else if (ap.shadow_mode == ShadowMode::kCustom) {
+            draw_custom_shadow(0, ap.shadow, 0, 0, w, h, radius);
+          }
+          brush->SetColor(pal.bg);
+          rt_->FillRoundedRectangle(
+              D2D1::RoundedRect(D2D1::RectF(0, 0, w, h), radius, radius), brush);
+          // 背景图和蒙版与候选框一样画：配色是照着它们选的，只画底色会出现白底白字
+          const bool image = ap.decorations_enabled && skin_.HasBackground();
+          if (image) {
+            PanelClip clip(d2d_, rt_, w, h, radius);
+            skin_.DrawBackground(rt_, ap, w, h, elapsed, s);
+          }
+          if (!image || ap.HasBorder() || ap.shadow_mode == ShadowMode::kSystem) {
+            brush->SetColor(pal.border);
+            rt_->DrawRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, w - 0.5f, h - 0.5f),
+                                  std::max(0.0f, radius - 0.5f),
+                                  std::max(0.0f, radius - 0.5f)),
+                brush, 1.0f);
           }
         }
-        rt_->DrawTextLayout(D2D1::Point2F(r.x, r.y), r.layout, brush,
-                            D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
-        if (dim != nullptr) {
-          for (const DWRITE_TEXT_RANGE& range : r.dim_ranges) {
-            r.layout->SetDrawingEffect(nullptr, range);
+        if (toast_layout_ != nullptr) {
+          // 当作选中卡片画时，字随卡片一起抬起
+          const float lift = scene && !toast_list_.commands.empty()
+                                 ? suzu::render::SceneTextLift(*scene_, toast_list_.commands.front(), s) : 0.0f;
+          // 底画完先落到位图上，按实际画出来的颜色判断字看不看得清
+          suzu::render::Rgba under{0, 0, 0, 0};
+          if (SUCCEEDED(rt_->EndDraw())) {
+            GdiFlush();
+            const int x0 = margin_left_ + width_ / 4;
+            const int y0 = margin_top_ + height_ / 4 - static_cast<int>(lift);
+            under = AverageColor(static_cast<const uint8_t*>(bits_), full_w, full_h, x0, y0,
+                                 x0 + width_ / 2, y0 + height_ / 2);
           }
-          dim->Release();
+          rt_->BeginDraw();
+          brush->SetColor(ToD2D(ReadableOn(toast_chinese_ ? toast_colors.preedit : toast_colors.text, under)));
+          rt_->DrawTextLayout(D2D1::Point2F(std::round(toast_x_), std::round(toast_y_ - lift)),
+                              toast_layout_, brush,
+                              D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
         }
-        if (r.role == Role::kCandidate && r.label_len > 0 && lb != nullptr) {
-          r.layout->SetDrawingEffect(nullptr, label_range);
+      } else {
+        // 消费 suzu::render::DisplayList 指令流
+        std::vector<const suzu::render::DrawCommand*> order;
+        order.reserve(dl.commands.size());
+        for (const suzu::render::DrawCommand& cmd : dl.commands) order.push_back(&cmd);
+        const auto is_text = [](const suzu::render::DrawCommand& c) {
+          return c.kind == suzu::render::DrawOpKind::kDrawText || c.kind == suzu::render::DrawOpKind::kDrawMarker;
+        };
+        // 有发光的文字时先画完各候选的底板，再画光，最后画字，光不会被旁边的底板盖住
+        if (!glow_.empty()) std::stable_partition(order.begin(), order.end(), [&](const auto* c) { return !is_text(*c); });
+        bool glow_drawn = glow_.empty();
+        for (const suzu::render::DrawCommand* next : order) {
+          const suzu::render::DrawCommand& cmd = *next;
+          if (scene && suzu::render::SceneConsumes(cmd)) continue;
+          if (scene && ink_ && is_text(cmd)) continue;  // 场景已经画了
+          if (!glow_drawn && is_text(cmd)) {
+            DrawGlow(glow_, full_w, full_h);
+            glow_drawn = true;
+          }
+          // 选中框被场景抬起时，框里的文字和标记一起上移
+          const float cmd_oy = dl_oy - (scene ? suzu::render::SceneTextLift(*scene_, cmd, s) : 0.0f);
+          switch (cmd.kind) {
+            case suzu::render::DrawOpKind::kDrawShadow:
+              if (cmd.layer == suzu::render::RenderLayer::kBackdrop) {
+                if (ap.shadow_mode == ShadowMode::kSystem) {
+                  draw_system_shadow();
+                } else if (ap.shadow_mode == ShadowMode::kCustom) {
+                  draw_custom_shadow(0, ap.shadow, 0, 0, w, h, radius);
+                }
+              } else if (cmd.layer == suzu::render::RenderLayer::kHighlight &&
+                         ap.highlight_shadow) {
+                PanelClip clip(d2d_, rt_, w, h, radius);
+                const float sp = std::round(ap.hl_shadow.spread * s);
+                const float ox_s = std::round(ap.hl_shadow.offset_x * s);
+                const float oy_s = std::round(ap.hl_shadow.offset_y * s);
+                const float hl_l = cmd.rect.left + dl_ox + sp - ox_s;
+                const float hl_t = cmd.rect.top + dl_oy + sp - oy_s;
+                const float hl_r = cmd.rect.right + dl_ox - sp - ox_s;
+                const float hl_b = cmd.rect.bottom + dl_oy - sp - oy_s;
+                draw_custom_shadow(1, ap.hl_shadow, hl_l, hl_t, hl_r, hl_b,
+                                   std::max(0.0f, cmd.radius - sp));
+              }
+              break;
+
+            case suzu::render::DrawOpKind::kFillRoundedRect: {
+              const D2D1_RECT_F rc_d2d = D2D1::RectF(
+                  std::round(cmd.rect.left + dl_ox), std::round(cmd.rect.top + dl_oy),
+                  std::round(cmd.rect.right + dl_ox), std::round(cmd.rect.bottom + dl_oy));
+              const D2D1_ROUNDED_RECT rrect = D2D1::RoundedRect(rc_d2d, cmd.radius, cmd.radius);
+              const suzu::render::MaterialSpec* mat = nullptr;
+              if (cmd.material_id != 0) {
+                for (const suzu::render::MaterialSpec& m : dl.materials) {
+                  if (m.id == cmd.material_id) {
+                    mat = &m;
+                    break;
+                  }
+                }
+              }
+              if (mat != nullptr && mat->kind == suzu::render::MaterialKind::kLinearGradient) {
+                if (ID2D1LinearGradientBrush* grad =
+                        CreateLinearGradientBrush(rt_, rc_d2d, *mat, cmd.opacity)) {
+                  rt_->FillRoundedRectangle(rrect, grad);
+                  grad->Release();
+                }
+              } else {
+                brush->SetColor(ToD2D(cmd.color));
+                brush->SetOpacity(cmd.opacity);
+                rt_->FillRoundedRectangle(rrect, brush);
+                brush->SetOpacity(1.0f);
+              }
+              if (cmd.layer == suzu::render::RenderLayer::kPanelFill) {
+                if (ap.decorations_enabled && skin_.HasBackground()) {
+                  PanelClip clip(d2d_, rt_, w, h, cmd.radius);
+                  skin_.DrawBackground(rt_, ap, w, h, elapsed, s);
+                }
+                if (ap.glass_sheen) {
+                  // 顶部柔和琉璃反光带 + 1px 冰晶内高光描边
+                  PanelClip clip(d2d_, rt_, w, h, cmd.radius);
+                  suzu::render::MaterialSpec sheen{};
+                  sheen.kind = suzu::render::MaterialKind::kLinearGradient;
+                  sheen.primary_color = suzu::render::Rgba{255, 255, 255, 52};
+                  sheen.secondary_color = suzu::render::Rgba{255, 255, 255, 0};
+                  sheen.angle_deg = 90.0f;
+                  const D2D1_RECT_F sheen_rc = D2D1::RectF(0.0f, 0.0f, w, h * 0.48f);
+                  if (ID2D1LinearGradientBrush* sb =
+                          CreateLinearGradientBrush(rt_, sheen_rc, sheen, 1.0f)) {
+                    rt_->FillRectangle(sheen_rc, sb);
+                    sb->Release();
+                  }
+                  if (Luma(pal.bg) > kLightPanelLuma) {
+                    // 浅色底上看不出白光，改为往下逐渐压暗，衬出上面的反光
+                    sheen.primary_color = suzu::render::Rgba{0, 0, 0, 0};
+                    sheen.secondary_color = suzu::render::Rgba{0, 0, 0, 36};
+                    const D2D1_RECT_F shade_rc = D2D1::RectF(0.0f, h * 0.48f, w, h);
+                    if (ID2D1LinearGradientBrush* sb =
+                            CreateLinearGradientBrush(rt_, shade_rc, sheen, 1.0f)) {
+                      rt_->FillRectangle(shade_rc, sb);
+                      sb->Release();
+                    }
+                  }
+                  brush->SetColor(D2D1::ColorF(0.82f, 0.92f, 1.0f, 0.28f));
+                  rt_->DrawRoundedRectangle(
+                      D2D1::RoundedRect(D2D1::RectF(1.0f, 1.0f, w - 1.0f, h - 1.0f),
+                                        std::max(0.0f, cmd.radius - 1.0f),
+                                        std::max(0.0f, cmd.radius - 1.0f)),
+                      brush, 1.0f);
+                }
+                if (!ap.HasBorder() && ap.shadow_mode == ShadowMode::kSystem &&
+                    dl.active_template != suzu::render::RenderTemplateKind::kMinimalInline) {
+                  brush->SetColor(pal.border);
+                  rt_->DrawRoundedRectangle(
+                      D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, w - 0.5f, h - 0.5f),
+                                        std::max(0.0f, cmd.radius - 0.5f),
+                                        std::max(0.0f, cmd.radius - 0.5f)),
+                      brush, 1.0f);
+                }
+              } else if (cmd.layer == suzu::render::RenderLayer::kHighlight && cmd.selected) {
+                if (ap.highlight_border.Visible()) {
+                  brush->SetColor(Hex(ap.highlight_border_color));
+                  FillSegmentedStroke(d2d_, rt_, brush, ap.highlight_border, rc_d2d, cmd.radius, s);
+                }
+                if (!ap.glass_sheen) break;
+                if (Luma(pal.bg) > kLightPanelLuma && ap.render_template != "minimal_inline") {
+                  // 与底板一样，选中框的上半截也有反光
+                  suzu::render::MaterialSpec gloss{};
+                  gloss.kind = suzu::render::MaterialKind::kLinearGradient;
+                  gloss.primary_color = suzu::render::Rgba{255, 255, 255, 110};
+                  gloss.secondary_color = suzu::render::Rgba{255, 255, 255, 0};
+                  gloss.angle_deg = 90.0f;
+                  const float mid = rc_d2d.top + (rc_d2d.bottom - rc_d2d.top) * 0.48f;
+                  const D2D1_RECT_F gloss_rc = D2D1::RectF(rc_d2d.left, rc_d2d.top, rc_d2d.right, mid);
+                  if (ID2D1LinearGradientBrush* gb = CreateLinearGradientBrush(rt_, gloss_rc, gloss, 1.0f)) {
+                    rt_->PushAxisAlignedClip(gloss_rc, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    rt_->FillRoundedRectangle(D2D1::RoundedRect(rc_d2d, cmd.radius, cmd.radius), gb);
+                    rt_->PopAxisAlignedClip();
+                    gb->Release();
+                  }
+                }
+                // 选中高亮胶囊顶部 1px 冰晶镜面内高光线
+                brush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.42f));
+                rt_->DrawRoundedRectangle(
+                    D2D1::RoundedRect(
+                        D2D1::RectF(rc_d2d.left + 0.75f, rc_d2d.top + 0.75f,
+                                    rc_d2d.right - 0.75f, rc_d2d.bottom - 0.75f),
+                        std::max(0.0f, cmd.radius - 0.75f),
+                        std::max(0.0f, cmd.radius - 0.75f)),
+                    brush, 1.0f);
+              }
+              break;
+            }
+
+            case suzu::render::DrawOpKind::kStrokeRoundedRect: {
+              brush->SetColor(ToD2D(cmd.color));
+              brush->SetOpacity(cmd.opacity);
+              const D2D1_RECT_F rc_d2d = D2D1::RectF(
+                  cmd.rect.left + dl_ox, cmd.rect.top + dl_oy,
+                  cmd.rect.right + dl_ox, cmd.rect.bottom + dl_oy);
+              rt_->DrawRoundedRectangle(
+                  D2D1::RoundedRect(rc_d2d, cmd.radius, cmd.radius), brush, cmd.stroke_width);
+              brush->SetOpacity(1.0f);
+              break;
+            }
+
+            case suzu::render::DrawOpKind::kDrawText:
+            case suzu::render::DrawOpKind::kDrawMarker:
+              DrawTextCommand(cmd, dl_ox, cmd_oy, TextColor(cmd, Look::kShown), brush);
+              break;
+
+            default:
+              break;
+          }
         }
-        brush->SetOpacity(1.0f);
-      }
-      // 自上而下：描边、边缘装饰、挂件。提示框只沿用细边线，不带装饰。
-      if (!toast_mode_) {
-        if (ap.HasBorder()) {
+
+        // 自上而下：面板描边（场景主题自带边缘）、九宫格边缘花边、顶层挂件
+        if (!scene && ap.HasBorder()) {
           brush->SetColor(Hex(ap.border_color));
-          DrawPanelBorder(d2d_, rt_, brush, ap, w, h, radius, s);
+          if (ap.border_segmented) {
+            FillSegmentedStroke(d2d_, rt_, brush, ap.border_segments, D2D1::RectF(0, 0, w, h), radius, s);
+          } else {
+            DrawPanelBorder(d2d_, rt_, brush, ap, w, h, radius, s);
+          }
         }
         if (ap.decorations_enabled && skin_.HasFrame()) skin_.DrawFrame(rt_, ap, w, h, s);
         skin::RectF widget{};
@@ -963,19 +1393,18 @@ void CandidateRenderer::Render() {
         }
       }
     }
-    SafeRelease(label_hl_brush);
-    SafeRelease(label_brush);
     SafeRelease(brush);
     const HRESULT hr = rt_->EndDraw();
     if (hr == D2DERR_RECREATE_TARGET) {
-      // 显卡重置、远程桌面切换等：重建绘制目标再画一次。
       skin_.ReleaseDeviceResources();
       SafeRelease(rt_);
       continue;
     }
     if (SUCCEEDED(hr)) {
       GdiFlush();
-      render::Publish(*surface_, layout, bits_);
+      if (surface_ != nullptr) {
+        render::Publish(*surface_, layout, bits_, reach_);
+      }
       visible_ = published_ = true;
     }
     break;
@@ -983,10 +1412,116 @@ void CandidateRenderer::Render() {
   ReleaseDC(nullptr, screen);
 }
 
+bool CandidateRenderer::RenderPreview(const AppearanceConfig& ap,
+                                      const std::wstring& skin_user_dir,
+                                      UINT dpi,
+                                      bool system_dark,
+                                      const protocol::SnapshotResponse& snapshot,
+                                      PreviewOutput& out) {
+  out = {};
+  if (!EnsureCreated()) return false;
+  surface_ = nullptr;
+  request_ = 0;
+  dpi_ = dpi >= 72 ? dpi : 96;
+  work_width_ = 0;
+  toast_mode_ = false;
+  published_ = visible_ = false;
+
+  appearance_ = ap;
+  appearance_loaded_ = true;
+  dark_ = (appearance_.theme == ThemeMode::kDark) ||
+          (appearance_.theme == ThemeMode::kSystem && system_dark);
+  skin_.BeginSync(appearance_, skin_user_dir, nullptr, 0, /*synchronous=*/true);
+  SyncScene(skin_user_dir);
+  reduced_motion_ = false;
+
+  if (!EnsureTextFormat(dpi_)) return false;
+  ReleaseTextCache();
+
+  const Palette pal = ResolvePalette(appearance_, dark_);
+  suzu::render::Appearance render_ap =
+      ToRenderAppearance(appearance_, pal, scale_, 0, scene_ != nullptr, SceneUsesOwnColors());
+  ApplyScene(render_ap);
+  LiftPager(render_ap);
+  palette_ = render_ap.palette;
+
+  suzu::render::CandidateSnapshot render_snap{};
+  render_snap.highlighted = snapshot.highlighted;
+  render_snap.page_no = snapshot.page_no;
+  render_snap.is_last_page = snapshot.is_last_page;
+  render_snap.dark_mode = dark_;
+  render_snap.elapsed_s = 0.0;
+  if (appearance_.show_preedit && !snapshot.preedit.empty()) {
+    std::wstring preedit_w;
+    transport::Utf8ToWide(snapshot.preedit, preedit_w);
+    preedit_w = Ellipsize(preedit_w, kMaxPreeditUnits, /*keep_tail=*/true);
+    render_snap.preedit = WideToUtf8(preedit_w);
+    if (appearance_.show_ai_badge) {
+      render_snap.ai_badge = WideToUtf8(BuildAiBadgeText(snapshot.ai_state));
+    }
+  }
+  render_snap.candidates.reserve(snapshot.candidates.size());
+  for (const auto& c : snapshot.candidates) {
+    std::wstring text_w;
+    transport::Utf8ToWide(c.text, text_w);
+    text_w = Ellipsize(text_w, kMaxCandidateUnits, /*keep_tail=*/false);
+    render_snap.candidates.push_back(
+        suzu::render::CandidateItem{c.label, WideToUtf8(text_w), c.comment});
+  }
+  has_rows_ = !render_snap.candidates.empty();
+
+  auto measurer = [this](std::string_view utf8, suzu::render::TextRole role,
+                         float font_size_px, int font_weight) {
+    return MeasureText(utf8, role, font_size_px, font_weight);
+  };
+  suzu::render::RenderPipelineConfig pipe = ToRenderPipeline(appearance_, pal);
+  if (scene_ != nullptr && scene_->has_layout_template) pipe.render_template.kind = scene_->layout_template;
+  const suzu::render::DisplayList& dl =
+      render_session_.Build(render_snap, render_ap, scale_, measurer, &pipe);
+  width_ = dl.panel_w;
+  height_ = dl.panel_h;
+  if (width_ <= 0 || height_ <= 0) return false;
+
+  UpdateCanvas();
+  Render();
+  if (!published_ || bits_ == nullptr || dib_w_ <= 0 || dib_h_ <= 0) return false;
+
+  const size_t bytes = static_cast<size_t>(dib_w_) * static_cast<size_t>(dib_h_) * 4u;
+  out.full_w = dib_w_;
+  out.full_h = dib_h_;
+  out.panel_x = margin_left_;
+  out.panel_y = margin_top_;
+  out.panel_w = width_;
+  out.panel_h = height_;
+  out.animated = LiveBackdrop() || settling_;
+  out.scene_failed = scene_failed_;
+  out.clipped = canvas_clipped_;
+  out.reach = reach_;
+  out.regions = suzu::render::CollectHitRegions(dl);
+  const float dx = static_cast<float>(margin_left_ - dl.panel_x);
+  const float dy = static_cast<float>(margin_top_ - dl.panel_y);
+  for (suzu::render::HitRegion& h : out.regions) {
+    // 场景可以把选中候选整个抬高，点选范围跟着走
+    suzu::render::DrawCommand probe{};
+    probe.selected = h.selected;
+    const float lift = scene_ != nullptr ? suzu::render::SceneTextLift(*scene_, probe, scale_) : 0.0f;
+    h.rect = {h.rect.left + dx, h.rect.top + dy - lift, h.rect.right + dx, h.rect.bottom + dy - lift};
+  }
+  if (scene_ != nullptr) out.scene_parts = suzu::render::CollectSceneParts(dl, *scene_, scale_);
+  for (suzu::render::ScenePart& p : out.scene_parts) {
+    p.x += dx;
+    p.y += dy;
+    p.anchor = {p.anchor.left + dx, p.anchor.top + dy, p.anchor.right + dx, p.anchor.bottom + dy};
+  }
+  out.pbgra.resize(bytes);
+  std::memcpy(out.pbgra.data(), bits_, bytes);
+  return true;
+}
+
 LRESULT CALLBACK CandidateRenderer::WndProc(HWND hwnd,
-                                          UINT msg,
-                                          WPARAM wparam,
-                                          LPARAM lparam) {
+                                            UINT msg,
+                                            WPARAM wparam,
+                                            LPARAM lparam) {
   auto* self =
       reinterpret_cast<CandidateRenderer*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
   if (msg == WM_NCCREATE) {
@@ -1001,4 +1536,5 @@ LRESULT CALLBACK CandidateRenderer::WndProc(HWND hwnd,
   }
   return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
+
 }  // namespace suzu::win::tip

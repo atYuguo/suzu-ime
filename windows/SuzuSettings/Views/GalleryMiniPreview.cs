@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -40,6 +41,12 @@ public sealed class GalleryMiniPreview : Grid
         s_images[key] = image;
     }
 
+    // 场景主题由候选窗同一套引擎出图。Render() 会整页重建卡片，同一次停留期间复用；离开画廊时清掉，改过的主题文件下次重新画
+    private sealed record SceneImage(WriteableBitmap Bitmap, double Width, double Height);
+    private static readonly Dictionary<string, SceneImage> s_scenes = new();
+    private const int SceneCandidates = 3;
+
+    private readonly Image _sceneImage;
     private readonly Grid _stage;
     private readonly Grid _panelAssembly;
     private readonly Border _panelClip;
@@ -221,6 +228,17 @@ public sealed class GalleryMiniPreview : Grid
 
         Children.Add(_stage);
 
+        _sceneImage = new Image
+        {
+            Stretch = Stretch.Uniform,
+            Margin = new Thickness(6),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsHitTestVisible = false,
+            Visibility = Visibility.Collapsed,
+        };
+        Children.Add(_sceneImage);
+
         SizeChanged += (_, e) =>
         {
             Clip = new RectangleGeometry
@@ -228,6 +246,66 @@ public sealed class GalleryMiniPreview : Grid
                 Rect = new Rect(0, 0, e.NewSize.Width, e.NewSize.Height),
             };
         };
+    }
+
+    /// <summary>
+    /// 外观启用了场景主题时换成引擎画的图并返回 true。主题缺失或引擎不可用时保留手绘的候选框。
+    /// folder 是外观存档目录，其 skins\、scenes\ 里有这套外观的图片和自制场景；旧存档没有场景，到 userDir 里找。
+    /// </summary>
+    public bool ShowScene(AppearanceSettings? settings, string folder, string? userDir, double scale)
+    {
+        if (settings is null || AppearanceFormat.SceneCardJson(settings) is not { } json) return HideScene();
+        if (scale <= 0) scale = 1;
+        uint dpi = (uint)Math.Max(96, Math.Round(96 * scale));
+        bool dark = ThemeBrushes.Current == ElementTheme.Dark;
+        string scene = settings.Extras.Text("scene_theme") + ".json";
+        long Stamp(string? dir) => string.IsNullOrEmpty(dir) ? 0 : File.GetLastWriteTimeUtc(Path.Combine(dir, "scenes", scene)).Ticks;
+        string key = $"{folder}|{Stamp(folder)}|{Stamp(userDir)}|{dpi}|{dark}|{json}";
+        if (!s_scenes.TryGetValue(key, out SceneImage? image))
+        {
+            NativePreviewFrame? frame = null;
+            foreach (string? dir in new[] { folder, userDir })
+            {
+                if (string.IsNullOrEmpty(dir)) continue;
+                if (NativePreviewRenderer.TryRender(json, dir, dpi, dark, SceneCandidates, out NativePreviewFrame? f) && f is { SceneFailed: false })
+                {
+                    frame = f;
+                    break;
+                }
+            }
+            if (frame is null) return HideScene();
+            var bitmap = new WriteableBitmap(frame.FullWidth, frame.FullHeight);
+            using (Stream stream = bitmap.PixelBuffer.AsStream()) stream.Write(frame.PbgraPixels, 0, frame.PbgraPixels.Length);
+            bitmap.Invalidate();
+            image = new SceneImage(bitmap, frame.FullWidth / scale, frame.FullHeight / scale);
+            // 改着的主题每次保存都会换一张，旧的不留
+            foreach (string old in s_scenes.Keys.Where(k => k.StartsWith(folder + "|", StringComparison.Ordinal)).ToList()) s_scenes.Remove(old);
+            s_scenes[key] = image;
+        }
+        ShowSceneImage(image.Bitmap, image.Width, image.Height);
+        return true;
+    }
+
+    private bool HideScene()
+    {
+        _sceneImage.Visibility = Visibility.Collapsed;
+        _stage.Visibility = Visibility.Visible;
+        return false;
+    }
+
+    private void ShowSceneImage(ImageSource source, double width, double height)
+    {
+        _sceneImage.Source = source;
+        _sceneImage.MaxWidth = width;
+        _sceneImage.MaxHeight = height;
+        _sceneImage.Visibility = Visibility.Visible;
+        _stage.Visibility = Visibility.Collapsed;
+    }
+
+    public static void ReleaseScenes()
+    {
+        s_scenes.Clear();
+        NativePreviewRenderer.Release();
     }
 
     private void UpdateOverlayBounds()
@@ -293,7 +371,9 @@ public sealed class GalleryMiniPreview : Grid
         var wLabel = new Windows.UI.Text.FontWeight { Weight = (ushort)(ownLabel > 0 ? ownLabel : textWeight) };
 
         bool borderPerSide = flat.GetValueOrDefault("border_per_side") is true;
-        bool hasBorder = borderPerSide
+        bool hasBorder = flat.GetValueOrDefault("border_segmented") is true
+            ? flat.Any(kv => kv.Value is double and > 0 && (kv.Key.StartsWith("border_corner_") || kv.Key is "border_top" or "border_right" or "border_bottom" or "border_left"))
+            : borderPerSide
             ? Num(flat, "border_top", 0) > 0 || Num(flat, "border_right", 0) > 0
               || Num(flat, "border_bottom", 0) > 0 || Num(flat, "border_left", 0) > 0
             : Num(flat, "border_width", 0) > 0;
@@ -371,8 +451,18 @@ public sealed class GalleryMiniPreview : Grid
         }
     }
 
-    public async Task SetOnlineImagesAsync(string cacheKey, byte[]? bgBytes, byte[]? widgetBytes, byte[]? frameTopBytes)
+    public async Task SetOnlineImagesAsync(string cacheKey, OnlinePreviews images)
     {
+        if (images.Scene is { Length: > 0 })
+        {
+            var (scene, w, h) = await LoadBytesAsync(cacheKey + "|scene", images.Scene, BackgroundDecodeWidth);
+            if (scene != null && w > 0 && h > 0)
+            {
+                ShowSceneImage(scene, w / 2.0, h / 2.0);
+                return;
+            }
+        }
+        var (bgBytes, widgetBytes, frameTopBytes, _) = images;
         _bgImage.Source = (await LoadBytesAsync(cacheKey + "|bg", bgBytes, BackgroundDecodeWidth)).Image;
 
         if (frameTopBytes is { Length: > 0 })

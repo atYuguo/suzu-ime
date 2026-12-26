@@ -22,39 +22,37 @@ x64 安装程序：NSIS（`suzu.nsi`）加安装助手 `SuzuSetup.exe`（`window
 
 - **不关闭其他程序，不重启电脑。** SuzuSetup 只结束安装目录里的 `SuzuServer.exe`、`SuzuSettings.exe`，按完整路径判断。有文件要等重启才能删时，安装和卸载都不提示重启。
 - **暂停自启。** 服务停掉后，打字的程序里的输入法会在一秒内把它重新拉起来。`stop` 写下 3 分钟期限的标记 `%LOCALAPPDATA%\Suzu\install.hold`，期间被拉起的服务直接退出；`finish` 删除标记。实现在 `SuzuServer/src/server_lifecycle.cpp`。
-- **替换被占用的 TIP。** 安装包只放 TIP 的副本 `payload\<arch>\SuzuTIP.dll`，宿主实际加载的是 `tip\<arch>\SuzuTIP.dll`。替换方法遵循微软 [Dynamic-Link Library Updates](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-updates) 和小狼毫 `WeaselSetup/imesetup.cpp` 的 `copy_file`：被占用的文件改名为 `.old.N`，登记重启后删除，再复制新文件。内容没变的 DLL 不替换。注册用 `regsvr32` 调用 `DllRegisterServer`，写入 COM CLSID、TSF Profile（`bEnabledByDefault = TRUE`）与完整 TSF Category。实现在 `SuzuSetup/src/tip_install.cpp`。
-- **兼容旧 TIP。** 已打开的程序继续用旧 TIP，之后打开的程序用新 TIP，两者都连新版 SuzuServer。因此 **SuzuServer 必须继续接受旧 TIP 的协议版本**：目前 TIP 请求 minor 1，服务端接受 0–2。
+- **更新 TIP 内核。** 安装包把外壳 `SuzuTIP.dll`、内核 `SuzuTipCore-<哈希>.dll` 和 `current.txt` 放在 `payload\<arch>`，宿主实际加载的是 `tip\<arch>` 里的文件。内核每次用新文件名，不碰正在使用的文件。放好后用改名的方式换上 `current.txt`，其中记下上一版供回退，更早的内核没被占用就删掉。`stage_artifacts.ps1 -HotSwitch` 让已打开的软件也换上新内核，只给本机试装的开发包用。说明见 [SuzuTIP/README.md](../SuzuTIP/README.md)。
+- **替换被占用的外壳。** 外壳只在编号变大时替换，3.0 及以前的 `SuzuTIP.dll` 没有编号，按 0 处理。替换方法遵循微软 [Dynamic-Link Library Updates](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-updates) 和小狼毫 `WeaselSetup/imesetup.cpp` 的 `copy_file`：被占用的文件改名为 `.old.N`，登记重启后删除，再复制新文件。注册用 `regsvr32` 调用 `DllRegisterServer`，写入 COM CLSID、TSF Profile（`bEnabledByDefault = TRUE`）与完整 TSF Category。实现在 `SuzuSetup/src/tip_install.cpp`。
+- **兼容旧 TIP。** 已打开的程序可能继续用旧 TIP，之后打开的程序用新 TIP，两者都连新版 SuzuServer。因此 **SuzuServer 必须继续接受旧 TIP 的协议版本**：目前 TIP 请求 minor 1，服务端接受 0–2。
 - **迁移 MSI 版。** `migrate` 用 `MsiEnumRelatedProducts` 按旧 UpgradeCode 找到已装的 MSI 版：
   1. 把 0.1.25 及以前直接安装、可能正被加载的 `x64\`、`x86\SuzuTIP.dll` 挪开。
   2. 用 `msiexec /x … /qn` 在后台卸载，不出第二个窗口。命令行带上：
      - `UPGRADINGPRODUCTCODE`：旧 MSI 因此把这次卸载当作升级，不注销 TIP，也不把 Suzu 移出输入法列表。
      - `MSIRESTARTMANAGERCONTROL=DisableShutdown`：照常按完整路径检查占用，但不关闭任何程序。不能用 `Disable`，那会退回按文件名匹配的旧式检测，把加载了同名 `vcruntime140_1.dll` 的其他程序误报进来。
   3. 卸载期间，旧版服务端不认暂停标记，被拉起时立刻结束它。
-- **设备同步的防火墙规则。** 安装时用 `netsh advfirewall` 加一条入站规则 `Suzu Device Sync`：只放行本地子网连进 `SuzuServer.exe` 的 TCP，卸载时删除。没有它，服务首次监听时 Windows 会弹防火墙提示，普通用户无法允许，局域网里的设备就连不进来。服务只在用户用过设备同步后才监听。
+- **旧版的防火墙规则。** 设备同步改走蓝牙，不再监听端口。安装和卸载时仅清理指向本安装目录中 `SuzuServer.exe` 的旧同步入站规则。
 - **不碰用户数据。** 词库、模型、设置都在用户目录，卸载也保留。
-- **卸载入口与清理。** 设置的“状态与诊断”页有“卸载 Suzu”，启动安装目录里的 `uninstall.exe`，“应用和功能”里也能卸载。TSF 的 `UnregisterCategory`、`UnregisterProfile` 只删最里层子项，`DllUnregisterServer` 再调用 `ITfInputProcessorProfiles::Unregister` 删掉整个 `CTF\TIP\{CLSID}`；当前用户的 `HKCU\…\CTF\TIP\{CLSID}` 由 `SuzuSetup uninstall` 删除。被占用的 TIP 和安装目录登记在重启后删除。
-- **安装时下载模型。** 安装前的“下载模型”页列出 AI 排序模型 PG100（12 层，约 94 MB）和语法模型（约 380 MB），默认勾选。用户目录里已有的模型显示为已安装，两个都有时（通常是升级）不显示这一页。静默安装（`/S`）不下载。
-  1. 装完并启动服务后，`SuzuSetup run-as-user` 借桌面 explorer 的 Shell 对象（`IShellDispatch2::ShellExecute`）启动 `SuzuSettings.exe --installer-downloads [--model PG100] [--grammar] --progress-file <文件>`。下载程序因此以普通用户身份运行，文件写进该用户的目录，没有窗口。
-  2. 下载复用设置程序的下载器（分段并行、选源、校验），装好后启用模型并重新部署。
+- **卸载入口与清理。** 设置的“高级与诊断”页有“卸载 Suzu”，启动安装目录里的 `uninstall.exe`，“应用和功能”里也能卸载。TSF 的 `UnregisterCategory`、`UnregisterProfile` 只删最里层子项，`DllUnregisterServer` 再调用 `ITfInputProcessorProfiles::Unregister` 删掉整个 `CTF\TIP\{CLSID}`；当前用户的 `HKCU\…\CTF\TIP\{CLSID}` 由 `SuzuSetup uninstall` 删除。被占用的 TIP 和安装目录登记在重启后删除。
+- **安装时下载模型。** 安装前的“下载模型”页列出组合推理的“综合增强”（PG200 与 Sophia，共约 103 MB），默认不勾选，勾选只授权这一次下载，不更改互联网访问开关。“模型”页的下载目录或模型库 `rime\pleroma` 里已有模型时（通常是升级）不显示这一页。静默安装（`/S`）不下载。
+  1. 装完并启动服务后，`SuzuSetup run-as-user` 借桌面 explorer 的 Shell 对象（`IShellDispatch2::ShellExecute`）启动 `SuzuSettings.exe --installer-downloads [--preset general] --progress-file <文件>`。下载程序因此以普通用户身份运行，文件写进该用户的目录，没有窗口。
+  2. 下载复用设置程序的下载器（分段并行、选源、校验），已有的模型不重复下载，两个都装好后启用这个组合，下一次按键生效。
   3. 下载程序把进度写成一行文字，例如 `run|已下载字节|总字节|说明`，结束时写 `done|…` 或 `error|原因`。安装程序每 250 ms 读一次，只把说明显示在进度条下方，进度条只管安装步骤。
   4. 失败或两分钟没有进度时，提示“重试”或“取消”。取消即跳过，安装照样算成功，以后可在设置的“模型”页下载。
-- **运行库随包。** `SuzuSettings.exe` 是 `.NET 8 + WinAppSDK` 双自包含发布。`rime_llm.dll`、`rime.dll` 所需的 x64 VC++ CRT DLL 放在安装目录。这些 CRT 不随 Windows Update 打补丁，安全更新随 Suzu 新版安装包分发。
+- **运行库随包。** `SuzuSettings.exe` 是 `.NET 10 + WinAppSDK` 双自包含发布。`rime_llm.dll` 所需的 x64 VC++ CRT DLL 放在安装目录。这些 CRT 不随 Windows Update 打补丁，安全更新随 Suzu 新版安装包分发。
 - **日志。** SuzuSetup 写 `%TEMP%\SuzuSetup.log`，迁移时 msiexec 写 `%TEMP%\SuzuSetup-msi-{产品代码}.log`。
 ## 构建与核对
 
 `-CoreDir` 指向 `input-core` 的真依赖构建目录。推理核心须用 clang-cl 编译（MSVC 编出的模型打分约慢一倍，见 [core/README.md](../../core/README.md#windows)）。
 
-核心由 input-core 直接调用方案工具和 AI 排序，不经 librime-lua。编译需要 librime 1.18.0 源码的头文件和 boost 1.92.0 头文件，先运行 `fetch_native_headers_win.ps1` 取齐。boost 放在 `<DepsRoot>\boost-1.92.0`，本机默认是 `E:\Suzu\cache\boost-1.92.0`，所有工作区共用这一份。
+核心只编译新输入引擎，除 Vulkan SDK 外只需要 llama.cpp（位置见 [input-core/README.md](../../input-core/README.md#依赖)）。升级安装时会删掉旧版随包的 `rime.dll`。
 
-发布构建加 `-DSUZU_VULKAN=ON`，设置里的“GPU 加速”才可用（ime-188）。这一项需要 Vulkan SDK（本机装在 `C:\VulkanSDK\1.4.363.0`，构建前把它的 `Bin` 加进 `PATH`，并设 `VULKAN_SDK`）。`vulkan-1.dll` 是延迟加载的，没有显卡驱动的机器照常加载核心，只是 GPU 加速置灰。不加这一项时设置里没有“GPU 加速”。
+发布构建加 `-DSUZU_VULKAN=ON`，设置里的“GPU 加速”才可用。这一项需要 Vulkan SDK，构建前把它的 `Bin` 加进 `PATH`，并设 `VULKAN_SDK`。`vulkan-1.dll` 是延迟加载的，没有显卡驱动的机器照常加载核心，只是 GPU 加速置灰。不加这一项时设置里没有“GPU 加速”。
 
 ```bat
-powershell -NoProfile -ExecutionPolicy Bypass -File input-core/scripts/fetch_native_headers_win.ps1
-cmake -G Ninja -S input-core -B tmp/build-core-real-x64 -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DSUZU_INPUT_CORE_WITH_RIME=ON -DSUZU_INPUT_CORE_WITH_AI=ON -DSUZU_VULKAN=ON -DSUZU_BOOST_SOURCE_DIR=E:/Suzu/cache/boost-1.92.0
+cmake -G Ninja -S input-core -B tmp/build-core-real-x64 -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DSUZU_VULKAN=ON
 cmake --build tmp/build-core-real-x64
 ```
-
-官方 Windows 版 `rime.dll` 只导出一部分 C++ 方法。`input-core/src/native/rime_win_compat.cpp` 照 librime 1.18.0 源码补上其余用到的方法，升级 librime 时要对照新源码重新核对。
 
 下面的命令不打方案和词库，用于 CI 和集成测试。发布包另加一个参数：
 

@@ -25,7 +25,6 @@ const char * const kSelectionFile = "suzu_pleroma.yaml";
 const char * const kStatusFile = "suzu_pleroma_status.json";
 const char * const kLibraryDir = "pleroma";
 const char * const kLibraryFile = "library.json";
-const char * const kHashCache = ".asset_hashes";
 
 // 本核心能运行的模型特性。名录里 requires 列了别的特性的模型不显示（旧核心跑不了新架构）
 const char * const kCapabilities[] = {"diff_attn"};
@@ -221,11 +220,6 @@ bool parse_library(const std::string & text, std::vector<Model> * models, std::v
     });
 }
 
-// 清单里的文件名只能是库目录下的单个文件名，不能带路径
-bool plain_name(const std::string & n) {
-    return !n.empty() && n.find('/') == std::string::npos && n.find('\\') == std::string::npos && n != "." && n != "..";
-}
-
 fs::path lib_dir(const std::string & ud) { return fs::u8path(ud) / kLibraryDir; }
 
 bool supported(const Model & m) {
@@ -237,11 +231,12 @@ bool supported(const Model & m) {
     return true;
 }
 
-// 读名录：有随包的 pleroma.json 就用它，否则用用户目录里的 library.json（开发时手放的清单）。
+// 明确指定了随包名录就只读该文件；只有没指定路径的本地接口才读开发用的 library.json。
 // 文件名带路径或需要本核心不支持的特性的模型去掉；引用了去掉的模型的推荐组合也去掉
 bool load_library(const Paths & ps, std::vector<Model> * models, std::vector<Preset> * presets, std::string * err) {
     std::string text;
-    if (!(!ps.catalog.empty() && read_file(fs::u8path(ps.catalog), &text)) && !read_file(lib_dir(ps.ud) / kLibraryFile, &text)) {
+    const auto catalog = ps.catalog.empty() ? lib_dir(ps.ud) / kLibraryFile : fs::u8path(ps.catalog);
+    if (!read_file(catalog, &text)) {
         if (err) *err = "library_missing";
         return false;
     }
@@ -253,8 +248,10 @@ bool load_library(const Paths & ps, std::vector<Model> * models, std::vector<Pre
     }
     std::vector<Model> ok;
     for (auto & m : *models) {
-        if (!plain_name(m.file) || !plain_name(m.vocab) || !supported(m)) continue;
-        if (!m.vocab_remote.empty() && !plain_name(m.vocab_remote)) continue;
+        if (!assets::plain_name(m.file) || !assets::plain_name(m.vocab) || !supported(m)) continue;
+        if (!m.vocab_remote.empty() && !assets::plain_name(m.vocab_remote)) continue;
+        if (!ps.catalog.empty() && !assets::complete(assets::byte_count(m.size), m.sha256,
+                                                     assets::byte_count(m.vocab_size), m.vocab_sha256)) continue;
         ok.push_back(m);
     }
     models->swap(ok);
@@ -278,9 +275,7 @@ bool is_file(const std::string & p) {
     return fs::is_regular_file(fs::u8path(p), ec);
 }
 
-uint64_t as_size(double v) { return v > 0 && std::isfinite(v) ? (uint64_t)v : 0; }
-
-// 模型与词表的本地路径：库目录里有（大小与名录一致，词表还要校验值一致）就用库目录的；否则在“模型”页的下载目录里找 SHA-256 一致的同一文件，
+// 模型与词表的本地路径：库目录里有（权重和词表按名录核对大小与校验值）就用库目录的；否则在“模型”页的下载目录里找 SHA-256 一致的同一文件，
 // 找到就直接引用它。都没有时返回库目录里的位置（文件不存在，available 为 false）
 struct Resolved {
     std::string model, vocab;
@@ -308,9 +303,8 @@ Resolved resolve(const Paths & ps, const Model & m) {
         }
         others.push_back(ps.ud);
     }
-    const std::string cache = (lib_dir(ps.ud) / kHashCache).generic_u8string();
     Resolved r;
-    r.model = assets::locate({m.file, m.sha256, as_size(m.size)}, own, others, cache);
+    r.model = assets::locate({m.file, m.sha256, assets::byte_count(m.size)}, own, others);
     if (model_dir.filename() == ".suzu-models" && !r.model.empty()) {
         // 优先复用同一套权重与词表，避免引用其他单模型目录里的同款词表。
         const auto parent = fs::u8path(r.model).parent_path().generic_u8string();
@@ -318,7 +312,7 @@ Resolved resolve(const Paths & ps, const Model & m) {
         if (candidate != others.end()) std::rotate(others.begin(), candidate, candidate + 1);
     }
     // 词表多个模型共用且很小：库目录里的也按校验值认，损坏时显示为需下载，由安装器换上校验通过的一份
-    r.vocab = assets::locate({m.vocab, m.vocab_sha256, as_size(m.vocab_size), true}, own, others, cache);
+    r.vocab = assets::locate({m.vocab, m.vocab_sha256, assets::byte_count(m.vocab_size)}, own, others);
     r.available = !r.model.empty() && !r.vocab.empty();
     if (r.model.empty()) r.model = path_of(ps.ud, m.file);
     if (r.vocab.empty()) r.vocab = path_of(ps.ud, m.vocab);
@@ -353,22 +347,23 @@ bool yaml_safe(const std::string & s) {
     return true;
 }
 
-// 选择时按名录记下各槽位文件应有的大小与词表校验值（键 pleroma/model_<槽位>_size、vocab_<槽位>_size、
-// vocab_<槽位>_sha256）。输入法进程里没有名录，加载前凭这几项核对，与设置页、Android 的加载计划同一规则（见 slot_ready）
+// 选择时保存随包名录中的大小和摘要，输入进程即使没有名录也能校验权重与词表。
 void record_expect(std::map<std::string, std::string> * sel, const std::string & s, const Model & m) {
     const auto put = [&](const std::string & k, const std::string & v) {
         if (v.empty() || v == "0") sel->erase(k); else (*sel)[k] = v;
     };
-    put("pleroma/model_" + s + "_size", std::to_string(as_size(m.size)));
-    put("pleroma/vocab_" + s + "_size", std::to_string(as_size(m.vocab_size)));
-    std::string sha = m.vocab_sha256;
-    for (auto & c : sha) if (c >= 'A' && c <= 'F') c = (char)(c - 'A' + 'a');
-    put("pleroma/vocab_" + s + "_sha256", sha.size() == 64 ? sha : std::string());
+    const auto record = [&](const std::string & key, double size, std::string sha) {
+        put(key + "_size", std::to_string(assets::byte_count(size)));
+        for (auto & c : sha) if (c >= 'A' && c <= 'F') c = (char)(c - 'A' + 'a');
+        put(key + "_sha256", sha);
+    };
+    record("pleroma/model_" + s, m.size, m.sha256);
+    record("pleroma/vocab_" + s, m.vocab_size, m.vocab_sha256);
 }
 
 void forget_slot(std::map<std::string, std::string> * sel, const std::string & s) {
     for (const char * k : {"pleroma/id_", "pleroma/model_", "pleroma/vocab_"}) sel->erase(k + s);
-    for (const char * k : {"pleroma/model_%_size", "pleroma/vocab_%_size", "pleroma/vocab_%_sha256"}) {
+    for (const char * k : {"pleroma/model_%_size", "pleroma/model_%_sha256", "pleroma/vocab_%_size", "pleroma/vocab_%_sha256"}) {
         std::string key = k;
         key.replace(key.find('%'), 1, s);
         sel->erase(key);
@@ -376,22 +371,21 @@ void forget_slot(std::map<std::string, std::string> * sel, const std::string & s
 }
 
 // 槽位的文件现在能不能加载：用资产定位同一套检查（assets::locate，只看文件自己的位置）——
-// 权重大小与记下的一致；词表大小与校验值都一致（校验值按 路径+大小+修改时间 缓存在库目录，同一个文件只算一次）。
+// 权重和词表分别核对大小与校验值。
 // 没记下的项（旧版写的选择、名录里没给）只看文件在不在
-bool slot_ready(const std::string & ud, const std::map<std::string, std::string> & sel, const std::string & s) {
+bool slot_ready(const std::map<std::string, std::string> & sel, const std::string & s) {
     const auto get = [&](const std::string & k) {
         auto it = sel.find(k);
         return it == sel.end() ? std::string() : it->second;
     };
-    const std::string cache = (lib_dir(ud) / kHashCache).generic_u8string();
     const auto ok = [&](const std::string & path, const std::string & size, const std::string & sha) {
         if (path.empty()) return false;
         const fs::path p = fs::u8path(path);
         const auto parent = p.has_parent_path() ? p.parent_path().u8string() : ".";
-        assets::Want want{p.filename().u8string(), sha, std::strtoull(size.c_str(), nullptr, 10), !sha.empty()};
-        return !assets::locate(want, parent, {}, cache).empty();
+        assets::Want want{p.filename().u8string(), sha, std::strtoull(size.c_str(), nullptr, 10)};
+        return !assets::locate(want, parent, {}).empty();
     };
-    return ok(get("pleroma/model_" + s), get("pleroma/model_" + s + "_size"), "") &&
+    return ok(get("pleroma/model_" + s), get("pleroma/model_" + s + "_size"), get("pleroma/model_" + s + "_sha256")) &&
            ok(get("pleroma/vocab_" + s), get("pleroma/vocab_" + s + "_size"), get("pleroma/vocab_" + s + "_sha256"));
 }
 
@@ -426,11 +420,24 @@ std::vector<const char *> active_slots(const std::map<std::string, std::string> 
     return {"a", "b"};
 }
 
+// 给旧版选择补齐校验信息，随包名录优先于本地设置。只修改本次检查的快照，
+// 不能在读取时覆盖另一进程刚保存的选择。指定了随包名录时，缺少条目也不能放行。
+bool apply_expectations(const std::vector<Model> & models, std::map<std::string, std::string> * sel) {
+    for (const char * s : active_slots(*sel)) {
+        const auto id = sel->find(std::string("pleroma/id_") + s);
+        if (id == sel->end()) return false;
+        const auto m = std::find_if(models.begin(), models.end(), [&](const Model & model) { return model.id == id->second; });
+        if (m == models.end()) return false;
+        record_expect(sel, s, *m);
+    }
+    return true;
+}
+
 // 已启用的选择现在能不能加载：用到的槽位都 slot_ready
-bool selection_ready(const std::string & ud, const std::map<std::string, std::string> & sel) {
+bool selection_ready(const std::map<std::string, std::string> & sel) {
     const auto slots = active_slots(sel);
     if (slots.empty()) return false;
-    for (const char * s : slots) if (!slot_ready(ud, sel, s)) return false;
+    for (const char * s : slots) if (!slot_ready(sel, s)) return false;
     return true;
 }
 
@@ -518,6 +525,7 @@ SuzuStatus read_json_impl(const Paths & ps, std::string * out) {
       << ",\"mode\":" << json::quote(get("pleroma/mode", "fused") == "single" ? "single" : "fused")
       << ",\"id_single\":" << json::quote(get("pleroma/id_s", ""))
       << ",\"model_single\":" << json::quote(get("pleroma/model_s", ""));
+    bool catalog_ok = true;
     // 当前组合对应的预设（模型 A、B 与权重都相同）的语义名；没有对应的预设时为空串（自定义组合）
     {
         std::vector<Model> models;
@@ -532,14 +540,7 @@ SuzuStatus read_json_impl(const Paths & ps, std::string * out) {
             }
         }
         o << ",\"preset\":" << json::quote(preset);
-        // 旧版选择用名录补足本次检查；持久化交给显式写入，避免读取时覆盖另一进程刚保存的选择。
-        for (const char * s : active_slots(sel)) {
-            if (sel.count(std::string("pleroma/vocab_") + s + "_sha256")) continue;
-            for (const auto & m : models) {
-                if (m.id != get((std::string("pleroma/id_") + s).c_str(), "")) continue;
-                record_expect(&sel, s, m);
-            }
-        }
+        if (!ps.catalog.empty()) catalog_ok = apply_expectations(models, &sel);
     }
     // 实际要加载的模型（与输入法 rerank_processor 的 read_pleroma 同一规则）：关闭、或所需文件不全时为 null。
     // 推理跑在另一个进程里的平台（Android）据此给推理服务传参，不自己判断
@@ -548,7 +549,7 @@ SuzuStatus read_json_impl(const Paths & ps, std::string * out) {
                       lva = get(single ? "pleroma/vocab_s" : "pleroma/vocab_a", ""),
                       lb = single ? std::string() : get("pleroma/model_b", ""),
                       lvb = single ? std::string() : get("pleroma/vocab_b", "");
-    const bool load_ok = selection_ready(ud, sel);
+    const bool load_ok = catalog_ok && selection_ready(sel);
     if (load_ok) {
         o << ",\"load\":{\"fused\":" << (single ? "false" : "true") << ",\"model\":" << json::quote(la)
           << ",\"vocab\":" << json::quote(lva);
@@ -562,7 +563,10 @@ SuzuStatus read_json_impl(const Paths & ps, std::string * out) {
         o << ",\"load\":null";
     }
     std::string st;
-    if (read_file(fs::u8path(ud) / kStatusFile, &st)) {
+    // 状态文件可能来自上一次成功加载。文件已丢失或校验失败时，不能再显示旧的“已加载”。
+    if (!load_ok && selection_on(sel)) {
+        o << R"(,"status":{"state":"failed","error":"模型或词表缺失或校验失败，请在模型管理中检查文件。"})";
+    } else if (load_ok && read_file(fs::u8path(ud) / kStatusFile, &st)) {
         while (!st.empty() && (st.back() == '\n' || st.back() == '\r')) st.pop_back();
         if (!st.empty() && st.front() == '{' && st.back() == '}') o << ",\"status\":" << st;
     }
@@ -716,10 +720,18 @@ bool references(const std::string & ud, const std::string & path) {
     return false;
 }
 
-bool load_ready(const std::string & ud) { return selection_ready(ud, read_selection(ud)); }
+bool load_ready(const std::string & ud) { return selection_ready(read_selection(ud)); }
 
-bool load_ready(const std::string & ud, const std::unordered_map<std::string, std::string> & selection) {
-    return selection_ready(ud, {selection.begin(), selection.end()});
+bool load_ready(const std::string & ud, const std::unordered_map<std::string, std::string> & selection,
+                const std::string & catalog) {
+    std::map<std::string, std::string> sel;
+    for (const auto & kv : selection) if (kv.first.rfind("pleroma/", 0) == 0) sel.insert(kv);
+    if (!catalog.empty()) {
+        std::vector<Model> models;
+        std::vector<Preset> presets;
+        if (!load_library({ud, catalog, {}}, &models, &presets, nullptr) || !apply_expectations(models, &sel)) return false;
+    }
+    return selection_ready(sel);
 }
 
 }  // namespace suzu::input::pleroma

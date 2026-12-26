@@ -11,13 +11,15 @@
 //   suzu_win_key_contract_test <rime_llm.dll 所在目录> <共享数据目录> <工作目录>
 // 工作目录里放用户目录与部署结果，首次运行要编译词库，较慢；之后复用。
 // 可选第 4 个参数：真实用户目录（如 %LOCALAPPDATA%\Suzu\rime）。从中复制设置页与手写的配置补丁
-// （suzu_settings.yaml、suzu_appearance.yaml、*.custom.yaml）到工作目录再部署，用来核对用户改过的
+// （suzu_settings.yaml、*.custom.yaml）到工作目录再部署，用来核对用户改过的
 // 快捷键；只读取真实目录，不写入。随包默认配置与用户配置请用不同的工作目录。
 
 #include <windows.h>
 
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -61,7 +63,7 @@ const Key kKeys[] = {
     {VK_RETURN, "Enter"}, {VK_BACK, "Backspace"},
     {VK_ESCAPE, "Esc"},   {VK_TAB, "Tab"},
     {VK_LEFT, "Left"},    {VK_RIGHT, "Right"},    {VK_DOWN, "Down"},
-    {VK_PRIOR, "PgUp"},   {VK_HOME, "Home"},
+    {VK_PRIOR, "PgUp"},   {VK_HOME, "Home"},      {VK_END, "End"},
     {VK_DELETE, "Del"},   {VK_NUMPAD1, "Num1"},
     {VK_F4, "F4"},        {VK_F5, "F5"},
 };
@@ -94,7 +96,7 @@ const char* StateName(State s) {
   return "?";
 }
 
-// 空闲时的 Ctrl/Alt 组合键（KeyFlow::IsIdleChord）不靠预测：TIP 在先到的回调里把键发给 Rime，
+// Ctrl/Alt 组合键（KeyFlow::IsChord）不靠预测：TIP 在先到的回调里把键发给 Rime，
 // 按 Rime 的结果吞或放行，所以“吞不吞”天然一致，只检查 Rime 拒绝时有没有副作用。
 // 为防 Rime 把应用的常用快捷键也吃掉，随包配置下另外核对这几个键在空闲时必须被 Rime 拒绝。
 const char* const kAppShortcuts[] = {"A", "C", "V", "X", "Z", "Y", "S"};
@@ -103,6 +105,21 @@ bool IsAppShortcut(const char* key) {
     if (std::string(k) == key) return true;
   }
   return false;
+}
+
+// 组字中引擎不处理的这几个组合键，由服务结束组字（SuzuServer/src/chord_rule.h）。这是有意的状态
+// 改变，不算“拒绝但有副作用”，单独核对：组字清空、不上屏；撤销不再交给应用，其余交给应用。
+// 期望值在这里另写一份，不调用服务的规则函数，免得规则写错时测试跟着错。
+enum class ServerRule { kNone, kPass, kEat };
+ServerRule ServerRuleFor(State st, const char* mods, const char* key) {
+  if (st != State::kComposingZh && st != State::kComposingZhAsciiPunct) return ServerRule::kNone;
+  const std::string m = mods, k = key;
+  if (m != "Ctrl" && m != "Ctrl+Shift") return ServerRule::kNone;
+  if (k == "Z") return m == "Ctrl" ? ServerRule::kEat : ServerRule::kPass;
+  for (const char* p : {"A", "V", "X", "Y", "Home", "End"}) {
+    if (k == p) return ServerRule::kPass;
+  }
+  return ServerRule::kNone;
 }
 
 // 已知、暂不修的不一致：技术债务，不是已解决。每条标明影响范围与类别：
@@ -119,16 +136,6 @@ struct KnownGap {
   const char* why;
 };
 const KnownGap kKnownGaps[] = {
-    // 组字中 Ctrl / Alt / Ctrl+Shift 组合键。Rime 只处理少数键（删词 Ctrl+D、隐藏 Ctrl+X、降频
-    // Ctrl+J、Ctrl+数字、Ctrl+Enter/Backspace/Left/Right/Del、Alt+Left/Right、Ctrl+Shift+3/4/Enter），
-    // 其余（Ctrl+A/C/V/Z 等）拒绝。TIP 组字时一律声明吞掉。删词等快捷键可在设置页改绑，
-    // 所以不能在 TIP 里写死一张表，需要按实际生效的配置得出（待定）。
-    {State::kComposingZh, "Ctrl", nullptr, "严格宿主", "故障", "组字中常用快捷键被吞（Ctrl+A/C/V 等）"},
-    {State::kComposingZh, "Alt", nullptr, "严格宿主", "故障", "同上，Alt 组合键"},
-    {State::kComposingZh, "Ctrl+Shift", nullptr, "严格宿主", "故障", "同上，Ctrl+Shift 组合键"},
-    {State::kComposingZhAsciiPunct, "Ctrl", nullptr, "严格宿主", "故障", "同上（英文标点状态）"},
-    {State::kComposingZhAsciiPunct, "Alt", nullptr, "严格宿主", "故障", "同上（英文标点状态）"},
-    {State::kComposingZhAsciiPunct, "Ctrl+Shift", nullptr, "严格宿主", "故障", "同上（英文标点状态）"},
     // 英文标点状态下组字时按标点：Rime 先上屏候选，再把标点交给应用（拒绝但有副作用）。
     // 普通宿主里得到“候选+标点”，严格宿主里标点丢失。
     {State::kComposingZhAsciiPunct, "-", nullptr, "严格宿主", "故障", "英文标点状态组字后按标点，标点丢失"},
@@ -153,7 +160,7 @@ class Harness {
     const std::wstring logs = work + L"\\log";
     for (const auto& d : {work, user, state, logs}) CreateDirectoryW(d.c_str(), nullptr);
     if (!real_user.empty()) {
-      for (const wchar_t* pattern : {L"suzu_settings.yaml", L"suzu_appearance.yaml", L"*.custom.yaml"}) {
+      for (const wchar_t* pattern : {L"suzu_settings.yaml", L"*.custom.yaml"}) {
         WIN32_FIND_DATAW fd;
         HANDLE h = FindFirstFileW((real_user + L"\\" + pattern).c_str(), &fd);
         if (h == INVALID_HANDLE_VALUE) continue;
@@ -252,6 +259,101 @@ class Harness {
 
   const protocol::SnapshotResponse& last() const { return last_; }
 
+  // 停在英文时的两个开关，走真实核心；时间用假的，不真等十分钟。返回没通过的条数。
+  int CheckEnglish(const std::wstring& work) {
+    using protocol::kCmdEnglishKey;
+    using protocol::kCmdFocusHint;
+    static uint64_t now = 0;
+    now = 1000000;
+    constexpr uint64_t kTen = suzu::win::server::EnglishIdle::kTimeoutMs;
+    int bad = 0;
+    const auto check = [&bad](bool ok, const char* what) {
+      if (!ok) ++bad, std::printf("违约    英文状态：%s\n", what);
+    };
+    const std::wstring path = work + L"\\input_prefs.json";
+    const auto write = [&path](const char* text) {
+      DeleteFileW(path.c_str());
+      if (*text == 0) return;
+      Sleep(20);  // 修改时间要和上一份不同
+      std::ofstream(std::filesystem::path(path), std::ios::binary) << text;
+    };
+    const auto focus = [this](uint64_t session, const char* app) {
+      protocol::ActivateSessionRequest req;
+      req.session_id = session;
+      req.app_id = app;
+      protocol::SnapshotResponse s;
+      bridge_.ActivateSession(req, s);
+      if (session == session_) last_ = s;
+      return s;
+    };
+    const auto command = [this](uint64_t session, int32_t cmd, int32_t arg) {
+      protocol::CommandRequest req;
+      req.session_id = session;
+      req.command = cmd;
+      req.arg = arg;
+      protocol::SnapshotResponse s;
+      if (bridge_.Command(req, s) != protocol::ErrorCode::kOk) s.handled = s.ascii_mode = true;
+      return s;
+    };
+    uint64_t other = 0;
+    if (bridge_.CreateSession(other) != protocol::ErrorCode::kOk) return 1;
+    write("");
+    bridge_.SetClockForTest([] { return now; });
+    bridge_.SetEnglishPrefsPath(path);
+
+    // 都关着：不提示，过多久都停在英文
+    check(Enter(State::kIdleEn), "进入英文");
+    protocol::SnapshotResponse s = focus(other, "b");
+    check(s.ascii_mode && !s.english_focus_hint && !s.english_idle_revert, "默认关闭");
+    check(!command(other, kCmdFocusHint, 0).handled, "关着不提示");
+    now += kTen * 2;
+    check(!bridge_.EnglishIdleDue(now) && focus(session_, "a").ascii_mode, "关着不切回");
+
+    // 打开后换一次输入框就生效
+    write("{\"englishFocusHint\":true,\"englishIdleRevert\":true}");
+    s = focus(other, "b");
+    check(s.ascii_mode && s.english_focus_hint && s.english_idle_revert, "打开后生效");
+    check(command(other, kCmdFocusHint, 0).handled && !command(other, kCmdFocusHint, 0).handled, "同一个应用只提示一次");
+    now += kTen - 1;
+    check(command(other, kCmdEnglishKey, 0).ascii_mode, "没到时间");
+    now += kTen - 1;
+    check(!bridge_.EnglishIdleDue(now) && command(other, kCmdEnglishKey, 500).ascii_mode, "按过键重新计时");
+    now += kTen - 500;
+    check(bridge_.EnglishIdleDue(now), "到点");
+    check(!command(other, kCmdEnglishKey, 0).ascii_mode, "到点后按键前先切回中文");
+    check(!focus(session_, "a").ascii_mode && !command(session_, kCmdFocusHint, 0).handled, "别的输入框也是中文，不提示");
+
+    // 定时切回：手动切换过的不会被反着切到英文
+    check(Enter(State::kIdleEn), "再进入英文");
+    check(!command(session_, kCmdFocusHint, 0).handled, "刚切到英文时已经看过提示");
+    check(focus(other, "b").ascii_mode && command(other, kCmdFocusHint, 0).handled, "重新切到英文后别的应用再提示");
+    now += kTen;
+    bridge_.RevertEnglishIfIdle();
+    bridge_.RevertEnglishIfIdle();
+    check(!focus(session_, "a").ascii_mode && !bridge_.EnglishIdleDue(now + kTen * 9), "定时切回中文");
+
+    // 到点前关掉开关
+    check(Enter(State::kIdleEn), "第三次进入英文");
+    write("");
+    now += kTen;
+    bridge_.RevertEnglishIfIdle();
+    check(focus(session_, "a").ascii_mode, "关掉后不再切回");
+
+    // 大写锁定带来的英文也会切回，关大写后仍是中文
+    write("{\"englishIdleRevert\":true}");
+    focus(session_, "a");
+    check(Enter(State::kIdleZh), "回到中文");
+    KeyFlow flow;
+    check(PressCaps(true, flow, s) && s.ascii_mode, "开大写进英文");
+    now += kTen;
+    bridge_.RevertEnglishIfIdle();
+    check(PressCaps(false, flow, s) && !s.ascii_mode, "关大写后是中文");
+    write("");
+    focus(session_, "a");
+    bridge_.DestroySession(other);
+    return bad;
+  }
+
  private:
   CoreBridge bridge_;
   uint64_t session_ = 0;
@@ -275,7 +377,7 @@ int wmain(int argc, wchar_t** argv) {
   // 设了 SUZU_KEY_CONTRACT_DUMP 就逐条打印预测与实际，供排查用。
   const bool dump = GetEnvironmentVariableW(L"SUZU_KEY_CONTRACT_DUMP", nullptr, 0) > 0;
   const bool bundled = argc <= 4;  // 没给真实用户目录：只用随包默认配置
-  int failures = 0, known = 0, healed = 0, checked = 0;
+  int failures = 0, known = 0, healed = 0, checked = 0, ruled = 0;
 
   // Caps Lock 按下本身（issue #3 追报：组字时开 Caps，字母和 Backspace 都失灵）。
   // 随包配置 good_old_caps_lock: true、Caps_Lock: clear：开 Caps 时组字被清掉且进入英文，
@@ -419,8 +521,8 @@ int wmain(int argc, wchar_t** argv) {
           }
         }
         const protocol::SnapshotResponse before = h.last();
-        // 空闲组合键：TIP 发给 Rime 后按结果吞键，声明结果就是 after.handled，下面再补上。
-        const bool ask = flow.IsIdleChord(ks, tk);
+        // 组合键：TIP 发给 Rime 后按结果吞键，声明结果就是 after.handled，下面再补上。
+        const bool ask = flow.IsChord(ks, tk);
         bool claim = ask ? false : flow.TestKeyDown(ks, tk);
 
         protocol::SnapshotResponse after;
@@ -445,6 +547,21 @@ int wmain(int argc, wchar_t** argv) {
           std::printf("DUMP\t%s\t%s\t%s\tclaim=%d%s\thandled=%d\tcommit=%s\tpreedit=%s\n", StateName(st), m.name,
                       k.name, claim ? 1 : 0, ask ? "(ask)" : "", after.handled ? 1 : 0,
                       after.commit_text.c_str(), after.preedit.c_str());
+        }
+        // 服务的组合键规则。引擎自己绑了这个键时（随包配置的 Ctrl+X 隐藏候选）规则不适用：
+        // 引擎处理了，且不是撤销，就按普通键核对。
+        const ServerRule rule = ServerRuleFor(st, m.name, k.name);
+        if (rule == ServerRule::kEat || (rule == ServerRule::kPass && !after.handled)) {
+          ++ruled;
+          const bool want_handled = rule == ServerRule::kEat;
+          if (after.handled != want_handled || after.composing || !after.preedit.empty() ||
+              !after.commit_text.empty() || !after.candidates.empty()) {
+            ++failures;
+            std::printf("违约    %-8s %-10s %-9s 应结束组字并%s：handled=%d composing=%d commit=\"%s\" preedit=\"%s\"\n",
+                        StateName(st), m.name, k.name, want_handled ? "吞键" : "交给应用", after.handled ? 1 : 0,
+                        after.composing ? 1 : 0, after.commit_text.c_str(), after.preedit.c_str());
+          }
+          continue;
         }
         // Rime 拒绝了这个键，却改了状态：宿主还会再处理一次这个键。
         const bool side_effect = !after.handled &&
@@ -485,9 +602,14 @@ int wmain(int argc, wchar_t** argv) {
       }
     }
   }
+  failures += h.CheckEnglish(argv[3]);
   h.Stop();
-  std::printf("\n检查 %d 个组合：违约 %d，已知 %d，已知清单中已一致 %d\n", checked, failures,
-              known, healed);
+  std::printf("\n检查 %d 个组合：违约 %d，已知 %d，已知清单中已一致 %d，按服务规则核对 %d\n", checked, failures,
+              known, healed, ruled);
+  if (bundled && ruled == 0) {
+    ++failures;
+    std::printf("违约    没有一个组合走到服务规则\n");
+  }
   if (known > 0) {
     std::printf("已知不一致（技术债务，未解决）：\n");
     for (const auto& g : kKnownGaps) {

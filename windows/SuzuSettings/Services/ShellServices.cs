@@ -6,6 +6,10 @@ namespace SuzuSettings.Services;
 public interface IFeedbackService
 {
     void Show(FeedbackSeverity severity, string title, string message);
+
+    /// <summary>带一个按钮的提示，如“撤销”。</summary>
+    void Show(FeedbackSeverity severity, string title, string message, string actionText, Func<Task> action) =>
+        Show(severity, title, message);
 }
 
 /// <summary>窗口忙碌状态。每次 <see cref="Begin"/> 计一次引用，释放返回值时减一，计数归零才算空闲。</summary>
@@ -25,13 +29,12 @@ public interface IStatusSource
 public interface IPickerService
 {
     Task<string?> PickModelFileAsync();
-    Task<string?> PickGrammarFileAsync();
     Task<string?> PickFolderAsync();
     /// <summary>选择要导入的词库文件（Rime .dict.yaml、搜狗 .scel、文本 .txt）。</summary>
     Task<string?> PickDictFileAsync();
 }
 
-/// <summary>在线模型与万象语法模型的下载/本地导入服务。</summary>
+/// <summary>在线模型的下载服务，以及已装万象语法模型的状态与移除。</summary>
 public interface IModelDownloadService
 {
     /// <summary>
@@ -50,15 +53,7 @@ public interface IModelDownloadService
 
     GrammarStatusInfo GetGrammarStatus(string userDir);
 
-    Task<GrammarStatusInfo> DownloadGrammarAsync(
-        string userDir,
-        IProgress<double>? progress,
-        CancellationToken cancellationToken);
-
-    Task<GrammarStatusInfo> ImportGrammarFileAsync(
-        string sourcePath,
-        string userDir,
-        CancellationToken cancellationToken);
+    Task RemoveGrammarAsync(string userDir);
 }
 
 /// <summary>在资源管理器中打开目录；目录不存在时返回 false。</summary>

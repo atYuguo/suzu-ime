@@ -8,7 +8,7 @@ namespace SuzuSettings.Services;
 
 // 用户导入词库（ime-151、ime-152）。词库的解析、合并都在输入核心里（C API suzu_dicts_*），
 // 设置程序经服务的控制通道调用（dicts.* 动作）。改动类调用成功后服务会请求部署：输入核心部署时
-// 装上新词库，验证通过才切换，失败保留上一份。界面按 memdb-docs ime/2026-12-09-dict-page-ui-spec.md。
+// 装上新词库，验证通过才切换，失败保留上一份。
 
 public sealed class DictCounts
 {
@@ -302,6 +302,7 @@ public sealed class DictService : IDictService
     private const uint SlowTimeoutMs = 120000;
 
     private static readonly HttpClient Http = CreateHttpClient();
+    private static readonly HttpClient Metadata = CreateHttpClient(redirect: false);
     private static readonly HttpClient Mirror = CreateHttpClient(redirect: false);
 
     private readonly string? _pipeName;
@@ -313,7 +314,11 @@ public sealed class DictService : IDictService
 
     private static HttpClient CreateHttpClient(bool redirect = true)
     {
-        var client = new HttpClient(new HardenedAccess.Gate(redirect: redirect)) { Timeout = TimeSpan.FromMinutes(10) };
+        var client = new HttpClient(new HardenedAccess.Gate(redirect: redirect))
+        {
+            Timeout = TimeSpan.FromMinutes(10),
+            MaxResponseContentBufferSize = 256 * 1024, // 词库文件用 ResponseHeadersRead 流式读取
+        };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("SuzuSettings/0.1");
         return client;
     }
@@ -378,7 +383,7 @@ public sealed class DictService : IDictService
         request.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
-        using HttpResponseMessage resp = await Http.SendAsync(request, timeout.Token);
+        using HttpResponseMessage resp = await Metadata.SendAsync(request, timeout.Token);
         resp.EnsureSuccessStatusCode();
         string json = await resp.Content.ReadAsStringAsync(timeout.Token);
         if (json.Length > 256 * 1024) throw new InvalidDataException("名录太大");
@@ -402,7 +407,7 @@ public sealed class DictService : IDictService
         request.Headers.Accept.ParseAdd("application/vnd.github+json");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
-        using HttpResponseMessage resp = await Http.SendAsync(request, timeout.Token);
+        using HttpResponseMessage resp = await Metadata.SendAsync(request, timeout.Token);
         resp.EnsureSuccessStatusCode();
         using JsonDocument doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(timeout.Token));
         JsonElement first = doc.RootElement.ValueKind == JsonValueKind.Array && doc.RootElement.GetArrayLength() > 0

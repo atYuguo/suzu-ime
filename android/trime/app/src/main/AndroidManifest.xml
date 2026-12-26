@@ -11,10 +11,18 @@ SPDX-License-Identifier: GPL-3.0-or-later
     <!-- Shizuku 的库要求 API 23，Trime 的 minSdk 是 21；Shizuku 本身只在 6.0 以上的系统上有意义，旧系统上这条功能不会生效 -->
     <uses-sdk tools:overrideLibrary="rikka.shizuku.provider,rikka.shizuku.api,rikka.shizuku.shared,rikka.shizuku.aidl" />
     <uses-permission android:name="android.permission.VIBRATE" />
-    <!-- 与本机的 AI 重排守护进程（rimellmd）通信，下载模型、词库与更新 -->
+    <!-- 与本机的 AI 重排守护进程（suzud）通信，下载模型、词库与更新 -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- 设备同步：Android 17 起访问局域网设备要这个运行时权限 -->
-    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <!-- 设备同步经蓝牙直连。扫描结果不用来推断位置；Android 11 及更早扫描蓝牙要位置权限 -->
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" tools:targetApi="s" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
+    <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+    <uses-feature android:name="android.hardware.location" android:required="false" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 检查更新：下载新版 APK 后调起系统安装器 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -43,6 +51,19 @@ SPDX-License-Identifier: GPL-3.0-or-later
             android:multiprocess="false"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
+
+        <!-- 主进程在覆盖安装期间可能没能启动，更新通知必须由另一个进程接收。 -->
+        <receiver
+            android:name=".receiver.ImeUpdateReceiver"
+            android:exported="false"
+            android:process=":ime_update">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name=".receiver.ImeProcessReceiver"
+            android:exported="false" />
 
         <service
             android:name=".ime.core.TrimeInputMethodService"

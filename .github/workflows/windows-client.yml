@@ -29,17 +29,15 @@ jobs:
           cmake --build tmp/build-proto-mac --parallel
           ctest --test-dir tmp/build-proto-mac --output-on-failure
 
-      - name: 获取 Mac 端 input-core 依赖（librime 1.18.0 / llama.cpp b11632 / 原生管线头文件）
+      - name: 获取 Mac 端 input-core 依赖（llama.cpp b11632）
         run: |
           mkdir -p "$IME_DEPS"
-          bash input-core/scripts/fetch_librime.sh "$IME_DEPS"
           git clone --depth 1 --branch b11632 https://github.com/ggml-org/llama.cpp.git "$IME_DEPS/llama.cpp"
           test "$(git -C "$IME_DEPS/llama.cpp" rev-parse HEAD)" = 62df1815bc053066761f4eac58e288f23778e164
-          bash input-core/scripts/fetch_native_headers.sh "$IME_DEPS"
 
       - name: 构建 Mac 真依赖 input-core 并运行 CTest
         run: |
-          cmake -S input-core -B tmp/build-core-mac -DCMAKE_BUILD_TYPE=Release "-DSUZU_BOOST_SOURCE_DIR=$IME_DEPS/boost-1.92.0"
+          cmake -S input-core -B tmp/build-core-mac -DCMAKE_BUILD_TYPE=Release
           cmake --build tmp/build-core-mac --parallel
           ctest --test-dir tmp/build-core-mac --output-on-failure
 
@@ -54,28 +52,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: 获取 Windows 端 input-core 依赖（librime 1.18.0 / llama.cpp b11632）
+      - name: 获取 Windows 端 input-core 依赖（llama.cpp b11632）
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force "$env:IME_DEPS" | Out-Null
-          powershell -NoProfile -ExecutionPolicy Bypass -File input-core/scripts/fetch_librime_win.ps1 -DepsRoot "$env:IME_DEPS"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git clone --depth 1 --branch b11632 https://github.com/ggml-org/llama.cpp.git "$env:IME_DEPS/llama.cpp"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ((git -C "$env:IME_DEPS/llama.cpp" rev-parse HEAD) -ne "62df1815bc053066761f4eac58e288f23778e164") {
             throw "Unexpected llama.cpp revision"
           }
-
-      - name: 缓存 boost 1.92.0 头文件（原生管线用）
-        if: github.ref_type != 'tag' # 发布构建始终由下载脚本核验压缩包
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ime-deps/boost-1.92.0
-          key: boost-1.92.0-headers
-
-      - name: 获取原生管线头文件（librime 1.18.0 源码、marisa-trie、boost 1.92.0）
-        shell: pwsh
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File input-core/scripts/fetch_native_headers_win.ps1 -DepsRoot "$env:IME_DEPS"
 
       - name: 安装 Vulkan SDK（硬件加速，ime-188；与本机开发用的 1.4.363 一致）
         shell: pwsh
@@ -104,7 +89,7 @@ jobs:
           set "PATH=%ProgramFiles%\LLVM\bin;%VS_DIR%\VC\Tools\Llvm\x64\bin;%PATH%"
           where clang-cl || exit /b 1
           clang-cl --version || exit /b 1
-          cmake -G Ninja -S input-core -B tmp/build-core-real-x64 -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DSUZU_INPUT_CORE_WITH_RIME=ON -DSUZU_INPUT_CORE_WITH_AI=ON -DSUZU_VULKAN=ON "-DSUZU_BOOST_SOURCE_DIR=%IME_DEPS%/boost-1.92.0" || exit /b 1
+          cmake -G Ninja -S input-core -B tmp/build-core-real-x64 -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DSUZU_VULKAN=ON || exit /b 1
           cmake --build tmp/build-core-real-x64 --parallel || exit /b 1
           dumpbin /exports tmp\build-core-real-x64\rime_llm.dll | findstr /C:"suzu_core_handshake" || exit /b 1
           rem vulkan-1.dll 必须是延迟加载：放在普通导入表里时，没有显卡驱动的机器连核心都加载不了
@@ -116,9 +101,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-real-core-x64
-          path: |
-            tmp/build-core-real-x64/rime_llm.dll
-            tmp/build-core-real-x64/rime.dll
+          path: tmp/build-core-real-x64/rime_llm.dll
           if-no-files-found: error
 
   windows-native-x64:
@@ -129,6 +112,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: 构建并运行跨端渲染核心（core/render）单测
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%I in (`^""%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath^"`) do set "VS_DIR=%%I"
+          if not defined VS_DIR exit /b 1
+          call "%VS_DIR%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          cmake -G Ninja -S core/render -B tmp/build-render-x64 -DCMAKE_BUILD_TYPE=Release || exit /b 1
+          cmake --build tmp/build-render-x64 --parallel || exit /b 1
+          ctest --test-dir tmp/build-render-x64 --output-on-failure || exit /b 1
 
       - name: 配置、构建并运行 x64 协议与传输测试（正式默认关闭测试开关）
         shell: cmd
@@ -146,10 +139,10 @@ jobs:
         shell: pwsh
         run: |
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          $out = cmd /c "call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && dumpbin /headers tmp\build-win-x64\SuzuTIP\SuzuTIP.dll && dumpbin /exports tmp\build-win-x64\SuzuTIP\SuzuTIP.dll && dumpbin /dependents tmp\build-win-x64\SuzuTIP\SuzuTIP.dll"
+          $out = cmd /c "call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && dumpbin /headers tmp\build-win-x64\SuzuTIP\SuzuTIP.dll && dumpbin /exports tmp\build-win-x64\SuzuTIP\SuzuTIP.dll && dumpbin /dependents tmp\build-win-x64\SuzuTIP\SuzuTIP.dll && dumpbin /headers tmp\build-win-x64\SuzuTIP\SuzuTipCore.dll && dumpbin /exports tmp\build-win-x64\SuzuTIP\SuzuTipCore.dll && dumpbin /dependents tmp\build-win-x64\SuzuTIP\SuzuTipCore.dll"
           $text = $out -join "`n"
           if ($text -notmatch "8664 machine \(x64\)") { throw "Expected x64 PE header" }
-          foreach ($sym in @("DllCanUnloadNow", "DllGetClassObject", "DllRegisterServer", "DllUnregisterServer")) {
+          foreach ($sym in @("DllCanUnloadNow", "DllGetClassObject", "DllRegisterServer", "DllUnregisterServer", "SuzuTipCoreGetApi")) {
             if ($text -notmatch $sym) { throw "Missing COM export: $sym" }
           }
           foreach ($forbidden in @("rime_llm", "suzu_input_core", "rime\.dll", "lua", "Microsoft\.UI", "VCRUNTIME140", "MSVCP140")) {
@@ -161,6 +154,7 @@ jobs:
           name: windows-native-x64
           path: |
             tmp/build-win-x64/SuzuTIP/SuzuTIP.dll
+            tmp/build-win-x64/SuzuTIP/SuzuTipCore.dll
             tmp/build-win-x64/SuzuServer/SuzuServer.exe
             tmp/build-win-x64/SuzuSetup/SuzuSetup.exe
             tmp/build-win-x64/SuzuControl/SuzuControl.dll
@@ -197,10 +191,10 @@ jobs:
         shell: pwsh
         run: |
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          $out = cmd /c "call `"$vs\VC\Auxiliary\Build\vcvarsamd64_x86.bat`" >nul && dumpbin /headers tmp\build-win-x86\SuzuTIP\SuzuTIP.dll && dumpbin /exports tmp\build-win-x86\SuzuTIP\SuzuTIP.dll && dumpbin /dependents tmp\build-win-x86\SuzuTIP\SuzuTIP.dll"
+          $out = cmd /c "call `"$vs\VC\Auxiliary\Build\vcvarsamd64_x86.bat`" >nul && dumpbin /headers tmp\build-win-x86\SuzuTIP\SuzuTIP.dll && dumpbin /exports tmp\build-win-x86\SuzuTIP\SuzuTIP.dll && dumpbin /dependents tmp\build-win-x86\SuzuTIP\SuzuTIP.dll && dumpbin /headers tmp\build-win-x86\SuzuTIP\SuzuTipCore.dll && dumpbin /exports tmp\build-win-x86\SuzuTIP\SuzuTipCore.dll && dumpbin /dependents tmp\build-win-x86\SuzuTIP\SuzuTipCore.dll"
           $text = $out -join "`n"
           if ($text -notmatch "14C machine \(x86\)") { throw "Expected x86 PE header" }
-          foreach ($sym in @("DllCanUnloadNow", "DllGetClassObject", "DllRegisterServer", "DllUnregisterServer")) {
+          foreach ($sym in @("DllCanUnloadNow", "DllGetClassObject", "DllRegisterServer", "DllUnregisterServer", "SuzuTipCoreGetApi")) {
             if ($text -notmatch $sym) { throw "Missing COM export: $sym" }
           }
           foreach ($forbidden in @("rime_llm", "suzu_input_core", "rime\.dll", "lua", "Microsoft\.UI", "VCRUNTIME140", "MSVCP140")) {
@@ -212,6 +206,7 @@ jobs:
           name: windows-native-x86
           path: |
             tmp/build-win-x86/SuzuTIP/SuzuTIP.dll
+            tmp/build-win-x86/SuzuTIP/SuzuTipCore.dll
             tmp/build-win-x86/tests/integration/win_ipc_client.exe
             tmp/build-win-x86/tests/integration/win_render_test.exe
           if-no-files-found: error
@@ -228,7 +223,7 @@ jobs:
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: '10.0.x'
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -253,7 +248,7 @@ jobs:
       - name: 运行设置程序 ViewModel 单元测试
         shell: pwsh
         run: |
-          dotnet test windows/SuzuSettings.Tests/SuzuSettings.Tests.csproj -c Release
+          dotnet test windows/SuzuSettings.Tests/SuzuSettings.Tests.csproj -c Release "-p:SuzuControlDll=$PWD/tmp/build-win-x64/SuzuControl/SuzuControl.dll"
 
       - name: 发布正式自包含 WinUI 3 设置应用（无测试 CLI 开关）与测试版设置应用
         shell: pwsh

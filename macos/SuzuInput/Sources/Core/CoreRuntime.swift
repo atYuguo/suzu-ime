@@ -5,8 +5,7 @@ import Foundation
 ///
 /// 输入法进程不直接用应用包里的文件，而是用 APFS 克隆出来的副本（瞬间完成，不额外占空间）。
 /// 安装器之后改应用包时不碰正在运行的代码和数据；换核心失败时，旧版本目录还在，可以回滚。
-/// 令牌写在 Info.plist 的 SuzuCoreToken 里，构建时也用它给 librime 的 install name 加版本号，
-/// 两个版本的核心在同一进程里各用各的依赖。
+/// 令牌写在 Info.plist 的 SuzuCoreToken 里。核心只依赖系统库，两个版本在同一进程里互不影响。
 struct CoreRuntime: Sendable, Equatable {
     let token: String
     let directory: URL
@@ -21,8 +20,13 @@ struct CoreRuntime: Sendable, Equatable {
         let version: String
         let token: String
         let frontendABI: Int
-        /// 前端主程序的内容摘要（SuzuFrontendHash）。读不到时为 nil，按未知处理
+        /// 前端的标识（SuzuFrontendHash）。读不到时为 nil，按未知处理
         var frontendHash: String? = nil
+        /// 外壳的标识（SuzuShellHash）。没有外壳的旧版为 nil
+        var shellHash: String? = nil
+
+        /// 核心与前端都相同才算同一版
+        var buildKey: String { "\(token)/\(frontendHash ?? "")" }
     }
 
     static func bundleInfo(at bundleURL: URL) -> BundleInfo? {
@@ -35,10 +39,11 @@ struct CoreRuntime: Sendable, Equatable {
 
     static func bundleInfo(from dict: [String: Any]) -> BundleInfo? {
         guard let token = dict["SuzuCoreToken"] as? String, isValidToken(token),
-              let version = AppUpdater.bundleVersion(from: dict) else { return nil }
+              let version = dict["SuzuReleaseVersion"] as? String ?? dict["CFBundleShortVersionString"] as? String else { return nil }
         let abi = (dict["SuzuFrontendABI"] as? Int) ?? Int(dict["SuzuFrontendABI"] as? String ?? "") ?? 0
-        let frontend = (dict["SuzuFrontendHash"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        return BundleInfo(version: version, token: token, frontendABI: abi, frontendHash: frontend)
+        func hash(_ key: String) -> String? { (dict[key] as? String).flatMap { isValidToken($0) ? $0 : nil } }
+        return BundleInfo(version: version, token: token, frontendABI: abi,
+                          frontendHash: hash("SuzuFrontendHash"), shellHash: hash("SuzuShellHash"))
     }
 
     static func isValidToken(_ token: String) -> Bool {
@@ -48,25 +53,37 @@ struct CoreRuntime: Sendable, Equatable {
 
     /// 从应用包准备令牌对应的版本目录。已有完整目录时直接用；否则克隆到临时目录，写好完成标记后一次改名。
     static func prepare(bundleURL: URL, token: String, root: URL) throws -> CoreRuntime {
+        guard isValidToken(token) else { throw POSIXError(.EINVAL) }
         let fm = FileManager.default
+        let contents = bundleURL.appendingPathComponent("Contents", isDirectory: true)
+        let core = "Frameworks/libsuzu_input_core.dylib"
+        // .complete 只说明上次复制完成。不能用已改动的运行目录副本来决定加载哪个核心、信任哪些模型。
+        func matchesBundle(_ directory: URL) -> Bool {
+            for name in [core, "SharedSupport/models.json", "SharedSupport/pleroma.json"] {
+                let file = directory.appendingPathComponent(name)
+                guard let attrs = try? fm.attributesOfItem(atPath: file.path),
+                      attrs[.type] as? FileAttributeType == .typeRegular,
+                      fm.contentsEqual(atPath: contents.appendingPathComponent(name).path, andPath: file.path)
+                else { return false }
+            }
+            return true
+        }
         let dest = root.appendingPathComponent(token, isDirectory: true)
         let runtime = CoreRuntime(token: token, directory: dest)
-        if fm.fileExists(atPath: dest.appendingPathComponent(completeMarker).path) { return runtime }
+        if fm.fileExists(atPath: dest.appendingPathComponent(completeMarker).path), matchesBundle(dest) { return runtime }
 
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         let staging = root.appendingPathComponent(".\(token).\(getpid()).tmp", isDirectory: true)
         try? fm.removeItem(at: staging)
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
         do {
-            let contents = bundleURL.appendingPathComponent("Contents", isDirectory: true)
-            try clone(contents.appendingPathComponent("Frameworks"), to: staging.appendingPathComponent("Frameworks"))
+            try fm.createDirectory(at: staging.appendingPathComponent("Frameworks"), withIntermediateDirectories: true)
+            try clone(contents.appendingPathComponent(core), to: staging.appendingPathComponent(core))
             let shared = contents.appendingPathComponent("SharedSupport")
             if fm.fileExists(atPath: shared.path) {
                 try clone(shared, to: staging.appendingPathComponent("SharedSupport"))
             }
-            guard fm.fileExists(atPath: staging.appendingPathComponent("Frameworks/libsuzu_input_core.dylib").path) else {
-                throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: contents.path])
-            }
+            guard matchesBundle(staging) else { throw POSIXError(.EIO) }
             try Data().write(to: staging.appendingPathComponent(completeMarker))
             try? fm.removeItem(at: dest)
             try fm.moveItem(at: staging, to: dest)
@@ -92,22 +109,26 @@ struct CoreRuntime: Sendable, Equatable {
         case restart(String)
         /// 读不到某一方的构建身份，不自动替换
         case unknown(String)
+        /// 前端没变，由前端自己换核心
         case swap(BundleInfo)
+        /// 前端变了，由外壳换上新前端，核心随之换新
+        case replaceFrontend(BundleInfo)
     }
 
     /// 升级请求到来时，判断能否在进程内换核心。只看版本信息。
     static func swapDecision(running: BundleInfo?, installed: BundleInfo?, swapCount: Int, swapLimit: Int,
-                             pending: Bool, failedTokens: Set<String>) -> SwapDecision {
+                             pending: Bool, failedBuilds: Set<String>) -> SwapDecision {
         guard let running, let installed else { return .restart("missing version info") }
         guard let runningFrontend = running.frontendHash, let installedFrontend = installed.frontendHash else {
             return .unknown("frontend hash unavailable")
         }
-        if installedFrontend != runningFrontend { return .restart("frontend changed") }
-        if installed.token == running.token { return .current }
+        if installed.shellHash != running.shellHash { return .restart("shell changed") }
+        if installed.buildKey == running.buildKey { return .current }
         if pending { return .restart("a swap is already pending") }
-        if installed.frontendABI != running.frontendABI { return .restart("frontend ABI changed") }
         if swapCount >= swapLimit { return .restart("swap limit reached") }
-        if failedTokens.contains(installed.token) { return .restart("this version failed to load before") }
+        if failedBuilds.contains(installed.buildKey) { return .restart("this version failed to load before") }
+        if installedFrontend != runningFrontend { return .replaceFrontend(installed) }
+        if installed.frontendABI != running.frontendABI { return .restart("frontend ABI changed") }
         return .swap(installed)
     }
 

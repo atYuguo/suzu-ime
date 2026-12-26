@@ -39,6 +39,20 @@ public sealed class SettingsBackupTests : IDisposable
     }
 
     [Fact]
+    public async Task Index_rebuild_reports_result()
+    {
+        var (vm, service, feedback) = Create(_home);
+        await vm.RebuildIndexCommand.ExecuteAsync(null);
+        Assert.Contains("rebuild_index", service.Calls);
+        Assert.DoesNotContain("deploy", service.Calls);
+        Assert.Equal(FeedbackSeverity.Success, feedback.Last.Severity);
+        service.RebuildError = "offline";
+        await vm.RebuildIndexCommand.ExecuteAsync(null);
+        Assert.Equal(FeedbackSeverity.Error, feedback.Last.Severity);
+        Assert.Equal("offline", feedback.Last.Message);
+    }
+
+    [Fact]
     public async Task Backup_round_trips_settings_mapping_and_appearance()
     {
         CandidateMappingStore.Save(_home, new[] { new CandidateMapping("xiao", "😄 😆") });
@@ -60,7 +74,6 @@ public sealed class SettingsBackupTests : IDisposable
         Assert.Equal("Control+d", ((JsonElement)service.SavedChanges["key_binder/drop_cand"]!).GetString());
         Assert.Equal(new[] { new CandidateMapping("xiao", "😄 😆") }, CandidateMappingStore.Load(_office));
         Assert.Equal(look with { }, service.SavedAppearance! with { });
-        Assert.Contains("deploy", service.Calls);   // 模糊音规则变了
         Assert.Equal((FeedbackSeverity.Success, "已导入设置", ""), feedback.Last);
     }
 
@@ -87,7 +100,6 @@ public sealed class SettingsBackupTests : IDisposable
         Assert.Equal(2, service.SaveHistory.Count);
         Assert.Equal(new[] { "suzu_fuzzy/nl" }, service.SavedChanges!.Keys);
         Assert.Equal(0, service.AppearanceSaveCount);
-        Assert.DoesNotContain("deploy", service.Calls);
         Assert.Equal(FeedbackSeverity.Success, feedback.Last.Severity);
         Assert.Contains("2 项本版本不支持", feedback.Last.Message);
         Assert.Contains("外观来自其他平台", feedback.Last.Message);
