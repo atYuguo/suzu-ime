@@ -3,7 +3,7 @@
 // 设备同步（ime-201）：服务进程持有输入核心，同步服务跑在这里；设置程序经控制通道读状态、发操作。
 // 照 macOS 的 DeviceSync.swift：
 //
-// - 设置程序打开同步页才创建服务。
+// - 设置程序打开同步页才创建服务。局域网由核心处理，仅授权本次页面访问，发现另行开启。
 // - 同步页打开着、“蓝牙同步与发现”也开着，才查找并连接附近的设备（ble_sync.h）。
 // - 只读实例（同一账号的另一个登录会话）不启动同步。
 
@@ -44,11 +44,13 @@ class DeviceSync {
  private:
   struct Nearby {
     std::string id, name, platform;
+    bool lan = false;
   };
 
   bool EnsureStarted();
   void StopNearby();   // 调用方持有 lifecycle_，停止连接并清空本次发现及配对状态
   // 本机显式授权，旧版的局域网开关、上游偏好和配对记录均不能授权蓝牙。
+  void DropLinks(bool lan);   // 调用方持有 mu_
   bool NearbyOn() const;
   bool SetNearby(bool on);
   void OnEvent(const std::string& event, const std::string& detail);
@@ -63,6 +65,7 @@ class DeviceSync {
   std::mutex mu_;   // 下面的状态
   SuzuSync* sync_ = nullptr;
   std::shared_ptr<BleSync> ble_;
+  bool lan_on_ = false;
   std::string my_id_, my_name_;
   std::map<std::string, Nearby> nearby_;   // 接上的设备，按设备 id
   std::string prompt_;                     // pair_code 事件的原始 JSON，空为没有

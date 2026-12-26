@@ -78,5 +78,9 @@ const SuzuCoreApi *suzu_core_api_load(const char *path, char *error_buf, unsigne
   *(void **)&api->suzu_sync_link_ready = dlsym(lib, "suzu_sync_link_ready");
   *(void **)&api->suzu_sync_link_close = dlsym(lib, "suzu_sync_link_close");
   *(void **)&api->suzu_sync_link_free = dlsym(lib, "suzu_sync_link_free");
+  *(void **)&api->suzu_sync_lan_set = dlsym(lib, "suzu_sync_lan_set");
+  *(void **)&api->suzu_sync_lan_discover = dlsym(lib, "suzu_sync_lan_discover");
+  *(void **)&api->suzu_sync_lan_connect = dlsym(lib, "suzu_sync_lan_connect");
+  *(void **)&api->suzu_sync_lan_state_json = dlsym(lib, "suzu_sync_lan_state_json");
   return api;
 }

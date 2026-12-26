@@ -21,7 +21,8 @@ public sealed partial class MigrationPage : Page
     private readonly HashSet<string> _expanded = new();
     private readonly Dictionary<string, bool> _asHost = new();   // 附近设备的“本机角色”选择，默认主机
     private ContentDialog? _pairDialog;
-    private string _pairDialogPeer = "";
+    private SyncPrompt? _shownPrompt;
+    private string _lanAddress = "";
     private bool _dialogOpen;
 
     public MigrationPage()
@@ -66,6 +67,7 @@ public sealed partial class MigrationPage : Page
             Sync.PropertyChanged -= OnSyncPropertyChanged;
         }
         _pairDialog?.Hide();
+        _lanAddress = "";
         Bindings.StopTracking();
         base.OnNavigatedFrom(e);
     }
@@ -112,6 +114,8 @@ public sealed partial class MigrationPage : Page
             self.Children.Add(Row(new TextBlock { Text = "蓝牙已关闭，打开后可以同步", VerticalAlignment = VerticalAlignment.Center }, open));
         }
         SyncHost.Children.Add(Card(self));
+        SyncHost.Children.Add(SectionTitle("局域网"));
+        SyncHost.Children.Add(LanCard(vm, s.Lan));
 
         // 已配对的设备
         SyncHost.Children.Add(SectionTitle("已配对的设备"));
@@ -127,8 +131,8 @@ public sealed partial class MigrationPage : Page
         // 附近的设备
         SyncHost.Children.Add(SectionTitle("附近的设备"));
         SyncHost.Children.Add(NearbyCard(vm, s));
-        if (!s.NearbyOn) return;
-        var foot = Caption("两台设备都要使用 3.0 或更高版本，并打开同步页面。");
+        if (!s.NearbyOn && !s.Lan.On) return;
+        var foot = Caption("两台设备都要打开同步页面，离开后会断开。首次配对请在两端核对六位码。");
         foot.Margin = new Thickness(2, 0, 0, 0);
         SyncHost.Children.Add(foot);
     }
@@ -148,6 +152,7 @@ public sealed partial class MigrationPage : Page
         var nameRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         nameRow.Children.Add(new TextBlock { Text = p.Name.Length > 0 ? p.Name : p.Id, VerticalAlignment = VerticalAlignment.Center });
         nameRow.Children.Add(RoleBadge(p.Host));
+        if (vm.State.Nearby.Any(n => n.Id == p.Id && n.Lan)) nameRow.Children.Add(Caption("局域网"));
         title.Children.Add(nameRow);
         title.Children.Add(Caption(SyncViewModel.StatusText(p, vm.IsLinked(p), DateTimeOffset.Now)));
         Grid.SetColumn(title, 1);
@@ -242,11 +247,53 @@ public sealed partial class MigrationPage : Page
         return Card(root);
     }
 
+    private UIElement LanCard(SyncViewModel vm, SyncLan lan)
+    {
+        var root = new StackPanel { Spacing = 8 };
+        root.Children.Add(ToggleRow("局域网同步", "仅本次打开此页时监听。请在可信网络中使用，两台设备均需开启。", lan.On, vm.SetLanAsync, padTop: false));
+        if (!lan.On)
+        {
+            _lanAddress = "";
+            return Card(root);
+        }
+        if (lan.Addresses.Count == 0)
+        {
+            root.Children.Add(Caption("未找到可用的私有 IPv4 地址，请检查本机网络。"));
+            return Card(root);
+        }
+        root.Children.Add(Row(new TextBlock { Text = "本机地址" },
+            new TextBlock { Text = string.Join("、", lan.Addresses), IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap }));
+        var address = new TextBox { Text = _lanAddress, PlaceholderText = "对方的 IPv4 地址", MaxLength = 15, MinWidth = 172 };
+        AutomationName(address, "对方的 IPv4 地址");
+        var connect = new Button { Content = lan.Connecting ? "正在连接…" : "连接",
+            IsEnabled = !lan.Connecting && !string.IsNullOrWhiteSpace(_lanAddress) };
+        address.TextChanged += (_, _) =>
+        {
+            _lanAddress = address.Text;
+            connect.IsEnabled = !lan.Connecting && !string.IsNullOrWhiteSpace(_lanAddress);
+        };
+        connect.Click += async (_, _) => await vm.ConnectLanAsync(address.Text);
+        root.Children.Add(Row(address, connect));
+        root.Children.Add(ToggleRow("自动发现局域网设备", "双方开启后在同一网段广播发现信号。仅显示地址，选择后才连接。",
+            lan.Discover, vm.DiscoverLanAsync, padTop: false));
+        if (lan.Discover && lan.Found.Count == 0) root.Children.Add(Caption("正在查找设备，也可以直接输入地址。"));
+        foreach (string ip in lan.Found)
+        {
+            var choose = new Button { Content = "连接", IsEnabled = !lan.Connecting };
+            AutomationName(choose, $"连接 {ip}");
+            choose.Click += async (_, _) => await vm.ConnectLanAsync(ip);
+            root.Children.Add(Row(new TextBlock { Text = ip, VerticalAlignment = VerticalAlignment.Center }, choose));
+        }
+        root.Children.Add(Caption("一端发起连接即可。连接后在下方配对，已配对设备可直接点“立即同步”。"));
+        if (lan.Error.Length > 0) root.Children.Add(Caption(lan.Error));
+        return Card(root);
+    }
+
     private UIElement NearbyCard(SyncViewModel vm, SyncState s)
     {
         var root = new StackPanel { Spacing = 0 };
         root.Children.Add(ToggleRow("蓝牙同步与发现", "仅在此页打开时广播、扫描与连接。关闭后断开，保留配对记录。", s.NearbyOn, on => vm.SetNearbyAsync(on), padTop: false));
-        if (!s.NearbyOn) return Card(root);
+        if (!s.NearbyOn && !s.Lan.On) return Card(root);
         root.Children.Add(Divider(new Thickness(0, 0, 0, 8)));
         var paired = s.Peers.Select(p => p.Id).ToHashSet();
         var others = s.Nearby.Where(n => !paired.Contains(n.Id)).ToList();
@@ -258,7 +305,7 @@ public sealed partial class MigrationPage : Page
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.Children.Add(new FontIcon { Glyph = Glyph(n.Platform), FontSize = 18, VerticalAlignment = VerticalAlignment.Center });
-            var name = new TextBlock { Text = n.Name, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+            var name = new TextBlock { Text = n.Lan ? $"{n.Name} · 局域网" : n.Name, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
             Grid.SetColumn(name, 1);
             row.Children.Add(name);
             bool asHost = !_asHost.TryGetValue(n.Id, out bool h) || h;
@@ -282,7 +329,7 @@ public sealed partial class MigrationPage : Page
         }
 
         // 离开页面前一直在找。找一会儿没有就不再转圈，之后有设备出现仍会列出来
-        if (others.Count == 0)
+        if (others.Count == 0 && s.NearbyOn)
         {
             var hint = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Padding = new Thickness(0, 4, 0, 4) };
             if (s.Searching) hint.Children.Add(new ProgressRing { IsActive = true, Width = 16, Height = 16 });
@@ -315,7 +362,7 @@ public sealed partial class MigrationPage : Page
             if (_dialogOpen) _pairDialog?.Hide();
             return;
         }
-        if (_dialogOpen && _pairDialogPeer == p.Peer) return;
+        if (_dialogOpen && _shownPrompt != p) _pairDialog?.Hide();
         if (_dialogOpen) return;   // 同时只开一个弹窗
         _ = ShowPairDialogAsync(p);
     }
@@ -346,7 +393,7 @@ public sealed partial class MigrationPage : Page
 
         var dialog = AppDialog.CreateForm(this, null, root, "确认配对");
         _pairDialog = dialog;
-        _pairDialogPeer = p.Peer;
+        _shownPrompt = p;
         _dialogOpen = true;
         ContentDialogResult result;
         try
@@ -363,7 +410,8 @@ public sealed partial class MigrationPage : Page
         _dialogOpen = false;
         _pairDialog = null;
         // 弹窗被关掉时配对已经结束（对方取消、超时）就不必再回复
-        if (vm.State.Prompt?.Peer == p.Peer) await vm.ConfirmAsync(result == ContentDialogResult.Primary);
+        if (vm.State.Prompt == p) await vm.ConfirmAsync(result == ContentDialogResult.Primary);
+        else if (vm.State.Prompt != null) UpdatePairDialog();
     }
 
     private async Task ConfirmForgetAsync(SyncViewModel vm, SyncPeer p)

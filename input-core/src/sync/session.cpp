@@ -226,6 +226,7 @@ SessionResult run_session(SecureChannel & ch, bool initiator, Host & host, const
     if (recent && !recent_ok && r.error.empty()) r.error = "导出最近用词失败：" + recent_err;
     if (mapping && !mapping_ok && r.error.empty()) r.error = "导出候选映射失败：" + mapping_err;
     SentSnapshots sent(prefs.sent_dir, peer_id);
+    const bool compress = v2 && prefs.compress;
     auto send_mine = [&]() -> bool {
         if (userdb && exported && !snapshot.empty()) {   // 空：本机还没有用户词典，只收不发
             const bool has = v2 && !theirs.base.empty() ? snapshot_id(snapshot) == theirs.base
@@ -236,26 +237,26 @@ SessionResult run_session(SecureChannel & ch, bool initiator, Host & host, const
                 const std::string old = v2 ? sent.find(theirs.base) : std::string();
                 std::string patch = old.empty() ? std::string() : make_patch(old, snapshot);
                 if (patch.size() >= snapshot.size() / 2) patch.clear();
-                if (!(patch.empty() ? send_content(ch, v2, 'U', snapshot) : send_content(ch, v2, 'W', patch))) return false;
+                if (!(patch.empty() ? send_content(ch, compress, 'U', snapshot) : send_content(ch, compress, 'W', patch))) return false;
                 r.userdb_sent = true;
                 r.userdb_partial = !patch.empty();
                 if (v2) sent.put(snapshot);
             }
         }
         if (cold && cold_ok && !cold_same && !cold_out.empty()) {
-            if (!send_content(ch, v2, 'B', cold_out)) return false;
+            if (!send_content(ch, compress, 'B', cold_out)) return false;
             r.cold_sent = true;
         }
         if (recent && recent_ok && !recent_same && !recent_out.empty()) {
-            if (!send_content(ch, v2, 'R', recent_out)) return false;
+            if (!send_content(ch, compress, 'R', recent_out)) return false;
             r.recent_sent = true;
         }
         if (mapping_ok && !mapping_same) {
-            if (!send_content(ch, v2, 'M', mapping_out)) return false;
+            if (!send_content(ch, compress, 'M', mapping_out)) return false;
             r.mapping_sent = true;
         }
         if (send_config) {
-            if (!send_content(ch, v2, 'C', host.export_config())) return false;
+            if (!send_content(ch, compress, 'C', host.export_config())) return false;
             r.config_sent = true;
         }
         return ch.send('E', "");

@@ -15,7 +15,7 @@ struct StatusView: View {
                 } header: {
                     Text("网络与隐私")
                 } footer: {
-                    Text("控制应用更新、模型、词库和在线画廊的新请求。蓝牙同步在“同步与迁移”中单独开启。")
+                    Text("控制应用更新、模型、词库和在线画廊的新请求。蓝牙和局域网同步在“同步与迁移”中单独开启。")
                 }
                 NetworkRoutesSection()
                     .disabled(!internet)

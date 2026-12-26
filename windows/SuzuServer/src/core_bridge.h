@@ -146,6 +146,10 @@ class CoreBridge {
     decltype(&suzu_sync_link_ready) sync_link_ready = nullptr;
     decltype(&suzu_sync_link_close) sync_link_close = nullptr;
     decltype(&suzu_sync_link_free) sync_link_free = nullptr;
+    decltype(&suzu_sync_lan_set) sync_lan_set = nullptr;
+    decltype(&suzu_sync_lan_discover) sync_lan_discover = nullptr;
+    decltype(&suzu_sync_lan_connect) sync_lan_connect = nullptr;
+    decltype(&suzu_sync_lan_state_json) sync_lan_state_json = nullptr;
     decltype(&suzu_sync_pair_linked) sync_pair_linked = nullptr;
     // 候选框图片处理（方寸绘境导入背景、挂件、边框），旧核心没有时为空
     decltype(&suzu_skin_process) skin_process = nullptr;

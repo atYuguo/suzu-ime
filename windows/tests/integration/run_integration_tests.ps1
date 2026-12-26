@@ -340,8 +340,15 @@ try {
     # 读取状态不会隐式启用蓝牙。未给出明确的布尔值也不能授权。
     $missing = Invoke-TestControl "sync.nearby" "{}" "sync-missing"
     if ($missing.Exit -eq 0) { throw "Missing Bluetooth permission was accepted" }
+    foreach ($action in @("sync.lan", "sync.lan_discover", "sync.lan_connect")) {
+      $denied = Invoke-TestControl $action "{}" "disabled-$action"
+      if ($denied.Exit -eq 0) { throw "Unexpected LAN permission for $action" }
+    }
+    $denied = Invoke-TestControl "sync.lan_discover" '{"accept":true}' "no-lan-discovery"
+    if ($denied.Exit -eq 0) { throw "Discovery enabled LAN implicitly" }
     foreach ($action in @("sync.state", "sync.leave")) {
       $sync = Invoke-TestControl $action "{}" $action
+      if ($sync.Json.lan.on -or $sync.Json.lan.discover) { throw "LAN was enabled without consent" }
       if ($sync.Exit -ne 0 -or $sync.Json.nearby_on -ne $false -or $sync.Json.searching -ne $false -or $sync.Json.bluetooth -ne "none") {
         throw "Expected disabled Bluetooth sync for $action. Got $($sync.Text)"
       }

@@ -327,6 +327,13 @@ int run_a(const fs::path & root, pid_t child) {
     query_translation(live);
 
     CHECK(suzu_sync_create(core, "Device A", "macos", on_event, nullptr, &g_ev.sync) == SUZU_OK);
+    // 打开页面、误发发现或连接请求都不构成授权，不在测试机上监听。
+    char * lan = nullptr;
+    CHECK(suzu_sync_lan_state_json(g_ev.sync, &lan) == SUZU_OK && lan && std::string(lan) == "{}");
+    suzu_string_free(lan);
+    CHECK(suzu_sync_lan_discover(g_ev.sync, true) == SUZU_E_NOT_READY);
+    CHECK(suzu_sync_lan_connect(g_ev.sync, "192.168.1.2") == SUZU_E_NOT_READY);
+    CHECK(suzu_sync_lan_set(g_ev.sync, false) == SUZU_OK);
     auto radio = std::make_unique<Radio>(true);
     CHECK(wait_links(1));
     const std::string peer = [] {

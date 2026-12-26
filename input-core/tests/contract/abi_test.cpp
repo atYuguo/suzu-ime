@@ -94,10 +94,16 @@ public:
     // 没有模型就没有真正迟到的结果，这里只核对没有登记过的刷新令牌会被拒绝
     View late_result(int s, const std::string &, const std::string &) override { return command(s, SUZU_CMD_REFRESH, 1); }
 
-    // 以 Rime 导出的词典快照为准，避免依赖候选顺序
+    // 以引擎导出的词典快照为准。首次恢复可以与打字并行，此时还不能覆盖同步目录。
     int learned(const std::string & text) override {
-        suzu_core_sync_user_data(core_);
+        using namespace std::chrono;
+        const auto deadline = steady_clock::now() + seconds(5);
+        SuzuStatus status;
+        while ((status = suzu_core_sync_user_data(core_)) == SUZU_E_NOT_READY && steady_clock::now() < deadline)
+            std::this_thread::sleep_for(milliseconds(5));
+        if (status != SUZU_OK) return -1;
         settle();
+        if (suzu_core_is_maintaining(core_)) return -1;
         int n = 0;
         std::error_code ec;
         for (const auto & d : fs::directory_iterator(user_ / "sync", ec)) {

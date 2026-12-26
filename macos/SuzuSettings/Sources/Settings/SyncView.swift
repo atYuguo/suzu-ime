@@ -4,7 +4,7 @@ import SwiftUI
 //
 // “同步与迁移”页：上面是设备同步，下面是从鼠须管迁移。
 // 同步服务在输入法进程里（那里持有输入核心）。本页经控制通道每秒读一次状态；
-// 输入法只在本页打开时接通蓝牙，离开就断开。
+// 输入法只在本页打开时接通已获授权的蓝牙或局域网，离开就断开。
 
 struct SyncPeer: Identifiable, Sendable {
     let id: String
@@ -25,6 +25,25 @@ struct SyncNearby: Identifiable, Sendable {
     let id: String
     let name: String
     let platform: String
+    let lan: Bool
+}
+
+struct SyncLan: Equatable, Sendable {
+    let on: Bool
+    let discover: Bool
+    let connecting: Bool
+    let addresses: [String]
+    let found: [String]
+    let error: String
+
+    init(_ json: [String: Any] = [:]) {
+        on = json["on"] as? Bool == true
+        discover = on && json["discover"] as? Bool == true
+        connecting = on && json["connecting"] as? Bool == true
+        addresses = on ? json["addresses"] as? [String] ?? [] : []
+        found = discover ? json["found"] as? [String] ?? [] : []
+        error = on ? json["error"] as? String ?? "" : ""
+    }
 }
 
 struct SyncPrompt: Equatable, Sendable {
@@ -57,6 +76,7 @@ final class SyncStore: ObservableObject {
     }
     @Published var pairing = false
     @Published var nearbyOn = false
+    @Published var lan = SyncLan()
     @Published var radio = ""           // 蓝牙状态，取值见 SyncBluetooth.Radio
     @Published var prompt: SyncPrompt?
 
@@ -96,11 +116,17 @@ final class SyncStore: ObservableObject {
         progress.removeAll()
         pairing = false
         radio = ""
+        lan = SyncLan()
         inFlight = false
         send(.init(action: "sync.leave"))
     }
 
     func refresh() { send(.init(action: "sync.state")) }
+    func setLan(_ on: Bool) { send(.init(action: "sync.lan", accept: on)) }
+    func discoverLan(_ on: Bool) { send(.init(action: "sync.lan_discover", accept: on)) }
+    func connectLan(_ address: String) {
+        send(.init(action: "sync.lan_connect", peer: address.trimmingCharacters(in: .whitespacesAndNewlines)))
+    }
     func setNearby(_ on: Bool) {
         nearbyOn = on
         send(.init(action: "sync.nearby", accept: on))
@@ -180,13 +206,15 @@ final class SyncStore: ObservableObject {
                      lastOk: $0["last_ok"] as? Bool ?? false, lastError: $0["last_error"] as? String ?? "")
         }
         nearby = (o["nearby"] as? [[String: Any]] ?? []).map {
-            SyncNearby(id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "", platform: $0["platform"] as? String ?? "")
+            SyncNearby(id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "", platform: $0["platform"] as? String ?? "",
+                       lan: $0["lan"] as? Bool == true)
         }.sorted { $0.name < $1.name }
         busy = Set(o["busy"] as? [String] ?? [])
         progress = o["progress"] as? [String: String] ?? [:]
         pairing = o["pairing"] as? Bool ?? false
         nearbyOn = o["nearby_on"] as? Bool ?? false
         radio = o["radio"] as? String ?? ""
+        lan = SyncLan(o["lan"] as? [String: Any] ?? [:])
         if let p = o["prompt"] as? [String: Any] {
             let next = SyncPrompt(peer: p["peer"] as? String ?? "", name: p["name"] as? String ?? "",
                                   platform: p["platform"] as? String ?? "", code: p["code"] as? String ?? "",
@@ -220,6 +248,7 @@ struct SyncView: View {
     @ObservedObject var settings: SettingsStore
     @StateObject private var store: SyncStore
     @State private var forgetting: SyncPeer?
+    @State private var address = ""
     @State private var nearbyAsHost: [String: Bool] = [:]
     @State private var expandedPeers: Set<String> = []
 
@@ -242,6 +271,8 @@ struct SyncView: View {
                     }
                 }
 
+                lanSection
+
                 if store.peers.isEmpty {
                     Section("已配对的设备") {
                         Text("暂无已配对的设备")
@@ -262,11 +293,12 @@ struct SyncView: View {
                             Text("仅在此页打开时广播、扫描与连接。关闭后断开，保留配对记录。").font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    if store.nearbyOn {
+                    if store.nearbyOn || store.lan.on {
                         let paired = Set(store.peers.map(\.id))
                         ForEach(store.nearby.filter { !paired.contains($0.id) }) { n in
                             HStack(spacing: 12) {
                                 Label(n.name, systemImage: icon(n.platform))
+                                if n.lan { Text("局域网").font(.caption).foregroundStyle(.secondary) }
                                 Spacer()
                                 Picker("本机角色", selection: Binding(
                                     get: { nearbyAsHost[n.id] ?? true },
@@ -285,22 +317,25 @@ struct SyncView: View {
                                 .disabled(store.pairing)
                             }
                         }
-                        radioRow(waiting: !store.nearby.contains { !paired.contains($0.id) })
+                        if store.nearbyOn { radioRow(waiting: !store.nearby.contains { !paired.contains($0.id) }) }
                     }
                 } header: {
                     Text("附近的设备")
                 } footer: {
-                    if store.nearbyOn { Text("两台设备都要使用 3.0 或更高版本，并打开同步页面，离开后会断开。") }
+                    if store.nearbyOn || store.lan.on { Text("两台设备都要打开同步页面，离开后会断开。首次配对请在两端核对六位码。") }
                 }
             }
 
             MigrationSections(store: settings)
         }
         .onAppear { store.appear() }
-        .onDisappear { store.disappear() }
+        .onDisappear { address = ""; store.disappear() }
+        .onChange(of: store.lan.on) { _, on in if !on { address = "" } }
         .sheet(isPresented: Binding(get: { store.prompt != nil }, set: { if !$0 { store.confirm(false) } })) {
             if let p = store.prompt {
-                PairSheet(code: p.code, peerName: p.name, peerIcon: icon(p.platform), host: p.host) { store.confirm($0) }
+                PairSheet(code: p.code, peerName: p.name, peerIcon: icon(p.platform), host: p.host) { accepted in
+                    if store.prompt == p { store.confirm(accepted) }
+                }
             }
         }
         .confirmationDialog("解除配对", isPresented: Binding(get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }),
@@ -308,6 +343,54 @@ struct SyncView: View {
             Button("解除配对", role: .destructive) { store.forget(p) }
         } message: { p in
             Text("之后与“\(p.name)”不再同步，要同步得重新配对。")
+        }
+    }
+
+    private var lanSection: some View {
+        Section("局域网") {
+            Toggle(isOn: Binding(get: { store.lan.on }, set: store.setLan)) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("局域网同步")
+                    Text("仅本次打开此页时监听。请在可信网络中使用，两台设备均需开启。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if store.lan.on {
+                if store.lan.addresses.isEmpty {
+                    Text("未找到可用的私有 IPv4 地址，请检查本机网络。").foregroundStyle(.secondary)
+                } else {
+                    LabeledContent("本机地址") {
+                        Text(store.lan.addresses.joined(separator: "、")).textSelection(.enabled).monospacedDigit()
+                    }
+                    HStack {
+                        TextField("对方的 IPv4 地址", text: $address).textFieldStyle(.roundedBorder)
+                            .onSubmit { if !store.lan.connecting { store.connectLan(address) } }
+                        Button(store.lan.connecting ? String(localized: "正在连接…") : String(localized: "连接")) {
+                            store.connectLan(address)
+                        }.disabled(address.isEmpty || store.lan.connecting)
+                    }
+                    Toggle(isOn: Binding(get: { store.lan.discover }, set: store.discoverLan)) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("自动发现局域网设备")
+                            Text("双方开启后在同一网段广播发现信号。仅显示地址，选择后才连接。")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    if store.lan.discover && store.lan.found.isEmpty {
+                        Text("正在查找设备，也可以直接输入地址。").foregroundStyle(.secondary)
+                    }
+                    ForEach(store.lan.found, id: \.self) { ip in
+                        LabeledContent {
+                            Button("连接") { store.connectLan(ip) }.disabled(store.lan.connecting)
+                        } label: {
+                            Text(ip).monospacedDigit()
+                        }
+                    }
+                    Text("一端发起连接即可。连接后在下方配对，已配对设备可直接点“立即同步”。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if !store.lan.error.isEmpty { Text(store.lan.error).foregroundStyle(.red) }
+            }
         }
     }
 
@@ -464,6 +547,7 @@ struct SyncView: View {
             s = p.lastOk ? String(localized: "上次同步：\(when)") : String(localized: "上次同步失败（\(when)）：\(p.lastError)")
         }
         if !store.isNear(p) { s += " · " + String(localized: "不在附近") }
+        else if store.nearby.contains(where: { $0.id == p.id && $0.lan }) { s += " · " + String(localized: "局域网") }
         return s
     }
 

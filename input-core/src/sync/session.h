@@ -73,6 +73,7 @@ struct SessionPrefs {
     std::string sent_dir;  // 发给各设备的快照留在这里，下次据此只发变化。空 = 每次发整份
     int version = 2;       // 只供测试：1 = 按旧版收发
     std::function<void(const char *)> progress;
+    bool compress = true;  // 只控制发送；接收方始终兼容 v2 的压缩与原始帧
 };
 
 struct SessionResult {

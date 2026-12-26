@@ -12,6 +12,7 @@
 #include "settings/settings.h"
 #include "suzu_core.h"
 #include "sync/habits_sync.h"
+#include "sync/lan.h"
 #include "sync/mapping_sync.h"
 #include "sync/service.h"
 #include "sync/userdb_sync.h"
@@ -118,6 +119,7 @@ private:
         const auto deadline = steady_clock::now() + minutes(5);
         SuzuStatus s;
         auto result = std::make_shared<suzu::input::UserSyncResult>();
+        auto done = result->status.get_future();
         while ((s = suzu::input::rime_core_sync_user_data(core_->rime.get(), result)) == SUZU_E_NOT_READY &&
                steady_clock::now() < deadline)
             std::this_thread::sleep_for(milliseconds(200));   // 正在部署：等部署结束再同步
@@ -125,14 +127,12 @@ private:
             *err = s == SUZU_E_NOT_READY ? "输入法一直在部署" : "用户词库同步失败";
             return false;
         }
-        while (suzu_core_is_maintaining(core_)) {
-            if (steady_clock::now() >= deadline) {
-                *err = "用户词库同步超时";
-                return false;
-            }
-            std::this_thread::sleep_for(milliseconds(100));
+        // 只等本次快照写完。全局维护标志可能先变成空闲，或已经进入另一次维护。
+        if (done.wait_until(deadline) != std::future_status::ready) {
+            *err = "用户词库同步超时";
+            return false;
         }
-        if (result->status.load() != SUZU_OK) {
+        if (done.get() != SUZU_OK) {
             *err = "未能完成用户词库同步，请检查日志";
             return false;
         }
@@ -151,6 +151,7 @@ struct SuzuSyncLink {
 struct SuzuSync {
     std::unique_ptr<DesktopHost> host;
     std::unique_ptr<sy::Service> service;
+    std::unique_ptr<sy::LanSync> lan;  // 必须先于 service 释放
 };
 
 extern "C" SuzuStatus suzu_sync_create(SuzuCore * core, const char * device_name, const char * platform,
@@ -174,8 +175,35 @@ extern "C" SuzuStatus suzu_sync_create(SuzuCore * core, const char * device_name
 
 extern "C" void suzu_sync_destroy(SuzuSync * sync) {
     if (!sync) return;
-    sync->service.reset();
     delete sync;
+}
+
+extern "C" SuzuStatus suzu_sync_lan_set(SuzuSync * sync, bool on) {
+    if (!sync) return SUZU_E_INVALID_ARGUMENT;
+    try {
+        if (!on || (sync->lan && !sync->lan->active())) sync->lan.reset();
+        if (on && !sync->lan) sync->lan = std::make_unique<sy::LanSync>(*sync->service);
+        return SUZU_OK;
+    } catch (...) {
+        return SUZU_E_INTERNAL;
+    }
+}
+
+extern "C" SuzuStatus suzu_sync_lan_discover(SuzuSync * sync, bool on) {
+    if (!sync) return SUZU_E_INVALID_ARGUMENT;
+    return sync->lan && sync->lan->discover(on) ? SUZU_OK : SUZU_E_NOT_READY;
+}
+
+extern "C" SuzuStatus suzu_sync_lan_connect(SuzuSync * sync, const char * address) {
+    if (!sync || !address) return SUZU_E_INVALID_ARGUMENT;
+    if (!sync->lan || !sync->lan->active()) return SUZU_E_NOT_READY;
+    return sync->lan->connect(address) ? SUZU_OK : SUZU_E_VALIDATION;
+}
+
+extern "C" SuzuStatus suzu_sync_lan_state_json(SuzuSync * sync, char ** out_json) {
+    if (!sync || !out_json) return SUZU_E_INVALID_ARGUMENT;
+    *out_json = suzu::input::json::dup(sync->lan ? sync->lan->state_json() : "{}");
+    return *out_json ? SUZU_OK : SUZU_E_INTERNAL;
 }
 
 extern "C" SuzuStatus suzu_sync_identity_json(SuzuSync * sync, char ** out_json) {

@@ -6,6 +6,14 @@ import SwiftUI
 func runSelfCheck(dirPath: String) -> Int32 {
     let dirURL = URL(fileURLWithPath: dirPath, isDirectory: true)
     do {
+        let address = "192.168.1.10"
+        let off = SyncLan(["discover": true, "found": [address]])
+        let active = SyncLan(["on": true, "discover": true, "addresses": [address], "found": ["192.168.1.12"]])
+        guard !off.on && !off.discover && off.found.isEmpty,
+              active.on && active.discover && active.addresses == [address] && active.found.count == 1 else {
+            fputs("LAN opt-in state mismatch\n", stderr)
+            return 1
+        }
         let fields = try SettingsBridge.describeFields()
         guard !fields.isEmpty else {
             fputs("describeFields returned empty\n", stderr)

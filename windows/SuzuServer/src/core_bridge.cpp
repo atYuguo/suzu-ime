@@ -175,6 +175,10 @@ bool CoreBridge::Initialize(const std::wstring& dll_dir,
   LoadSym(mod, "suzu_sync_link_ready", mgmt_api_.sync_link_ready);
   LoadSym(mod, "suzu_sync_link_close", mgmt_api_.sync_link_close);
   LoadSym(mod, "suzu_sync_link_free", mgmt_api_.sync_link_free);
+  LoadSym(mod, "suzu_sync_lan_set", mgmt_api_.sync_lan_set);
+  LoadSym(mod, "suzu_sync_lan_discover", mgmt_api_.sync_lan_discover);
+  LoadSym(mod, "suzu_sync_lan_connect", mgmt_api_.sync_lan_connect);
+  LoadSym(mod, "suzu_sync_lan_state_json", mgmt_api_.sync_lan_state_json);
   LoadSym(mod, "suzu_sync_pair_linked", mgmt_api_.sync_pair_linked);
   LoadSym(mod, "suzu_skin_process", mgmt_api_.skin_process);
   LoadSym(mod, "suzu_skin_image_free", mgmt_api_.skin_image_free);

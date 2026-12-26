@@ -47,6 +47,57 @@ public sealed class SyncTests
     }
 
     [Fact]
+    public async Task LanIsIndependentAndDiscoveryRequiresItsOwnConsent()
+    {
+        Assert.False(SyncJson.Parse(StateJson)!.Lan.On);
+        Assert.Empty(SyncJson.Parse("""{"lan":{"discover":true,"found":["192.168.1.10"]}}""")!.Lan.Found);
+        Assert.Empty(SyncJson.Parse("""{"lan":{"on":true,"found":["192.168.1.10"]}}""")!.Lan.Found);
+        const string state = """
+            {"lan":{"on":true,"discover":true,"addresses":["192.168.1.11"],"found":["192.168.1.10"]},
+             "nearby":[{"id":"sz02","name":"Mac","platform":"macos","lan":true}]}
+            """;
+        var fake = new FakeSync { Reply = _ => new(true, SyncJson.Parse(state), "", false) };
+        var vm = new SyncViewModel(fake);
+        int changes = 0;
+        vm.StateChanged += (_, _) => changes++;
+        await vm.AppearAsync();
+        Assert.False(vm.State.NearbyOn);
+        Assert.True(vm.State.Lan.On && vm.State.Lan.Discover);
+        Assert.True(Assert.Single(vm.State.Nearby).Lan);
+        Assert.Equal("192.168.1.11", Assert.Single(vm.State.Lan.Addresses));
+        Assert.Equal("192.168.1.10", Assert.Single(vm.State.Lan.Found));
+        await vm.SetLanAsync(true);
+        Assert.Equal(("sync.lan", (string?)null, (bool?)true, (string?)null), fake.Calls[^1]);
+        await vm.DiscoverLanAsync(false);
+        Assert.Equal(("sync.lan_discover", (string?)null, (bool?)false, (string?)null), fake.Calls[^1]);
+        await vm.ConnectLanAsync(" 192.168.1.10 ");
+        Assert.Equal(("sync.lan_connect", "192.168.1.10", (bool?)null, (string?)null), fake.Calls[^1]);
+        Assert.Equal(1, changes);
+        fake.Reply = _ => new(true, SyncJson.Parse(state.Replace("1.10", "1.12")), "", false);
+        await vm.RefreshAsync();
+        Assert.Equal(2, changes);
+        await vm.LeaveAsync();
+        await vm.SetLanAsync(true);
+        Assert.Equal("sync.leave", fake.Calls[^1].Action);
+        Assert.False(vm.State.Lan.On);
+        Assert.Empty(vm.State.Lan.Found);
+    }
+
+    [Fact]
+    public async Task LeavingCancelsQueuedLanAuthorization()
+    {
+        var fake = new FakeSync { Pending = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var vm = new SyncViewModel(fake);
+        Task opening = vm.AppearAsync();
+        Task enable = vm.SetLanAsync(true);
+        Task leaving = vm.LeaveAsync();
+        fake.Pending.SetResult(fake.Reply("sync.state"));
+        await Task.WhenAll(opening, enable, leaving);
+        Assert.Equal(new[] { "sync.state", "sync.leave" }, fake.Calls.Select(c => c.Action));
+        Assert.False(vm.State.Lan.On);
+    }
+
+    [Fact]
     public void TextHelpers()
     {
         var p = new SyncPeer("sz02", "Mac", "macos", true, true, false, false, false, true, 0, false, "");

@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace SuzuSettings.Services;
 
 // 设备同步（ime-201）：同步服务跑在 SuzuServer 里（那里持有输入核心），设置程序经控制通道每秒读一次状态、发操作。
-// 动作与 macOS 相同：sync.state / sync.leave / sync.nearby / sync.pair / sync.confirm / sync.now / sync.set_peer / sync.forget，
+// 动作与 macOS 相同：sync.state / sync.leave / sync.nearby / sync.lan / sync.lan_discover / sync.lan_connect / sync.pair / sync.confirm / sync.now / sync.set_peer / sync.forget，
 // 成功时都回整份状态。
 
 /// <summary>已配对的设备。Host 为本机在这对设备里是主机（配置从主机单向覆盖连接方）。</summary>
@@ -22,7 +22,14 @@ public sealed record SyncPeer(
     string LastError);
 
 /// <summary>附近已接上的设备，不一定已配对。</summary>
-public sealed record SyncNearby(string Id, string Name, string Platform);
+public sealed record SyncNearby(string Id, string Name, string Platform, bool Lan = false);
+
+/// <summary>仅本次访问同步页有效，不写入磁盘。发现的地址未认证，需手动连接后再配对。</summary>
+public sealed record SyncLan(bool On, bool Discover, bool Connecting, IReadOnlyList<string> Addresses,
+    IReadOnlyList<string> Found, string Error)
+{
+    public static readonly SyncLan Off = new(false, false, false, Array.Empty<string>(), Array.Empty<string>(), "");
+}
 
 /// <summary>等用户核对的配对码。Host 为本机在这次配对里是主机。</summary>
 public sealed record SyncPrompt(string Peer, string Name, string Code, bool Host);
@@ -44,6 +51,8 @@ public sealed record SyncState(
     bool Visible = true,
     bool NearbyOn = false)
 {
+    public SyncLan Lan { get; init; } = SyncLan.Off;
+
     /// <summary>蓝牙关着，打开就能用。</summary>
     public bool BluetoothOff => Bluetooth == "off";
     public bool BluetoothOn => Bluetooth == "on";
@@ -73,6 +82,18 @@ public static class SyncJson
             ? v.EnumerateArray().ToList()
             : Enumerable.Empty<JsonElement>();
 
+    private static SyncLan ReadLan(JsonElement root)
+    {
+        if (!root.TryGetProperty("lan", out JsonElement lan) || lan.ValueKind != JsonValueKind.Object ||
+            !Bool(lan, "on", false)) return SyncLan.Off;
+        string[] Addresses(string key) => Array(lan, key)
+            .Where(v => v.ValueKind == JsonValueKind.String)
+            .Select(v => v.GetString() ?? "").ToArray();
+        bool discover = Bool(lan, "discover", false);
+        return new(true, discover, Bool(lan, "connecting", false), Addresses("addresses"),
+            discover ? Addresses("found") : System.Array.Empty<string>(), Str(lan, "error"));
+    }
+
     /// <summary>解析服务端回的状态；不是对象时返回 null。</summary>
     public static SyncState? Parse(string? json)
     {
@@ -92,7 +113,7 @@ public static class SyncJson
                 .ToList();
             var nearby = Array(o, "nearby")
                 .Where(n => n.ValueKind == JsonValueKind.Object)
-                .Select(n => new SyncNearby(Str(n, "id"), Str(n, "name"), Str(n, "platform")))
+                .Select(n => new SyncNearby(Str(n, "id"), Str(n, "name"), Str(n, "platform"), Bool(n, "lan", false)))
                 .OrderBy(n => n.Name, StringComparer.CurrentCulture)
                 .ToList();
             var busy = Array(o, "busy")
@@ -113,7 +134,7 @@ public static class SyncJson
                 foreach (string id in busy) progress[id] = Str(stages, id);
             return new SyncState(Str(o, "id"), Str(o, "name"), peers, nearby, busy, progress,
                 Bool(o, "pairing", false), Bool(o, "searching", false), notices, prompt, Str(o, "bluetooth"),
-                Bool(o, "visible", true), Bool(o, "nearby_on", false));
+                Bool(o, "visible", true), Bool(o, "nearby_on", false)) { Lan = ReadLan(o) };
         }
         catch (JsonException)
         {

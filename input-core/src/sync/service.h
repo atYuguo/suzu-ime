@@ -1,4 +1,4 @@
-// 设备同步服务（ime-201）：经蓝牙配对、同步，结果用事件告诉前端。
+// 设备同步服务（ime-201）：经蓝牙或局域网配对、同步，结果用事件告诉前端。
 //
 // 事件（name, 一层 JSON）：
 //   pair_code    {"peer","name","platform","code","incoming","role"}  请用户核对两端的 6 位短码，随后调用 confirm；
@@ -9,18 +9,18 @@
 //   synced       {"peer","ok","error","note","userdb_sent","userdb_received","config_sent","config_received","config_applied"}
 //                config_applied 是写入的配置项（JSON 数组，字符串形式），非空时前端按需重新部署
 //
-//   link         {"peer","name","platform","up"}                 蓝牙接上或断开了一台设备（不一定已配对）
+//   link         {"peer","name","platform","up","lan"}           接上或断开了一台设备（不一定已配对）
 //
 // 各端负责扫描、广播、连接，每接上一台就 open_link，之后只收发包（packet_stream.h）。
 // 同一时间只跑一次会话。
 //
-// 蓝牙连接上的约定（字节流里都是明文帧，见 write_frame）：
+// 两种连接共用的约定（字节流里都是明文帧，见 write_frame）：
 //   1. 双方各发一帧 {"v":1,"id","name","platform"}。身份此时还没有验证，只用来显示和找到对应的连接
 //   2. 空闲，直到有一方要配对、同步或解除配对。谁发起由中心裁定，避免两边同时开口：
 //        中心发起：中心发 'G'，外设回 'K'，中心开始握手（channel.h）
 //        外设发起：外设发 'Q'，中心回 'A'，外设开始握手。中心已发出 'G' 时忽略对方的 'Q'，外设办完后再问一次
 //   3. 办成后回到 2，否则关闭，由中心重新连接
-//   两台设备之间出现两条连接时，留下中心的设备 id 较小的那条；中心是同一台时由中心决定，
+//   选择明确接通的局域网链路，蓝牙保留备用。同一传输出现两条连接时，留下中心设备 id 较小的那条。中心是同一台时由中心决定，
 //   留新的，除非旧的正在办事
 #pragma once
 
@@ -74,7 +74,8 @@ public:
     // 准备好收发后调用返回对象的 start。
     // closed 在连接用完后回调一次，之后不再调 send；中心要立即断开。正在停止时返回空
     using LinkClosed = std::function<void(LinkClose why)>;
-    std::shared_ptr<PacketStream> open_link(bool central, size_t max_packet, PacketStream::Send send, LinkClosed closed);
+    std::shared_ptr<PacketStream> open_link(bool central, size_t max_packet, PacketStream::Send send, LinkClosed closed,
+                                            bool lan = false);
 
     // 配对等用户确认的时限
     static constexpr int kConfirmMs = 60000;
@@ -83,18 +84,21 @@ private:
     struct Link;
     struct Want;
     // 返回 true 表示两端都办成了，连接停在帧边界上，还能接着用
-    bool handle(Stream & s, bool initiator, Mode mode, const std::string & expect_peer, bool as_host,
+    bool handle(Link & link, bool initiator, Mode mode, bool as_host,
                 std::string * connect_error = nullptr, bool * did_sync = nullptr);
-    bool run_pair(Handshake & h, bool initiator, bool as_host);
-    bool run_sync(Handshake & h, bool initiator);
+    bool run_pair(Handshake & h, bool initiator, bool as_host, PacketStream & stream);
+    bool run_sync(Handshake & h, bool initiator, bool lan);
     void link_loop(Link & l);
     bool link_intro(Link & l);
     bool link_serve(Link & l);
     void link_done(Link & l, const std::string & err);
+    // 同一设备可能同时有蓝牙和局域网链路，状态显示和发起操作使用相同顺序。
+    std::shared_ptr<Link> preferred_locked(const std::string & peer_id);
+    void notify_link(const Link & link, bool up);
     bool linked(const std::string & peer_id);
-    // 经蓝牙办一件事，办完才返回。没接上这台设备、或还没开始就断了时返回 false
+    // 经已接通的链路办一件事，办完才返回。没接上这台设备、或还没开始就断了时返回 false
     bool via_link(const std::string & peer_id, Mode mode, bool as_host, std::string * err);
-    bool wait_decision(const std::string & peer_id);
+    bool wait_decision(const std::string & peer_id, PacketStream & stream);
     void spawn(std::function<void()> fn);
 
     std::string user_dir_;
@@ -105,6 +109,7 @@ private:
     KeyPair id_{};
     bool have_id_ = false;
 
+    std::mutex link_events_mu_;           // 串行发送上下线事件，回调期间不持有 mu_
     std::mutex mu_;                       // 下面的状态
     std::condition_variable cv_;
     std::map<std::string, int> decisions_;   // peer → 0 待定 / 1 接受 / -1 拒绝

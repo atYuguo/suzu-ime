@@ -61,6 +61,10 @@ typedef struct SuzuCoreApi {
   __typeof__(&suzu_sync_link_ready) _Nullable suzu_sync_link_ready;
   __typeof__(&suzu_sync_link_close) _Nullable suzu_sync_link_close;
   __typeof__(&suzu_sync_link_free) _Nullable suzu_sync_link_free;
+  __typeof__(&suzu_sync_lan_set) _Nullable suzu_sync_lan_set;
+  __typeof__(&suzu_sync_lan_discover) _Nullable suzu_sync_lan_discover;
+  __typeof__(&suzu_sync_lan_connect) _Nullable suzu_sync_lan_connect;
+  __typeof__(&suzu_sync_lan_state_json) _Nullable suzu_sync_lan_state_json;
 } SuzuCoreApi;
 
 /* 打开 path 处的核心动态库并填好函数表。成功时返回的表与库一直有效，不卸载：

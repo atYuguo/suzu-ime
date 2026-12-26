@@ -133,17 +133,32 @@ bool DeviceSync::EnsureStarted() {
   return true;
 }
 
+void DeviceSync::DropLinks(bool lan) {
+  for (auto it = nearby_.begin(); it != nearby_.end();) {
+    if (it->second.lan != lan) { ++it; continue; }
+    busy_.erase(it->first);
+    if (!prompt_.empty() && JsonStr(prompt_, "peer") == it->first) prompt_.clear();
+    it = nearby_.erase(it);
+  }
+  if (nearby_.empty()) pairing_ = false;
+}
+
 void DeviceSync::StopNearby() {
   std::shared_ptr<BleSync> ble;
+  SuzuSync* lan = nullptr;
   {
     std::lock_guard<std::mutex> lk(mu_);
     ble.swap(ble_);
+    if (lan_on_) lan = sync_;
+    lan_on_ = false;
     nearby_.clear();
     prompt_.clear();
     busy_.clear();
     pairing_ = false;
   }
   ble.reset();   // 断开的回调里会拿 mu_，这里不能持有
+  const auto* api = bridge_.management_api();
+  if (lan && api && api->sync_lan_set) api->sync_lan_set(lan, false);
 }
 
 void DeviceSync::Stop() {
@@ -169,21 +184,25 @@ void DeviceSync::OnEvent(const std::string& event, const std::string& detail) {
   {
     std::lock_guard<std::mutex> lk(mu_);
     // 正在关闭的连接仍可能回调，不能把已经清空的设备、配对码或进度放回状态。
-    if (!sync_ || (!ble_ && (event == "link" || event == "pair_code" || event == "sync_progress"))) return;
+    if (!sync_ || (!ble_ && !lan_on_ && (event == "link" || event == "pair_code" || event == "sync_progress"))) return;
     if (event == "pair_code") {
-      prompt_ = detail;
+      if (nearby_.count(peer)) prompt_ = detail;
     } else if (event == "paired") {
       prompt_.clear();
       pairing_ = false;
     } else if (event == "link") {
+      const bool lan = JsonBool(detail, "lan");
       if (JsonBool(detail, "up")) {
+        if (lan ? !lan_on_ : !ble_) return;
         Nearby n;
+        n.lan = lan;
         n.id = peer;
         n.name = JsonStr(detail, "name");
         n.platform = JsonStr(detail, "platform");
         nearby_[peer] = n;
-      } else {
+      } else if (nearby_.count(peer) && nearby_.at(peer).lan == lan) {
         nearby_.erase(peer);
+        if (!prompt_.empty() && JsonStr(prompt_, "peer") == peer) prompt_.clear();
       }
     } else if (event == "unpaired") {
       busy_.erase(peer);
@@ -224,7 +243,7 @@ void DeviceSync::Handle(const std::string& action, const JsonKVList& kv, uint32_
   out_status = SUZU_OK;
   if (action == "sync.leave") {
     StopNearby();
-    out_json = "{}";
+    out_json = R"({"nearby_on":false,"searching":false,"bluetooth":"none","lan":{}})";
     return;
   }
   if (!EnsureStarted()) {   // 打开同步页：开始用同步功能
@@ -253,12 +272,19 @@ void DeviceSync::Handle(const std::string& action, const JsonKVList& kv, uint32_
   const auto* accept = Field(kv, "accept");
   if (change && (!accept || accept->kind != json::Value::Bool)) return fail("未指定蓝牙同步权限");
   const bool enabled = change ? accept->b : NearbyOn();
-  if (!enabled) StopNearby();
+  if (!enabled) {
+    std::shared_ptr<BleSync> stopped;
+    std::lock_guard<std::mutex> lk(mu_);
+    stopped.swap(ble_);
+    DropLinks(false);
+  }
   if (change && !SetNearby(enabled)) return fail("无法保存蓝牙同步权限");
   std::shared_ptr<BleSync> ble;
+  bool lan;
   {
     std::lock_guard<std::mutex> lk(mu_);
     ble = ble_;
+    lan = lan_on_;
   }
   if (action == "sync.state" || change) {
     if (enabled) {
@@ -269,12 +295,26 @@ void DeviceSync::Handle(const std::string& action, const JsonKVList& kv, uint32_
       }
       ble->KeepAlive();
     }
-  } else if (!ble && (action == "sync.pair" || action == "sync.now" || action == "sync.confirm")) {
-    return fail("蓝牙同步已关闭");
+  } else if (action == "sync.lan") {
+    if (!accept || accept->kind != json::Value::Bool) return fail("未指定局域网同步权限");
+    if (!api->sync_lan_set || !api->sync_lan_state_json || api->sync_lan_set(h, accept->b) != SUZU_OK)
+      return fail("输入核心无法启用局域网同步");
+    std::lock_guard<std::mutex> lk(mu_);
+    lan_on_ = accept->b;
+    if (!lan_on_) DropLinks(true);
+  } else if (action == "sync.lan_discover") {
+    if (!lan || !accept || accept->kind != json::Value::Bool || !api->sync_lan_discover ||
+        api->sync_lan_discover(h, accept->b) != SUZU_OK) return fail("请先开启局域网同步并明确指定发现权限");
+  } else if (action == "sync.lan_connect") {
+    if (!lan || !api->sync_lan_connect) return fail("请先开启局域网同步");
+    if (peer.find('\0') != std::string::npos || api->sync_lan_connect(h, peer.c_str()) != SUZU_OK)
+      return fail("请输入同一局域网中其他设备的私有 IPv4 地址，并等待上一次连接结束");
+  } else if (!ble && !lan && (action == "sync.pair" || action == "sync.now" || action == "sync.confirm")) {
+    return fail("设备同步已关闭");
   } else if (action == "sync.pair") {
     {
       std::lock_guard<std::mutex> lk(mu_);
-      if (!nearby_.count(peer)) return fail("对方不在附近，请确认两台设备都是 3.0 或更高版本，并打开了同步页面");
+      if (!nearby_.count(peer)) return fail("请先连接对方设备");
       pairing_ = true;   // 先标上：失败的事件可能在调用返回前就到了
     }
     if (api->sync_pair_linked(h, peer.c_str(), BoolField(kv, "accept", false)) != SUZU_OK) {
@@ -300,7 +340,7 @@ void DeviceSync::Handle(const std::string& action, const JsonKVList& kv, uint32_
         std::lock_guard<std::mutex> lk(mu_);
         busy_.erase(peer);
       }
-      return fail("没有连上对方，请确认对方是 3.0 或更高版本，并打开了同步页面");
+      return fail("没有连上对方，请确认两台设备都已打开同步页面并启用了相同的连接方式");
     }
   } else if (action == "sync.set_peer") {
     const std::string prefs = StrField(kv, "prefs");
@@ -332,18 +372,29 @@ std::string DeviceSync::StateJson() {
     if (api->sync_peers_json(h, &raw) == SUZU_OK) peers = TakeString(api->string_free, raw);
     if (peers.empty()) peers = "[]";
   }
+  std::string lan = "{}";
+  if (h && api && api->sync_lan_state_json) {
+    char* raw = nullptr;
+    if (api->sync_lan_state_json(h, &raw) == SUZU_OK) lan = TakeString(api->string_free, raw);
+    if (lan.empty()) lan = "{}";
+  }
   const bool searching = ble && ble->Searching();
   const bool visible = !ble || ble->Visible();
   const bool nearby_on = NearbyOn();
   std::lock_guard<std::mutex> lk(mu_);
+  if (lan_on_ && lan == "{}") {
+    lan_on_ = false;
+    DropLinks(true);
+  }
   std::string o = "{\"id\":" + json::quote(my_id_) + ",\"name\":" + json::quote(my_name_) + ",\"peers\":" + peers;
-  o += ",\"nearby\":[";
+  o += ",\"lan\":" + lan + ",\"nearby\":[";
   bool first = true;
   for (const auto& e : nearby_) {
     const Nearby& n = e.second;
     if (!first) o += ",";
     first = false;
-    o += "{\"id\":" + json::quote(n.id) + ",\"name\":" + json::quote(n.name) + ",\"platform\":" + json::quote(n.platform) + "}";
+    o += "{\"id\":" + json::quote(n.id) + ",\"name\":" + json::quote(n.name) + ",\"platform\":" + json::quote(n.platform) +
+         ",\"lan\":" + (n.lan ? "true" : "false") + "}";
   }
   o += "],\"progress\":{";
   first = true;

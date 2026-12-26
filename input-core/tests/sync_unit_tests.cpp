@@ -22,6 +22,7 @@
 #include "settings/settings.h"
 #include "sync/channel.h"
 #include "sync/habits_sync.h"
+#include "sync/lan.h"
 #include "sync/mapping_sync.h"
 #include "sync/pack.h"
 #include "sync/service.h"
@@ -1178,6 +1179,131 @@ void test_packet_stream() {
     }
 }
 
+void test_lan_sync() {
+    g_case = "lan_sync";
+    using namespace sync_test;
+    using namespace std::chrono_literals;
+    const sy::LanInterface net{0xc0a80423, 0xffffff00};
+    CHECK(net.usable() && net.accepts(0xc0a80424));
+    for (const auto ip : {0xc0a80423u, 0xc0a80400u, 0xc0a804ffu, 0xc0a80522u, 0x08080808u, 0x7f000001u})
+        CHECK(!net.accepts(ip));
+    CHECK((sy::LanInterface{0x0a010203, 0xff000000}.accepts(0x0a010204)));
+    CHECK((sy::LanInterface{0xac100101, 0xfff00000}.accepts(0xac1f0012)));
+    CHECK(!(sy::LanInterface{0xac200101, 0xfff00000}.usable()));
+    CHECK(!(sy::LanInterface{0xc0a80423, 0xff000000}.usable()));
+    CHECK(!(sy::LanInterface{0xc0a80423, 0xff00ff00}.usable()));
+    CHECK(!(sy::LanInterface{0xa9fe0101, 0xffff0000}.usable()));
+
+    // 单独构建的测试传输仅绑定 127.0.0.1 临时端口，两台设备有独立身份和目录。
+    const auto da = fresh_dir("lan_a"), db = fresh_dir("lan_b");
+    std::string large;
+    std::mt19937 rng(12);
+    for (int i = 0; i < 1500000; ++i) large += char('a' + rng() % 26);
+    FakeHost ha(large, R"({"llm_rerank/typo":false})"), hb("other", "{}");
+    ha.mapping_dir = da.u8string();
+    hb.mapping_dir = db.u8string();
+    spit(da / "emoji_custom.txt", "a\t甲\n");
+    spit(db / "emoji_custom.txt", "b\t乙\n");
+    Events ea, eb;
+    sy::Service a(da.u8string(), {"Mac", "macos"}, ha, ea.emit());
+    sy::Service b(db.u8string(), {"PC", "windows"}, hb, eb.emit());
+    const auto id_a = field(a.identity_json(), "id"), id_b = field(b.identity_json(), "id");
+    auto la = std::make_unique<sy::LanSync>(a);
+    sy::LanSync lb(b);
+    auto ready = [&] {
+        for (int i = 0; i < 300 && (!la->test_port() || !lb.test_port()); ++i) std::this_thread::sleep_for(10ms);
+        return la->test_port() && lb.test_port();
+    };
+    if (!ready()) { CHECK(false); return; }
+    CHECK(la->state_json().find("\"discover\":false") != std::string::npos);
+    CHECK(la->discover(true));
+    CHECK(la->state_json().find("\"discover\":true") != std::string::npos);
+    // 环回网卡模拟同一子网中的另一台设备。收到发现报文只列地址，不打开 TCP 链路。
+    auto found = [&] { return la->state_json().find("\"found\":[\"192.168.4.36\"]") != std::string::npos; };
+    for (int i = 0; i < 150 && !found(); ++i) std::this_thread::sleep_for(10ms);
+    CHECK(found() && ea.count("link") == 0);
+    CHECK(la->discover(false) && !found());
+    for (auto address : {"", "localhost", "192.168.1.3:80", "127.0.0.1", "0.0.0.0", "8.8.8.8", "10.9.1.1", "::1",
+                         "192.168.4.35", "192.168.4.255", "192.168.4.0", "192.168.5.36"})
+        CHECK(!la->connect(address));
+    std::string err;
+    auto dial = [&] {
+        const int na = ea.count("link"), nb = eb.count("link");
+        la->test_route(lb.test_port());
+        if (!la->connect("192.168.4.36")) return false;
+        const auto up = ea.wait("link", na + 1, 3000);
+        return field(up, "up") == "true" && field(up, "lan") == "true" && field(up, "peer") == id_b &&
+               field(eb.wait("link", nb + 1, 3000), "peer") == id_a;
+    };
+    if (!dial()) { CHECK(false); return; }
+    CHECK(!a.sync_now(id_b, &err));
+    CHECK(b.pair_linked(id_a, false, &err));
+    const auto code = field(ea.wait("pair_code"), "code");
+    CHECK(code.size() == 6 && code == field(eb.wait("pair_code"), "code"));
+    CHECK(a.confirm(id_b, true) && b.confirm(id_a, true));
+    CHECK(!ea.wait("paired").empty() && !eb.wait("paired").empty());
+    CHECK(ha.got_snap.empty() && hb.got_snap.empty());
+    CHECK(a.sync_now(id_b, &err));
+    CHECK_EQ(field(ea.wait("synced"), "ok"), std::string("true"));
+    CHECK_EQ(field(eb.wait("synced"), "ok"), std::string("true"));
+    CHECK(hb.got_snap == std::vector<std::string>{large});
+    CHECK(ha.got_snap == std::vector<std::string>{"other"});
+    CHECK(hb.got_cfg.size() == 1 && ha.got_cfg.empty());
+    CHECK_EQ(slurp(db / "emoji_custom.txt"), std::string("b\t乙\n"));
+    CHECK(a.set_peer(id_b, R"({"mapping":true})", &err));
+    CHECK(b.set_peer(id_a, R"({"mapping":true})", &err));
+    CHECK(b.sync_now(id_a, &err));
+    CHECK_EQ(field(ea.wait("synced", 2), "mapping_sent"), std::string("true"));
+    CHECK_EQ(field(eb.wait("synced", 2), "mapping_sent"), std::string("true"));
+    CHECK(slurp(db / "emoji_custom.txt").find("甲") != std::string::npos);
+    CHECK(slurp(da / "emoji_custom.txt").find("乙") != std::string::npos);
+
+    // 过期状态查询不能重新授权。离开页面清掉链路，保留配对，可再次启用后手动重连。
+    la->test_expire();
+    CHECK_EQ(la->state_json(), std::string("{}"));
+    CHECK(!la->discover(true) && !la->connect("192.168.4.36"));
+    CHECK_EQ(field(eb.wait("link", 2, 1500), "up"), std::string("false"));
+    CHECK_EQ(field(ea.wait("link", 2, 1500), "up"), std::string("false"));
+    CHECK(!a.sync_now(id_b, &err));
+    la = std::make_unique<sy::LanSync>(a);
+    std::this_thread::sleep_for(200ms);
+    if (!ready() || !dial()) { CHECK(false); return; }
+    CHECK(b.sync_now(id_a, &err));
+    CHECK_EQ(field(ea.wait("synced", 3), "ok"), std::string("true"));
+    CHECK_EQ(field(eb.wait("synced", 3), "ok"), std::string("true"));
+
+    // 配对中途关掉开关，不能在下一次访问中接受旧配对码。已有配对仍能经蓝牙使用。
+    CHECK(a.pair_linked(id_b, true, &err));
+    CHECK(!ea.wait("pair_code", 2).empty() && !eb.wait("pair_code", 2).empty());
+    la.reset();
+    CHECK(!ea.wait("pair_failed", 1, 1500).empty() && !eb.wait("pair_failed", 1, 1500).empty());
+    CHECK(!a.confirm(id_b, true) && !b.confirm(id_a, true));
+    CHECK_EQ(field(ea.wait("link", 4, 1500), "up"), std::string("false"));
+    CHECK_EQ(field(eb.wait("link", 4, 1500), "up"), std::string("false"));
+    Radio radio(a, b);
+    CHECK_EQ(field(ea.wait("link", 5), "lan"), std::string("false"));
+    CHECK(a.sync_now(id_b, &err));
+    CHECK_EQ(field(eb.wait("synced", 4), "ok"), std::string("true"));
+    CHECK_EQ(field(ea.wait("synced", 4), "ok"), std::string("true"));
+    CHECK_EQ(field(eb.wait("link", 5), "lan"), std::string("false"));
+
+    // 两种传输同时在线：优先从局域网发起，局域网关闭后蓝牙无需重连。
+    la = std::make_unique<sy::LanSync>(a);
+    if (!ready() || !dial()) { CHECK(false); return; }
+    const int sent = radio.ab->count.load();
+    CHECK(a.sync_now(id_b, &err));
+    CHECK_EQ(field(ea.wait("synced", 5), "ok"), std::string("true"));
+    CHECK_EQ(field(eb.wait("synced", 5), "ok"), std::string("true"));
+    CHECK_EQ(radio.ab->count.load(), sent);
+    la.reset();
+    CHECK_EQ(field(ea.wait("link", 7), "lan"), std::string("false"));
+    CHECK_EQ(field(eb.wait("link", 7), "up"), std::string("true"));
+    CHECK(b.sync_now(id_a, &err));
+    CHECK_EQ(field(ea.wait("synced", 6), "ok"), std::string("true"));
+    CHECK_EQ(field(eb.wait("synced", 6), "ok"), std::string("true"));
+    CHECK(radio.ab->count > sent);
+}
+
 void test_sync_link() {
     g_case = "sync_link";
     using namespace sync_test;
@@ -1392,6 +1518,11 @@ void test_store_update() {
 int main(int argc, char ** argv) {
     g_root = argc > 1 ? fs::u8path(argv[1]) : (fs::temp_directory_path() / "suzu_sync_unit_tests");
     fs::create_directories(g_root);
+    if (argc > 2 && std::string(argv[2]) == "--lan") {
+        test_lan_sync();
+        std::printf("%d checks, %d failed\n", g_checks, g_failed);
+        return g_failed == 0 ? 0 : 1;
+    }
     test_sync_settings_merge();
     test_sync_userdb_snapshot();
     test_sync_channel();

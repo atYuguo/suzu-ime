@@ -1,7 +1,7 @@
 // C ABI 与输入引擎之间的接口：生命周期、配置读取、会话管理。实现在 hollow/entry.cpp，名字沿用早先的 rime_ 前缀。
 #pragma once
 
-#include <atomic>
+#include <future>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -37,7 +37,7 @@ SuzuStatus rime_core_deploy(RimeCoreState * state, bool full_check);
 SuzuDeployState rime_core_deploy_state(const RimeCoreState * state);
 // 每次请求独立保存最终结果，避免后一次维护覆盖前一次结果。
 struct UserSyncResult {
-    std::atomic<SuzuStatus> status{SUZU_E_NOT_READY};
+    std::promise<SuzuStatus> status;
     bool manual = false;
 };
 SuzuStatus rime_core_sync_user_data(RimeCoreState * state, std::shared_ptr<UserSyncResult> result = {});

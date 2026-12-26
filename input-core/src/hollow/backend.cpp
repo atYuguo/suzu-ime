@@ -538,7 +538,7 @@ SuzuStatus start_sync(RimeCoreState * st, std::shared_ptr<UserSyncResult> result
             ok = write_own(*job);
         }
         b.syncing = false;
-        result->status.store(ok ? SUZU_OK : SUZU_E_IO);
+        result->status.set_value(ok ? SUZU_OK : SUZU_E_IO);
         if (result->manual && st->core->events) st->core->events->post(ok ? SUZU_EVENT_SYNC_SUCCEEDED : SUZU_EVENT_SYNC_FAILED, nullptr, {});
     });
     return SUZU_OK;

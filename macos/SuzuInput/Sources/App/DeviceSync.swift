@@ -21,7 +21,7 @@ extension SuzuApp {
 
 /// 设备同步（ime-201）：输入法进程持有输入核心，同步服务跑在这里；设置 App 经控制通道读状态、发操作。
 ///
-/// - 设备之间经蓝牙直连（[SyncBluetooth]），不需要共同的网络，也不监听端口。
+/// - 蓝牙（SyncBluetooth）与局域网（核心的 LanSync）独立授权，局域网及其发现仅限本次访问。
 /// - 设置 App 打开同步页才启动：页面每秒来读一次状态，停止来读或明说离开后就断开。
 /// - 只有本机明确允许才启用蓝牙，不继承上游发现偏好、原局域网开关或配对记录。
 /// - 换核心（CoreSwap）前先 [stop]，装好新核心后再 [attach]。
@@ -32,6 +32,7 @@ final class DeviceSync: @unchecked Sendable {
         let id: String
         let name: String
         let platform: String
+        let lan: Bool
     }
 
     // 句柄必须与创建它的核心一起跨队列传递。停用时先在生命周期锁下断开蓝牙队列，
@@ -49,13 +50,15 @@ final class DeviceSync: @unchecked Sendable {
     private let lock = NSLock()
     private let bluetooth = SyncBluetooth()
     private var service: Service?
+    private var lanOn = false
+    private var bleOn = false
     private var myId = ""
     private var myName = ""
 
     private var pageTimer: DispatchSourceTimer?
     private var pageSeen = ContinuousClock.now
     private var pendingCore: CoreHandle?                  // 已装好、还没启动服务的核心
-    private var nearby: [String: Nearby] = [:]           // 蓝牙已接上的设备，按设备 id
+    private var nearby: [String: Nearby] = [:]           // 当前已接上的设备，按设备 id
     private var prompt: [String: Any]?
     private var busy: [String: String] = [:]
     private var pairing = false
@@ -63,17 +66,34 @@ final class DeviceSync: @unchecked Sendable {
     private var notices: [[String: Any]] = []             // 最近的结果提示，设置页按 seq 去重
 
     private var nearbyOn: Bool { HardenedAccess.bluetoothSync }
-    private var pageActive: Bool { nearbyOn && lock.withLock { pageTimer != nil } }
+    private var pageActive: Bool { lock.withLock { pageTimer != nil && (lanOn || bleOn) } }
 
-    /// 同步页开着：接通蓝牙，并从现在起重新计时
+    // 调用方持有 lock。关掉一种传输不应清掉另一种传输的连接或配对提示。
+    private func removeLinks(lan: Bool) {
+        for peer in nearby.values.filter({ $0.lan == lan }).map(\.id) {
+            nearby[peer] = nil
+            busy[peer] = nil
+            if prompt?["peer"] as? String == peer { prompt = nil }
+        }
+        if nearby.isEmpty { pairing = false }
+    }
+
     private func pageOpen() {
-        guard nearbyOn else { pageClosed(); return }
+        let allowBle = nearbyOn
+        guard allowBle || lock.withLock({ lanOn }) else { pageClosed(); return }
         lock.lock()
         defer { lock.unlock() }
         guard let service else { return }
         pageSeen = .now
+        if allowBle != bleOn {
+            bleOn = allowBle
+            if allowBle { bluetooth.start(service) }
+            else {
+                removeLinks(lan: false)
+                bluetooth.stop()
+            }
+        }
         guard pageTimer == nil else { return }
-        bluetooth.start(service)
         let t = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
         t.schedule(deadline: .now() + 5, repeating: 5)
         t.setEventHandler { [weak self] in self?.checkPage() }
@@ -88,20 +108,24 @@ final class DeviceSync: @unchecked Sendable {
         // 连续时钟包含睡眠时间，调整系统日期不会延长蓝牙发现窗口。
         let gone = pageTimer != nil && pageSeen.duration(to: .now) >= Self.pageTimeout
         lock.unlock()
-        if gone || !nearbyOn { pageClosed() }
+        if gone { pageClosed() }
     }
 
     private func pageClosed() {
         lock.lock()
-        guard let timer = pageTimer else { lock.unlock(); return }
-        timer.cancel()
+        let closing = lanOn ? service : nil
+        let stopBle = bleOn
+        bleOn = false
+        lanOn = false
+        pageTimer?.cancel()
         nearby.removeAll()
         prompt = nil
         pairing = false
         busy.removeAll()
         pageTimer = nil
         lock.unlock()
-        bluetooth.stop()
+        if let closing { _ = closing.core.library.api.pointee.suzu_sync_lan_set?(closing.raw, false) }
+        if stopBle { bluetooth.stop() }
     }
 
     // MARK: - 生命周期
@@ -149,6 +173,7 @@ final class DeviceSync: @unchecked Sendable {
     /// 停掉服务并放下核心引用。销毁要等进行中的会话结束，放到后台做，完成后才放下旧核心。
     func stop(completion: @escaping @Sendable () -> Void = {}) {
         lifecycle.lock()
+        pageClosed()
         lock.lock()
         let stopped = service
         service = nil
@@ -158,7 +183,6 @@ final class DeviceSync: @unchecked Sendable {
         busy = [:]
         pairing = false
         lock.unlock()
-        pageClosed()
         bluetooth.detach()
         lifecycle.unlock()
         guard let stopped else { completion(); return }
@@ -180,10 +204,17 @@ final class DeviceSync: @unchecked Sendable {
         else { lock.unlock(); return }
         switch event {
         case "link":
-            nearby[peer] = o["up"] as? Bool ?? false
-                ? Nearby(id: peer, name: o["name"] as? String ?? "", platform: o["platform"] as? String ?? "") : nil
+            let lan = o["lan"] as? Bool ?? false
+            if o["up"] as? Bool == true {
+                if lan ? lanOn : bleOn {
+                    nearby[peer] = Nearby(id: peer, name: o["name"] as? String ?? "", platform: o["platform"] as? String ?? "", lan: lan)
+                }
+            } else if nearby[peer]?.lan == lan {
+                nearby[peer] = nil
+                if prompt?["peer"] as? String == peer { prompt = nil }
+            }
         case "pair_code":
-            prompt = o
+            if nearby[peer] != nil { prompt = o }
         case "paired":
             prompt = nil
             pairing = false
@@ -253,23 +284,41 @@ final class DeviceSync: @unchecked Sendable {
         case "sync.nearby":
             guard let allow = req.accept else { return done(false, "未指定蓝牙同步权限") }
             HardenedAccess.bluetoothSync = allow
-            if allow { pageOpen() } else { pageClosed() }
+            pageOpen()
             return done(true)
+        case "sync.lan":
+            guard let allow = req.accept else { return done(false, "未指定局域网同步权限") }
+            guard let set = api.pointee.suzu_sync_lan_set, api.pointee.suzu_sync_lan_state_json != nil,
+                  set(h, allow) == SUZU_OK else { return done(false, "输入核心无法启用局域网同步") }
+            lock.withLock {
+                lanOn = allow
+                if !allow { removeLinks(lan: true) }
+            }
+            pageOpen()
+            return done(true)
+        case "sync.lan_discover":
+            guard let allow = req.accept, lock.withLock({ lanOn }) else { return done(false, "请先开启局域网同步") }
+            return done(api.pointee.suzu_sync_lan_discover?(h, allow) == SUZU_OK, "无法更改局域网发现权限")
+        case "sync.lan_connect":
+            guard lock.withLock({ lanOn }), !peer.utf8.contains(0) else { return done(false, "请先开启局域网同步") }
+            let ok = peer.withCString { api.pointee.suzu_sync_lan_connect?(h, $0) } == SUZU_OK
+            return done(ok, "请输入同一局域网中其他设备的私有 IPv4 地址，并等待上一次连接结束")
         case "sync.pair":
-            guard pageActive else { return done(false, "蓝牙同步已关闭") }
+            guard pageActive else { return done(false, "设备同步已关闭") }
             // 先标“配对中”再发起，理由同 sync.now
+            guard lock.withLock({ nearby[peer] != nil }) else { return done(false, "请先连接对方设备") }
             lock.lock(); pairing = true; lock.unlock()
             let ok = peer.withCString { api.pointee.suzu_sync_pair_linked?(h, $0, req.accept ?? false) } == SUZU_OK
             if !ok { lock.lock(); pairing = false; lock.unlock() }
-            return done(ok, "对方不在附近，请确认两台设备都是 3.0 或更高版本，并打开了同步页面")
+            return done(ok, "没有连上对方，请确认两台设备都已打开同步页面并启用了相同的连接方式")
         case "sync.confirm":
-            guard pageActive else { return done(false, "蓝牙同步已关闭") }
+            guard pageActive else { return done(false, "设备同步已关闭") }
             let ok = peer.withCString { api.pointee.suzu_sync_confirm?(h, $0, req.accept ?? false) } == SUZU_OK
             lock.lock(); prompt = nil; lock.unlock()
             _ = ok   // 已经没有等待确认的配对（超时或对方先取消）时也算处理完
             return done(true)
         case "sync.now":
-            guard pageActive else { return done(false, "蓝牙同步已关闭") }
+            guard pageActive else { return done(false, "设备同步已关闭") }
             // 先标“同步中”再发起：连不上时 synced 事件可能在调用返回前就到了，后标会一直转圈
             lock.lock()
             let near = nearby[peer] != nil
@@ -277,7 +326,7 @@ final class DeviceSync: @unchecked Sendable {
             lock.unlock()
             let ok = near && peer.withCString { api.pointee.suzu_sync_now?(h, $0) } == SUZU_OK
             if !ok { lock.lock(); busy[peer] = nil; lock.unlock() }
-            return done(ok, "对方不在附近，请确认两台设备都是 3.0 或更高版本，并打开了同步页面")
+            return done(ok, "没有连上对方，请确认两台设备都已打开同步页面并启用了相同的连接方式")
         case "sync.set_peer":
             let ok = peer.withCString { p in (req.prefs ?? "{}").withCString { api.pointee.suzu_sync_set_peer?(h, p, $0) } } == SUZU_OK
             return done(ok, "设置没有保存")
@@ -292,13 +341,18 @@ final class DeviceSync: @unchecked Sendable {
     private func state(_ api: UnsafePointer<SuzuCoreApi>, _ h: OpaquePointer) -> String {
         let peersRaw = Self.takeString(api) { api.pointee.suzu_sync_peers_json?(h, $0) ?? SUZU_E_NOT_IMPLEMENTED } ?? "[]"
         let peers = (try? JSONSerialization.jsonObject(with: Data(peersRaw.utf8))) as? [[String: Any]] ?? []
+        let lan = Self.object(Self.takeString(api) { api.pointee.suzu_sync_lan_state_json?(h, $0) ?? SUZU_E_NOT_IMPLEMENTED }) ?? [:]
         lock.lock()
         defer { lock.unlock() }
-        let near = nearby.values.map { ["id": $0.id, "name": $0.name, "platform": $0.platform] }
+        if lanOn && lan["on"] as? Bool != true {
+            lanOn = false
+            removeLinks(lan: true)
+        }
+        let near: [[String: Any]] = nearby.values.map { ["id": $0.id, "name": $0.name, "platform": $0.platform, "lan": $0.lan] }
         var o: [String: Any] = [
             "id": myId, "name": myName, "peers": peers, "nearby": near,
             "busy": Array(busy.keys), "progress": busy, "pairing": pairing,
-            "nearby_on": nearbyOn, "radio": bluetooth.radio.rawValue, "notices": notices,
+            "lan": lan, "nearby_on": nearbyOn, "radio": bluetooth.radio.rawValue, "notices": notices,
         ]
         if let prompt { o["prompt"] = prompt }
         return Self.json(o)

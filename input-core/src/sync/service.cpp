@@ -1,5 +1,6 @@
 #include "sync/service.h"
 
+#include <algorithm>
 #include <chrono>
 #include <vector>
 
@@ -30,6 +31,7 @@ struct Service::Want {
 
 struct Service::Link {
     bool central = false;
+    bool lan = false;
     std::shared_ptr<PacketStream> s;
     LinkClosed closed;
     std::string id, name, platform;   // 对方自报的，填好才进 links_
@@ -132,8 +134,10 @@ bool Service::sync_now(const std::string & peer_id, std::string * err) {
     return true;
 }
 
-bool Service::handle(Stream & s, bool initiator, Mode mode, const std::string & expect_peer, bool as_host,
+bool Service::handle(Link & link, bool initiator, Mode mode, bool as_host,
                      std::string * connect_error, bool * did_sync) {
+    auto & s = *link.s;
+    const auto & expect_peer = link.id;
     s.set_timeout(15000);
     Handshake h = initiator ? handshake_initiator(s, id_, me_, mode) : handshake_responder(s, id_, me_);
     if (!h.ok) {
@@ -143,17 +147,23 @@ bool Service::handle(Stream & s, bool initiator, Mode mode, const std::string & 
             emit_("pair_failed", "{\"peer\":" + json::quote(h.peer_id) + ",\"error\":" + json::quote(h.error) + "}");
         return false;
     }
+    // 发现阶段的 ID 只用于选连接。配对、同步、解除配对前都必须与握手认证的身份相符。
+    if (h.peer_id != expect_peer) {
+        if (connect_error) *connect_error = "设备身份不一致";
+        else if (mode == Mode::Pair) emit_("pair_failed", "{\"peer\":" + json::quote(expect_peer) + ",\"error\":\"设备身份不一致\"}");
+        return false;
+    }
     if (connect_error) {
         // 主动同步：对方必须正是信任列表里的那台（比完整公钥，不只比由公钥哈希出的 id）
         auto known = store_.find(expect_peer);
-        if (h.peer_id != expect_peer || !known || known->pub != h.peer_pub) {
+        if (!known || known->pub != h.peer_pub) {
             *connect_error = "对方不是这台已配对的设备";
             return false;
         }
     }
     if (h.mode == Mode::Pair) {
         s.set_timeout(kConfirmMs + 10000);
-        return run_pair(h, initiator, as_host);
+        return run_pair(h, initiator, as_host, s);
     }
     if (h.mode == Mode::Unpair) {
         // 对方在线解除配对：核对长期公钥确实在信任列表里才清除，防伪造
@@ -177,15 +187,19 @@ bool Service::handle(Stream & s, bool initiator, Mode mode, const std::string & 
     }
     h.channel->set_recv_limit(kMaxFrame);   // 已配对设备：放开到词典快照的大小
     s.set_timeout(60000);
-    const bool ok = run_sync(h, initiator);
+    const bool ok = run_sync(h, initiator, link.lan);
     if (did_sync) *did_sync = ok;
     return ok;
 }
 
-bool Service::wait_decision(const std::string & peer_id) {
+bool Service::wait_decision(const std::string & peer_id, PacketStream & stream) {
+    using namespace std::chrono;
+    const auto until = steady_clock::now() + milliseconds(kConfirmMs);
     std::unique_lock<std::mutex> lk(mu_);
-    cv_.wait_for(lk, std::chrono::milliseconds(kConfirmMs), [&] { return decisions_[peer_id] != 0 || stopping_; });
-    const bool ok = decisions_[peer_id] == 1 && !stopping_;
+    // 连接已关闭时及时撤下配对码，同一设备重连时不接受上一次的确认。
+    while (decisions_[peer_id] == 0 && !stopping_ && !stream.closed() && steady_clock::now() < until)
+        cv_.wait_for(lk, milliseconds(100));
+    const bool ok = decisions_[peer_id] == 1 && !stopping_ && !stream.closed();
     decisions_.erase(peer_id);
     return ok;
 }
@@ -199,7 +213,7 @@ bool Service::confirm(const std::string & peer_id, bool accept) {
     return true;
 }
 
-bool Service::run_pair(Handshake & h, bool initiator, bool as_host) {
+bool Service::run_pair(Handshake & h, bool initiator, bool as_host, PacketStream & stream) {
     // 角色由发起方定：发起方先告诉对方自己是主机还是连接方，应答方取相反的角色
     bool me_host = as_host;
     if (initiator) {
@@ -219,12 +233,13 @@ bool Service::run_pair(Handshake & h, bool initiator, bool as_host) {
     {
         // 先登记再发事件：前端在事件回调里立刻确认也能收到
         std::lock_guard<std::mutex> lk(mu_);
+        if (stopping_ || stream.closed() || !decisions_.empty()) return false;
         decisions_[h.peer_id] = 0;
     }
     emit_("pair_code", "{\"peer\":" + json::quote(h.peer_id) + ",\"name\":" + json::quote(h.peer.name) + ",\"platform\":" +
                            json::quote(h.peer.platform) + ",\"code\":" + json::quote(h.code) + ",\"incoming\":" + b(!initiator) +
                            ",\"role\":" + json::quote(me_host ? "host" : "client") + "}");
-    const bool mine = wait_decision(h.peer_id);
+    const bool mine = wait_decision(h.peer_id, stream);
     const std::string d = mine ? "1" : "0";
     char t = 0;
     std::string theirs;
@@ -242,6 +257,11 @@ bool Service::run_pair(Handshake & h, bool initiator, bool as_host) {
     const bool in_step = initiator ? h.channel->send('A', "0") && h.channel->recv(&pt, &unused)
                                    : h.channel->recv(&pt, &unused) && h.channel->send('A', "0");
 
+    if (!in_step || pt != 'A') {
+        emit_("pair_failed", "{\"peer\":" + json::quote(h.peer_id) + ",\"error\":\"连接中断\"}");
+        return false;
+    }
+
     Peer p;
     const auto old = store_.find_any(h.peer_id);
     if (old) p = *old;   // 重新配对保留历史同步状态（last_ms/last_ok/have）和偏好
@@ -258,10 +278,10 @@ bool Service::run_pair(Handshake & h, bool initiator, bool as_host) {
         return false;
     }
     emit_("paired", "{\"peer\":" + json::quote(p.id) + ",\"name\":" + json::quote(p.name) + ",\"platform\":" + json::quote(p.platform) + "}");
-    return in_step;
+    return true;
 }
 
-bool Service::run_sync(Handshake & h, bool initiator) {
+bool Service::run_sync(Handshake & h, bool initiator, bool lan) {
     // 同一时间一次会话。拿不到锁时不排队等：两台设备同时点“立即同步”时双方各占着自己的锁等对方，会一直卡到超时。
     // 回 'Z'（正忙）让发起方马上收到结果；发起方先发、应答方先收，所以应答方先读掉对方的意愿帧再回
     std::unique_lock<std::mutex> lk(session_mu_, std::try_to_lock);
@@ -277,6 +297,7 @@ bool Service::run_sync(Handshake & h, bool initiator) {
     auto p = store_.find(h.peer_id);
     if (!p) return false;
     SessionPrefs prefs;
+    prefs.compress = !lan;   // 局域网继续传增量，省去针对低带宽蓝牙的逐位压缩
     prefs.userdb = p->userdb;
     prefs.cold = p->cold;
     prefs.recent = p->recent;
@@ -360,12 +381,14 @@ bool Service::forget(const std::string & peer_id) {
     return ok;
 }
 
-// ---------------------------------------------------------------- 蓝牙连接
+// ---------------------------------------------------------------- 设备连接
 
-std::shared_ptr<PacketStream> Service::open_link(bool central, size_t max_packet, PacketStream::Send send, LinkClosed closed) {
+std::shared_ptr<PacketStream> Service::open_link(bool central, size_t max_packet, PacketStream::Send send, LinkClosed closed,
+                                                 bool lan) {
     if (!have_id_) return nullptr;
     auto l = std::make_shared<Link>();
     l->central = central;
+    l->lan = lan;
     l->closed = std::move(closed);
     l->s = std::make_shared<PacketStream>(max_packet, std::move(send));
     {
@@ -380,30 +403,49 @@ std::shared_ptr<PacketStream> Service::open_link(bool central, size_t max_packet
         l->s->close(LinkClose::Normal);
         l->s->join(1000);
         l->s->closed(&why);
-        bool up;
         {
             std::lock_guard<std::mutex> lk(mu_);
-            up = !l->id.empty();
-            // 同一台设备换了新连接时，旧的断开不算这台设备断开
-            for (auto it = links_.begin(); it != links_.end();) {
-                if (it->get() == l.get()) it = links_.erase(it);
-                else {
-                    if ((*it)->id == l->id) up = false;
-                    ++it;
-                }
-            }
+            links_.erase(std::remove(links_.begin(), links_.end(), l), links_.end());
         }
         link_done(*l, "连接中断");
-        if (up) emit_("link", "{\"peer\":" + json::quote(l->id) + ",\"up\":false}");
+        if (!l->id.empty()) notify_link(*l, false);
         if (l->closed) l->closed(why);
     });
     return s;
 }
 
+std::shared_ptr<Service::Link> Service::preferred_locked(const std::string & peer_id) {
+    if (peer_id.empty()) return {};
+    std::shared_ptr<Link> ble;
+    for (auto it = links_.rbegin(); it != links_.rend(); ++it) {
+        const auto & l = *it;
+        if (l->id != peer_id || l->retire || l->s->closed()) continue;
+        if (l->lan) return l;
+        if (!ble) ble = l;
+    }
+    return ble;
+}
+
+void Service::notify_link(const Link & link, bool up) {
+    std::lock_guard<std::mutex> sending(link_events_mu_);
+    std::shared_ptr<Link> active;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        active = preferred_locked(link.id);
+    }
+    if (up && active.get() != &link) return;
+    if (!active) {
+        emit_("link", "{\"peer\":" + json::quote(link.id) + ",\"up\":false,\"lan\":" + b(link.lan) + "}");
+    } else if (up || (link.lan && !active->lan)) {
+        // 局域网断开时立即回到仍然可用的蓝牙连接。
+        emit_("link", "{\"peer\":" + json::quote(active->id) + ",\"name\":" + json::quote(active->name) +
+                      ",\"platform\":" + json::quote(active->platform) + ",\"up\":true,\"lan\":" + b(active->lan) + "}");
+    }
+}
+
 void Service::link_loop(Link & l) {
     if (!link_intro(l)) return;
-    emit_("link", "{\"peer\":" + json::quote(l.id) + ",\"name\":" + json::quote(l.name) + ",\"platform\":" + json::quote(l.platform) +
-                      ",\"up\":true}");
+    notify_link(l, true);
     while (!l.s->closed())
         if (!link_serve(l)) return;
 }
@@ -426,11 +468,14 @@ bool Service::link_intro(Link & l) {
         else if (e.first == "platform") l.platform = e.second.str;
     }
     if (id.empty() || id == mine) return false;
+    if (l.lan && (id.size() != 18 || id.compare(0, 2, "sz") != 0 ||
+                  id.find_first_not_of("0123456789abcdef", 2) != std::string::npos ||
+                  l.name.size() > 1024 || l.platform.size() > 32)) return false;
     std::lock_guard<std::mutex> lk(mu_);
     if (stopping_) return false;
     const auto central_id = [&](const Link & x) { return x.central ? mine : id; };
     for (auto & other : links_) {
-        if (other->id != id) continue;
+        if (other->id != id || other->lan != l.lan || other->s->closed() || other->retire) continue;
         // 中心是同一台：由中心决定留哪条，外设两条都先留着。各自判断的话，两端对“正在办事”的看法可能差一瞬，把两条都关了
         const bool same = other->central == l.central;
         if (same && !l.central) continue;
@@ -453,7 +498,7 @@ bool Service::link_serve(Link & l) {
     PacketStream & s = *l.s;
     const auto say = [&](char c) { return write_frame(s, std::string(1, c)); };
     const auto respond = [&](bool * did_sync) {
-        return handle(s, false, Mode::Sync, std::string(), false, nullptr, did_sync);
+        return handle(l, false, Mode::Sync, false, nullptr, did_sync);
     };
     const bool readable = s.wait_readable([&] { return l.wanted.load() || l.retire.load(); });
     if (s.closed() && !readable) return false;
@@ -503,8 +548,8 @@ bool Service::link_serve(Link & l) {
     bool ok;
     std::string err;
     if (w->mode == Mode::Unpair) ok = handshake_initiator(s, id_, me_, Mode::Unpair).ok;
-    else if (w->mode == Mode::Pair) ok = handle(s, true, Mode::Pair, std::string(), w->as_host);
-    else ok = handle(s, true, Mode::Sync, l.id, false, &err);
+    else if (w->mode == Mode::Pair) ok = handle(l, true, Mode::Pair, w->as_host);
+    else ok = handle(l, true, Mode::Sync, false, &err);
     link_done(l, err);
     return ok && err.empty();
 }
@@ -522,16 +567,12 @@ void Service::link_done(Link & l, const std::string & err) {
 
 bool Service::linked(const std::string & peer_id) {
     std::lock_guard<std::mutex> lk(mu_);
-    for (auto & l : links_)
-        if (!peer_id.empty() && l->id == peer_id && !l->s->closed()) return true;
-    return false;
+    return preferred_locked(peer_id) != nullptr;
 }
 
 bool Service::via_link(const std::string & peer_id, Mode mode, bool as_host, std::string * err) {
     std::unique_lock<std::mutex> lk(mu_);
-    for (auto it = links_.rbegin(); it != links_.rend(); ++it) {   // 有两条时用新的
-        const auto l = *it;
-        if (peer_id.empty() || l->id != peer_id || l->s->closed()) continue;
+    if (const auto l = preferred_locked(peer_id)) {
         if (l->want) {
             *err = "正在和这台设备同步，请稍后再试";
             return false;

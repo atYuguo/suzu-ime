@@ -31,7 +31,7 @@ x64 安装程序：NSIS（`suzu.nsi`）加安装助手 `SuzuSetup.exe`（`window
      - `UPGRADINGPRODUCTCODE`：旧 MSI 因此把这次卸载当作升级，不注销 TIP，也不把 Suzu 移出输入法列表。
      - `MSIRESTARTMANAGERCONTROL=DisableShutdown`：照常按完整路径检查占用，但不关闭任何程序。不能用 `Disable`，那会退回按文件名匹配的旧式检测，把加载了同名 `vcruntime140_1.dll` 的其他程序误报进来。
   3. 卸载期间，旧版服务端不认暂停标记，被拉起时立刻结束它。
-- **旧版的防火墙规则。** 设备同步改走蓝牙，不再监听端口。安装和卸载时仅清理指向本安装目录中 `SuzuServer.exe` 的旧同步入站规则。
+- **旧版的防火墙规则。** 安装和卸载只清理指向本安装目录中 `SuzuServer.exe` 的旧同步入站规则。默认不监听局域网，设置程序和安装器均不会添加放行规则。使用[局域网同步](../../docs/hardened-release.md#局域网同步)需要在本次访问同步页时主动开启。
 - **不碰用户数据。** 词库、模型、设置都在用户目录，卸载也保留。
 - **卸载入口与清理。** 设置的“高级与诊断”页有“卸载 Suzu”，启动安装目录里的 `uninstall.exe`，“应用和功能”里也能卸载。TSF 的 `UnregisterCategory`、`UnregisterProfile` 只删最里层子项，`DllUnregisterServer` 再调用 `ITfInputProcessorProfiles::Unregister` 删掉整个 `CTF\TIP\{CLSID}`；当前用户的 `HKCU\…\CTF\TIP\{CLSID}` 由 `SuzuSetup uninstall` 删除。被占用的 TIP 和安装目录登记在重启后删除。
 - **安装时下载模型。** 安装前的“下载模型”页列出组合推理的“综合增强”（PG200 与 Sophia，共约 103 MB），默认不勾选，勾选只授权这一次下载，不更改互联网访问开关。“模型”页的下载目录或模型库 `rime\pleroma` 里已有模型时（通常是升级）不显示这一页。静默安装（`/S`）不下载。

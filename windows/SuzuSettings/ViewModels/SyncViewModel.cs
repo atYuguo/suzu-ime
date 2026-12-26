@@ -62,6 +62,9 @@ public sealed partial class SyncViewModel : ObservableObject
         return SendAsync("sync.leave");
     }
     public Task RefreshAsync() => _visible ? SendAsync("sync.state") : Task.CompletedTask;
+    public Task SetLanAsync(bool on) => SendAsync("sync.lan", accept: on);
+    public Task DiscoverLanAsync(bool on) => SendAsync("sync.lan_discover", accept: on);
+    public Task ConnectLanAsync(string address) => SendAsync("sync.lan_connect", address.Trim());
     public Task SetNearbyAsync(bool on) => SendAsync("sync.nearby", accept: on);
 
     /// <summary>asHost：本机做主机（本机的配置同步给对方），否则对方做主机。</summary>
@@ -101,7 +104,7 @@ public sealed partial class SyncViewModel : ObservableObject
         await _commands.WaitAsync();
         try
         {
-            if (poll && (visit != _visit || !_visible)) return;
+            if (action != "sync.leave" && (visit != _visit || !_visible)) return;
             SyncReply r;
             try
             {
@@ -178,7 +181,9 @@ public sealed partial class SyncViewModel : ObservableObject
         string.Join("|",
             s.Name,
             string.Join(";", s.Peers.Select(p => $"{p.Id},{p.Name},{p.Platform},{p.Userdb},{p.Cold},{p.Recent},{p.Mapping},{p.Host},{p.Config},{p.LastMs},{p.LastOk},{p.LastError}")),
-            string.Join(";", s.Nearby.Select(n => $"{n.Id},{n.Name},{n.Platform}")),
+            string.Join(";", s.Nearby.Select(n => $"{n.Id},{n.Name},{n.Platform},{n.Lan}")),
+            s.Lan.On, s.Lan.Discover, s.Lan.Connecting, s.Lan.Error,
+            string.Join(",", s.Lan.Addresses), string.Join(",", s.Lan.Found),
             string.Join(";", s.Busy.OrderBy(b => b, StringComparer.Ordinal).Select(b => $"{b},{s.Progress.GetValueOrDefault(b)}")),
             s.Pairing, s.Searching, s.Bluetooth, s.Visible, s.NearbyOn,
             s.Prompt == null ? "" : $"{s.Prompt.Peer},{s.Prompt.Code},{s.Prompt.Host}");

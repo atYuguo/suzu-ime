@@ -301,7 +301,7 @@ Section "Install"
   ; 2.3 及以前随包的 librime，新引擎不用
   Delete "$INSTDIR\rime.dll"
 
-  ; 清理相同安装路径下的旧规则，包括更名前本地构建的规则。新版只用蓝牙。
+  ; 清理相同安装路径下的旧规则，包括更名前本地构建的规则。局域网仅在同步页按需启用，安装时不放行。
   nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="${FW_RULE}" program="$INSTDIR\SuzuServer.exe"'
   Pop $0
   nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="Suzu Audited Device Sync" program="$INSTDIR\SuzuServer.exe"'

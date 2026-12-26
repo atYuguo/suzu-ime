@@ -590,10 +590,10 @@ SUZU_CORE_API SuzuStatus suzu_core_phrases_clear(SuzuCore *core);
 
 /* ------------------------------------------------------------------ 设备同步（ime-201，ABI v1 追加） */
 
-/* 已配对的设备之间经蓝牙同步：用户词频双向合并；配置从主机单向整份覆盖连接方。
+/* 已配对的设备之间经蓝牙或局域网同步：用户词频双向合并；配置从主机单向整份覆盖连接方。
  * 主机和连接方在配对时由发起方选定，之后不变（要换就重新配对）。
  * 首次配对时两端显示同一个 6 位短码，用户在两端都确认后才互相信任；之后只与信任列表里的设备同步，全程加密。
- * 扫描、广播、连接由前端做，每接上一台调用 suzu_sync_link_open，之后只收发包。
+ * 蓝牙的扫描、广播、连接由前端做，每接上一台调用 suzu_sync_link_open，之后只收发包。
  *
  * 事件在核心的内部线程上回调，detail 为一层 JSON：
  *   "pair_code"   {"peer","name","platform","code","incoming","role"}  请用户核对短码后调用 suzu_sync_confirm
@@ -604,8 +604,8 @@ SUZU_CORE_API SuzuStatus suzu_core_phrases_clear(SuzuCore *core);
  *   "synced"      {"peer","ok","error","note","userdb_sent","userdb_received","config_sent","config_received",
  *                  "config_applied"}                             config_applied 为写入的配置项（JSON 数组的字符串），
  *                                                                非 "[]" 时前端按设置页的规则决定是否重新部署
- *   "link"        {"peer","name","platform","up"}               蓝牙接上（up 为 true）或断开了一台设备，不一定已配对。
- *                                                                断开时只有 peer 和 up */
+ *   "link"        {"peer","name","platform","up","lan"}         接上（up 为 true）或断开了一台设备，不一定已配对。
+ *                                                                lan 为真表示局域网 */
 typedef struct SuzuSync SuzuSync;
 typedef void (*SuzuSyncCallback)(void *user_data, const char *event, const char *detail_json);
 
@@ -631,6 +631,16 @@ SUZU_CORE_API SuzuStatus suzu_sync_now(SuzuSync *sync, const char *peer_id);
 SUZU_CORE_API SuzuStatus suzu_sync_set_peer(SuzuSync *sync, const char *peer_id, const char *prefs_json);
 /* 取消配对：从信任列表删掉，之后对方连不进来。 */
 SUZU_CORE_API SuzuStatus suzu_sync_forget(SuzuSync *sync, const char *peer_id);
+
+/* 桌面局域网同步。与蓝牙开关独立，仅授权本次打开的同步页。以下调用与销毁应串行执行。
+ * 默认不监听、不发现。开启后只绑定私有 IPv4 的 TCP 47321，发现另行授权 UDP 47321。
+ * connect 仅接受同网段数字 IPv4，异步连接成功后沿用 link、pair_linked、confirm、now。
+ * 读取状态兼作心跳，15 秒不读取即关闭。离开时显式 set(false)，不会撤销配对或停止蓝牙。
+ * 状态关闭时为 {}，开启时为 {"on","discover","connecting","addresses","found","error"}。 */
+SUZU_CORE_API SuzuStatus suzu_sync_lan_set(SuzuSync *sync, bool on);
+SUZU_CORE_API SuzuStatus suzu_sync_lan_discover(SuzuSync *sync, bool on);
+SUZU_CORE_API SuzuStatus suzu_sync_lan_connect(SuzuSync *sync, const char *address);
+SUZU_CORE_API SuzuStatus suzu_sync_lan_state_json(SuzuSync *sync, char **out_json);
 
 /* 一条蓝牙连接。只在同步页打开时扫描、广播和连接，任一端离开就断开。
  * 服务 7062DE7D-EDB9-4225-A2E3-C54371B9714C，两个特征都不要求加密，不做系统配对：

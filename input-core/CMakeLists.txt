@@ -70,6 +70,7 @@ add_library(suzu_input_core SHARED
   src/sync/snapshot_patch.cpp
   src/sync/session.cpp
   src/sync/service.cpp
+  src/sync/lan.cpp
   third_party/monocypher/monocypher.c
   src/api/event_queue.cpp
   src/backend/deleted_words.cpp
@@ -94,7 +95,7 @@ target_link_libraries(suzu_input_core PRIVATE Threads::Threads)
 # Windows 的同步随机数和模型 SHA-256 校验使用 bcrypt
 target_include_directories(suzu_input_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/monocypher")
 if(WIN32)
-  target_link_libraries(suzu_input_core PRIVATE bcrypt)
+  target_link_libraries(suzu_input_core PRIVATE bcrypt ws2_32 iphlpapi)
 endif()
 target_include_directories(suzu_input_core
   PUBLIC  "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -302,20 +303,24 @@ if(SUZU_INPUT_CORE_TESTS)
     tests/sync_unit_tests.cpp src/util/json_lite.cpp
     src/settings/settings.cpp src/settings/settings_sync.cpp
     src/sync/userdb_sync.cpp src/sync/habits_sync.cpp src/sync/mapping_sync.cpp src/sync/crypto.cpp src/sync/store.cpp src/sync/channel.cpp src/sync/packet_stream.cpp src/sync/pack.cpp src/sync/snapshot_patch.cpp src/sync/session.cpp
-    src/sync/service.cpp src/hollow/legacy_words.cpp ../core/input/user_words.cpp third_party/monocypher/monocypher.c)
+    src/sync/service.cpp src/sync/lan.cpp src/hollow/legacy_words.cpp ../core/input/user_words.cpp third_party/monocypher/monocypher.c)
   suzu_utf8_codepage(suzu_sync_unit_tests)
+  target_compile_definitions(suzu_sync_unit_tests PRIVATE SUZU_LAN_TESTING=1)
   target_include_directories(suzu_sync_unit_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/src" "${SUZU_REPO_ROOT}/core"
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/monocypher")
   target_link_libraries(suzu_sync_unit_tests PRIVATE Threads::Threads)
   if(WIN32)
-    target_link_libraries(suzu_sync_unit_tests PRIVATE bcrypt)
+    target_link_libraries(suzu_sync_unit_tests PRIVATE bcrypt ws2_32 iphlpapi)
   endif()
   if(MSVC)
     target_compile_options(suzu_sync_unit_tests PRIVATE /utf-8 /Zc:preprocessor)
   endif()
   add_test(NAME suzu_sync_unit_tests
     COMMAND suzu_sync_unit_tests "${CMAKE_CURRENT_BINARY_DIR}/test-scratch/sync")
+  add_test(NAME suzu_sync_lan_test
+    COMMAND suzu_sync_unit_tests "${CMAKE_CURRENT_BINARY_DIR}/test-scratch/lan" --lan)
+  set_tests_properties(suzu_sync_lan_test PROPERTIES TIMEOUT 45)
 
   # 候选框图片导入：去背景、像素网格还原、裁边与 SVG
   add_executable(suzu_skin_unit_tests tests/skin_unit_tests.cpp src/skin/skin_image.cpp)

@@ -30,6 +30,8 @@
 	<string>15.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>允许 Suzu 在同步页连接同一局域网中的设备，核对配对码后同步词频和配置。自动发现需另行开启。</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Suzu 用蓝牙连接你的其他设备，在它们之间同步词频和配置。</string>
 	<key>NSAppSleepDisabled</key>
