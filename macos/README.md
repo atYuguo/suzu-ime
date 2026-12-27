@@ -30,10 +30,12 @@ Suzu for macOS 是基于 macOS 原生输入法框架开发的独立输入法，�
 cmake -G Ninja -S macos -B tmp/build-macos
 cmake --build tmp/build-macos
 ctest --test-dir tmp/build-macos          # 前端与设置应用的自检
-macos/scripts/install_dev.sh              # 签名后装到 ~/Library/Input Methods，并切换一次输入源
+macos/scripts/install_dev.sh              # 签名后装到 ~/Library/Input Methods，保留当前输入源
 ```
 
 `install_dev.sh` 优先使用本机的“Suzu Local Dev Signing”证书签名。签名身份不变，辅助功能授权在重装后仍然有效。打安装包用 `macos/scripts/package_release.sh --local`，产物在 `tmp/release-macos`。安装包装到当前用户的 `~/Library/Input Methods`，安装时不要管理员密码。
+
+安装后直接从系统输入法菜单切换到 Suzu，无需打开构建目录里的 `Suzu.app`。如果安装时发现运行的是同一输入法的其他副本，安装器会让该副本退出，系统下次使用时会启动已安装的版本。如果只有某个已打开的应用仍无法输入，可退出并重新打开该应用，让它重新连接输入法。
 
 ## 目录结构
 
