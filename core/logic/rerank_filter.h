@@ -2,6 +2,7 @@
 // 一次过滤：适配层逐个拉取候选交给 begin()，拿到重排后的前段；scan_limit 之后的候选逐个问 keep_tail()。
 #pragma once
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -17,10 +18,11 @@ namespace suzu::logic {
 class RerankFilter {
 public:
     RerankFilter(SessionHost & host, SessionState & st, AiBackend * ai);
+    ~RerankFilter();
 
     // pull 返回下一个上游候选；没有了返回空。返回要先输出的候选
     std::vector<Cand> begin(const std::function<std::optional<Cand>()> & pull);
-    // scan_limit 之后的候选：画不出的字与多余的长句不输出
+    // scan_limit 之后的候选与前段共用缺字过滤、整句和模糊音上限
     bool keep_tail(const Cand & c);
 
     const FilterConfig & config();
@@ -36,12 +38,7 @@ private:
     SessionHost & host_;
     SessionState & st_;
     AiBackend * ai_;
-    const FilterConfig * cfg_ = nullptr;
-    int long_seen_ = 0;
-    int sentence_seen_ = 0;
-    std::string input_now_;
-    bool tail_glyph_ = false;
-    bool keep_tail_long(const Cand & c);
+    std::unique_ptr<Impl> impl_;
 };
 
 // 取 RerankFilter 与处理器共用的上文（原 _G.ai_rerank_context_get）

@@ -20,6 +20,7 @@ TCASE("corrector 错音错字替换与非命中清除") {
     CHECK_EQ(pulled, 4u);
     CHECK_EQ(out[0].cand.comment, std::string("jǐ yǔ"));
     CHECK_EQ(out[1].cand.comment, std::string(""));
+    CHECK_EQ(out[1].cand.spelling, std::string("gei yu"));
     CHECK_EQ(out[2].cand.comment, std::string("普通注释"));
     CHECK_EQ(out[3].cand.comment, std::string("按捺(nà)"));
 }
@@ -41,4 +42,5 @@ TCASE("corrector keep_comments 与自定义样式及分隔符") {
     auto out = t::run_filter(*f, t::Input("geiyu"), {c1, c2}, 2);
     CHECK_EQ(out[0].cand.comment, std::string("(jǐ yǔ)"));
     CHECK_EQ(out[1].cand.comment, std::string("(ni'hao)"));
+    CHECK_EQ(out[1].cand.spelling, std::string("ni hao"));
 }

@@ -139,6 +139,8 @@ const Field kFields[] = {
      "将 Emoji 排在指定数量的文字候选之后，设为 0 时不调整位置。", true},
     {"候选显示", "llm_rerank/sentence_keep", Type::Int, 0, 10, 1, 2, "整句候选上限",
      "整句候选最多显示几条，不分字数，设为 0 时不限制。", true},
+    {"候选显示", "llm_rerank/fuzzy_keep", Type::Int, 0, 10, 1, 2, "模糊音候选上限",
+     "每次输入最多显示的模糊音词组和句子总数。单字和置顶词不受影响。设为 0 时不限制。", true},
     {"候选显示", "emoji_defer_filter/max_count", Type::Int, 0, 20, 1, 0, "Emoji 数量上限",
      "每次输入最多显示几个 Emoji 候选，设为 0 时不限制。自定义表情不受影响。", true},
     {"快捷键", "key_binder/drop_cand", Type::Key, 0, 0, 0, 0, "删词",

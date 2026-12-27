@@ -52,6 +52,7 @@ struct FilterConfig {
     int long_sentence_chars = 6;
     int long_sentence_keep = 2;
     int sentence_keep = 2;   // 覆盖全串的整句候选最多显示几条，不分字数；0 为不限
+    int fuzzy_keep = 2;      // 每次输入的模糊音词组与句子合计上限，0 为不限
     std::string badge = "◇";
     bool badge_dim = true;
     std::string badge2 = "◈";

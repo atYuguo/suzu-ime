@@ -168,7 +168,7 @@ void explain_json(J & j, const RankExplain & e) {
     j.end_arr();
     j.k("mixed_lower_applied").v(e.mixed_lower_applied).k("typo_applied").v(e.typo_applied);
     j.k("pin_dedup_dropped").v(e.pin_dedup_dropped).k("long_dropped").v(e.long_dropped);
-    j.k("glyph_tail_dropped").v(e.glyph_tail_dropped);
+    j.k("fuzzy_dropped").v(e.fuzzy_dropped).k("glyph_tail_dropped").v(e.glyph_tail_dropped);
     j.k("skip").v(e.skip).k("shrinking").v(e.shrinking).k("use_model_initial").v(e.use_model_initial);
     j.k("code_match").v(e.code_match).k("gen_off").v(e.gen_off);
     j.k("groups").arr();
