@@ -273,7 +273,7 @@ Suzu for Windows 是基于 TSF 框架开发的原生输入法，内置 Rime 输�
 
 ## 桌面版安全加固
 
-`Hardened` 分支基于[上游 Suzu IME v2.3.0](https://github.com/1zumiii/suzu-ime/commit/22c6934d6890f1890fc3f4c0a5c7e72b09a1f805)。[本次合并说明](docs/hardened-release.md#hardened-v2301)列出了输入、渲染和下载方面的变化。以下改动适用于 macOS 和 Windows 桌面版。上游 Android 安装包不包含这些设置。
+`Hardened` 分支基于[上游 Suzu IME v2.3.0](https://github.com/1zumiii/suzu-ime/commit/22c6934d6890f1890fc3f4c0a5c7e72b09a1f805)。[本版说明](docs/hardened-release.md#hardened-v2302)列出了输入排序、macOS 安装和签名方面的变化。以下改动适用于 macOS 和 Windows 桌面版。上游 Android 安装包不包含这些设置。
 
 ### 默认权限与开启方式
 
@@ -305,7 +305,7 @@ Suzu for Windows 是基于 TSF 框架开发的原生输入法，内置 Rime 输�
 
 [发布工作流](.github/workflows/hardened-release.yml)核对标签与 `Hardened` 分支顶端是否指向同一提交，并检查上游基线和两端版本号。构建时固定所用 GitHub Actions 和 llama.cpp 的提交，Windows 构建还会核对 Vulkan SDK 安装程序的 SHA-256。两端测试、打包和校验通过后，工作流一起发布安装包和对应的 `.sha256` 文件。
 
-**安装包签名与外观包签名相互独立。** Windows 安装程序未签名。macOS 应用使用临时签名，PKG 未签名且未经 Apple 公证。SHA-256 可用于核对文件完整性，不能单独证明发布者身份。详见[桌面版发布与更新说明](docs/hardened-release.md)。
+**安装包签名与外观包签名相互独立。** Windows 安装程序未签名。从 Hardened v2.3.0.2 起，macOS 应用使用固定自签证书，便于升级后保留辅助功能授权。首次从临时签名版升级可能需要重新授权。PKG 未签名且未经 Apple 公证。SHA-256 可用于核对文件完整性，不能单独证明发布者身份。详见[桌面版发布与更新说明](docs/hardened-release.md)。
 
 ## 隐私
 
