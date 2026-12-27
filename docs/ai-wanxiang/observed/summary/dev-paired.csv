@@ -1,0 +1,9 @@
+part,trial,trial_at,ref,ref_at,group,n,gained,lost,net,delta_pp,kept,bothmiss,delta5_pp,delta_edits,delta_cer,lower,upper
+dev,scan-pg100m,at,scan-pg100,at,W,400,5,4,1,0.25,312,79,0.5,-4,-0.3636,-1.207,1.686
+dev,scan-pg100m,at,scan-pg100,at,S,400,9,13,-4,-1.0,277,101,-1.25,-6,-0.2164,-3.278,1.312
+dev,scan-pg100m,at,scan-pg100,at,L,400,9,13,-4,-1.0,235,143,-0.75,-9,-0.1632,-3.25,1.22
+dev,scan-pg100m,at,scan-pg100,at,all,1200,23,30,-7,-0.5833,824,323,-0.5,-19,-0.2023,-1.647,0.652
+dev,scan-pg100s,at,scan-pg100,at,W,400,2,4,-2,-0.5,312,82,0.25,2,0.1818,-1.668,0.679
+dev,scan-pg100s,at,scan-pg100,at,S,400,6,12,-6,-1.5,278,104,-0.75,-4,-0.1443,-3.514,0.515
+dev,scan-pg100s,at,scan-pg100,at,L,400,6,10,-4,-1.0,238,146,0.0,-1,-0.0182,-2.982,0.959
+dev,scan-pg100s,at,scan-pg100,at,all,1200,14,26,-12,-1.0,828,332,-0.1667,-3,-0.0319,-1.993,0.059

@@ -1,0 +1,1491 @@
+{
+  "primary": "ui",
+  "reference": "general",
+  "profiles": {
+    "base0": {
+      "model": "none",
+      "gram": 0,
+      "options": {}
+    },
+    "base1": {
+      "model": "none",
+      "gram": 1,
+      "options": {}
+    },
+    "fb-nowx0": {
+      "model": "none",
+      "gram": 0,
+      "options": {
+        "stick": 0
+      }
+    },
+    "fb-wx0": {
+      "model": "none",
+      "gram": 1,
+      "options": {
+        "stick": 0
+      }
+    },
+    "fb-simple": {
+      "model": "none",
+      "gram": 1,
+      "options": {
+        "stick": 0,
+        "@grammar/collocation_penalty": -20
+      }
+    },
+    "fb-c20h10": {
+      "model": "none",
+      "gram": 1,
+      "options": {
+        "stick": 0,
+        "@grammar/collocation_penalty": -20,
+        "@grammar/non_collocation_penalty": -8,
+        "@translator/max_homophones": 10,
+        "@translator/max_homographs": 10
+      }
+    },
+    "ui-noai": {
+      "model": "none",
+      "gram": 1,
+      "options": {
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo": false
+      }
+    },
+    "ui-neither": {
+      "model": "none",
+      "gram": 0,
+      "options": {
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo": false
+      }
+    },
+    "c20-noai": {
+      "model": "none",
+      "gram": 1,
+      "options": {
+        "@grammar/collocation_penalty": -20,
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo": false
+      }
+    },
+    "general": {
+      "model": "general",
+      "gram": 1,
+      "options": {}
+    },
+    "general-ui": {
+      "model": "general",
+      "gram": 1,
+      "options": {
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo": false
+      }
+    },
+    "pg100": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {}
+    },
+    "old": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "short_gate": 0
+      }
+    },
+    "ui": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo": false
+      }
+    },
+    "toggle": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3
+      }
+    },
+    "prior": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "alpha": 0.3,
+        "stick": 0.1,
+        "short_gate": 0,
+        "top_gate": 0.1
+      }
+    },
+    "five": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo": false,
+        "long_sentence_keep": 5,
+        "sentence_keep": 5
+      }
+    },
+    "qa": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo": false,
+        "qa": 0
+      }
+    },
+    "qa5": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo": false,
+        "qa": 0,
+        "long_sentence_keep": 5,
+        "sentence_keep": 5
+      }
+    },
+    "high": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo_threshold": 2.5
+      }
+    },
+    "strict": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo_threshold": 3.5
+      }
+    },
+    "ui-nowx": {
+      "model": "pg100",
+      "gram": 0,
+      "options": {
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo": false
+      }
+    },
+    "qa-nowx": {
+      "model": "pg100",
+      "gram": 0,
+      "options": {
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo": false,
+        "qa": 0
+      }
+    },
+    "c20": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "@grammar/collocation_penalty": -20,
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo": false
+      }
+    },
+    "c20-toggle": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "@grammar/collocation_penalty": -20,
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3
+      }
+    },
+    "c20-high": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "@grammar/collocation_penalty": -20,
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo_threshold": 2.5
+      }
+    },
+    "c20-strict": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "@grammar/collocation_penalty": -20,
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo_threshold": 3.5
+      }
+    },
+    "c20-five": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "@grammar/collocation_penalty": -20,
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo": false,
+        "long_sentence_keep": 5,
+        "sentence_keep": 5
+      }
+    },
+    "c20-qa5": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "@grammar/collocation_penalty": -20,
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo": false,
+        "qa": 0,
+        "long_sentence_keep": 5,
+        "sentence_keep": 5
+      }
+    },
+    "c20-prior": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "@grammar/collocation_penalty": -20,
+        "alpha": 0.3,
+        "stick": 0.1,
+        "short_gate": 0,
+        "top_gate": 0.1,
+        "qa": 0,
+        "long_sentence_keep": 5,
+        "sentence_keep": 5
+      }
+    },
+    "c20-prioroff": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "@grammar/collocation_penalty": -20,
+        "alpha": 0.3,
+        "stick": 0.1,
+        "short_gate": 0,
+        "top_gate": 0.1,
+        "qa": 0,
+        "typo": false,
+        "long_sentence_keep": 5,
+        "sentence_keep": 5
+      }
+    },
+    "large": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "@grammar/collocation_penalty": -20,
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo": false,
+        "lattice_beam": 4,
+        "lattice_homophones": 15,
+        "lattice_abbrev": 30,
+        "lattice_min_chars": 4,
+        "long_sentence_keep": 5,
+        "sentence_keep": 5
+      }
+    },
+    "large-max": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "@grammar/collocation_penalty": -20,
+        "alpha": 0.3,
+        "stick": 0.1,
+        "short_gate": 0,
+        "top_gate": 0.1,
+        "lattice_beam": 4,
+        "lattice_homophones": 15,
+        "lattice_abbrev": 30,
+        "lattice_min_chars": 4,
+        "long_sentence_keep": 5,
+        "sentence_keep": 5,
+        "qa": 0,
+        "typo": false
+      }
+    },
+    "large-toggle": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "@grammar/collocation_penalty": -20,
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "lattice_beam": 4,
+        "lattice_homophones": 15,
+        "lattice_abbrev": 30,
+        "lattice_min_chars": 4,
+        "long_sentence_keep": 5,
+        "sentence_keep": 5
+      }
+    },
+    "large-correct": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "@grammar/collocation_penalty": -20,
+        "alpha": 0.3,
+        "stick": 0.1,
+        "short_gate": 0,
+        "top_gate": 0.1,
+        "lattice_beam": 4,
+        "lattice_homophones": 15,
+        "lattice_abbrev": 30,
+        "lattice_min_chars": 4,
+        "long_sentence_keep": 5,
+        "sentence_keep": 5,
+        "qa": 0
+      }
+    },
+    "max8": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "@grammar/collocation_penalty": -20,
+        "@translator/max_sentences": 32,
+        "sentence_max_candidates": 32,
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo": false,
+        "lattice_beam": 8,
+        "lattice_homophones": 15,
+        "lattice_abbrev": 60,
+        "lattice_min_chars": 4,
+        "long_sentence_keep": 5,
+        "sentence_keep": 5
+      }
+    },
+    "route": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "@grammar/collocation_penalty": -20,
+        "alpha": 0.3,
+        "stick": 0.1,
+        "short_gate": 0,
+        "top_gate": 0.1,
+        "abbrev_lattice_beam": 8,
+        "long_sentence_keep": 5,
+        "sentence_keep": 5,
+        "qa": 0,
+        "typo": false
+      },
+      "exe": "adaptive"
+    },
+    "guard": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo_skip_full_pinyin": true
+      },
+      "exe": "adaptive"
+    },
+    "uer75": {
+      "model": "pg100+pg200+75",
+      "gram": 1,
+      "options": {
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo": false
+      }
+    },
+    "mix75": {
+      "model": "pg100+nous-mix+75",
+      "gram": 1,
+      "options": {
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo": false
+      }
+    },
+    "pg200": {
+      "model": "pg200",
+      "gram": 1,
+      "options": {
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo": false
+      }
+    },
+    "uer75-c20": {
+      "model": "pg100+pg200+75",
+      "gram": 1,
+      "options": {
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo": false,
+        "@grammar/collocation_penalty": -20
+      }
+    },
+    "mix75-c20": {
+      "model": "pg100+nous-mix+75",
+      "gram": 1,
+      "options": {
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo": false,
+        "@grammar/collocation_penalty": -20
+      }
+    }
+  },
+  "blocks": [
+    {
+      "id": "controls",
+      "part": "test",
+      "keys": [
+        "base0",
+        "base1",
+        "fb-nowx0",
+        "fb-wx0",
+        "fb-simple",
+        "fb-c20h10"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "matched",
+      "part": "test",
+      "keys": [
+        "ui-noai",
+        "ui-neither",
+        "c20-noai"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "primary",
+      "part": "test",
+      "keys": [
+        "ui",
+        "toggle",
+        "pg100",
+        "old",
+        "prior",
+        "five",
+        "qa",
+        "qa5",
+        "high",
+        "strict"
+      ],
+      "method": "memo"
+    },
+    {
+      "id": "reference",
+      "part": "test",
+      "keys": [
+        "general",
+        "general-ui"
+      ],
+      "method": "memo"
+    },
+    {
+      "id": "grammar",
+      "part": "test",
+      "keys": [
+        "c20",
+        "c20-toggle",
+        "c20-five",
+        "c20-qa5",
+        "c20-high",
+        "c20-strict",
+        "c20-prior",
+        "c20-prioroff"
+      ],
+      "method": "memo"
+    },
+    {
+      "id": "ai-only",
+      "part": "test",
+      "keys": [
+        "ui-nowx",
+        "qa-nowx"
+      ],
+      "method": "memo"
+    },
+    {
+      "id": "static",
+      "part": "test",
+      "keys": [
+        "large",
+        "large-max",
+        "large-toggle",
+        "large-correct"
+      ],
+      "method": "memo"
+    },
+    {
+      "id": "timing",
+      "part": "rt50",
+      "keys": [
+        "general",
+        "ui",
+        "toggle",
+        "c20",
+        "c20-toggle",
+        "large-max"
+      ],
+      "method": "timed",
+      "pace": 50,
+      "delay": 400
+    },
+    {
+      "id": "replay",
+      "part": "check360",
+      "keys": [
+        "ui"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "example",
+      "part": "examples",
+      "keys": [
+        "general",
+        "ui",
+        "c20",
+        "fb-simple",
+        "large",
+        "large-max"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "base-initials",
+      "part": "initials",
+      "keys": [
+        "fb-simple"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "gen-initials",
+      "part": "initials",
+      "keys": [
+        "general"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "pg-initials",
+      "part": "initials",
+      "keys": [
+        "ui",
+        "qa",
+        "qa5",
+        "toggle"
+      ],
+      "method": "memo",
+      "features": false
+    },
+    {
+      "id": "extra-initials",
+      "part": "initials",
+      "keys": [
+        "c20",
+        "c20-qa5"
+      ],
+      "method": "memo",
+      "features": false
+    },
+    {
+      "id": "abbrevnowx",
+      "part": "initials",
+      "keys": [
+        "ui-nowx",
+        "qa-nowx"
+      ],
+      "method": "memo",
+      "features": false
+    },
+    {
+      "id": "initialmatched",
+      "part": "initials",
+      "keys": [
+        "ui-noai",
+        "ui-neither"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "base-ext2",
+      "part": "ext2",
+      "keys": [
+        "fb-simple",
+        "base0",
+        "base1"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "gen-ext2",
+      "part": "ext2",
+      "keys": [
+        "general"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "pg-ext2",
+      "part": "ext2",
+      "keys": [
+        "ui"
+      ],
+      "method": "master",
+      "features": false
+    },
+    {
+      "id": "extra-ext2",
+      "part": "ext2",
+      "keys": [
+        "c20",
+        "c20-qa5"
+      ],
+      "method": "memo",
+      "features": false
+    },
+    {
+      "id": "base-ext5",
+      "part": "ext5",
+      "keys": [
+        "fb-simple"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "gen-ext5",
+      "part": "ext5",
+      "keys": [
+        "general"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "pg-ext5",
+      "part": "ext5",
+      "keys": [
+        "ui"
+      ],
+      "method": "master",
+      "features": false
+    },
+    {
+      "id": "extra-ext5",
+      "part": "ext5",
+      "keys": [
+        "c20",
+        "c20-qa5"
+      ],
+      "method": "memo",
+      "features": false
+    },
+    {
+      "id": "base-XL",
+      "part": "XL",
+      "keys": [
+        "fb-simple"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "gen-XL",
+      "part": "XL",
+      "keys": [
+        "general"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "pg-XL",
+      "part": "XL",
+      "keys": [
+        "ui"
+      ],
+      "method": "master",
+      "features": false
+    },
+    {
+      "id": "extra-XL",
+      "part": "XL",
+      "keys": [
+        "c20",
+        "c20-qa5"
+      ],
+      "method": "memo",
+      "features": false
+    },
+    {
+      "id": "base-test-typo",
+      "part": "test-typo",
+      "keys": [
+        "fb-simple"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "gen-test-typo",
+      "part": "test-typo",
+      "keys": [
+        "general"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "pg-test-typo",
+      "part": "test-typo",
+      "keys": [
+        "ui",
+        "toggle",
+        "high",
+        "strict"
+      ],
+      "method": "memo",
+      "features": false
+    },
+    {
+      "id": "extra-test-typo",
+      "part": "test-typo",
+      "keys": [
+        "c20",
+        "c20-toggle",
+        "c20-high",
+        "c20-strict"
+      ],
+      "method": "memo",
+      "features": false
+    },
+    {
+      "id": "initials-host",
+      "part": "initials-host",
+      "keys": [
+        "ui",
+        "qa"
+      ],
+      "method": "memo",
+      "features": false
+    },
+    {
+      "id": "initials-history",
+      "part": "initials-history",
+      "keys": [
+        "ui",
+        "qa"
+      ],
+      "method": "memo",
+      "features": false
+    },
+    {
+      "id": "initials-neither",
+      "part": "initials-neither",
+      "keys": [
+        "ui",
+        "qa"
+      ],
+      "method": "memo",
+      "features": false
+    },
+    {
+      "id": "pair-empty",
+      "part": "pair-empty",
+      "keys": [
+        "fb-simple",
+        "ui"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "pair-last",
+      "part": "pair-last",
+      "keys": [
+        "fb-simple",
+        "ui"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "pair-mid",
+      "part": "pair-mid",
+      "keys": [
+        "fb-simple",
+        "ui"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "pair-letters",
+      "part": "pair-letters",
+      "keys": [
+        "fb-simple",
+        "ui"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "half-a",
+      "part": "half-a",
+      "keys": [
+        "ui"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "half-good",
+      "part": "half-good",
+      "keys": [
+        "ui"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "half-auto",
+      "part": "half-auto",
+      "keys": [
+        "ui"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "large-error",
+      "part": "test-typo",
+      "keys": [
+        "large",
+        "large-max",
+        "large-toggle",
+        "large-correct"
+      ],
+      "method": "memo",
+      "features": false
+    },
+    {
+      "id": "guard-error",
+      "part": "test-typo",
+      "keys": [
+        "guard"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "adaptive",
+      "part": "check360",
+      "keys": [
+        "route",
+        "guard"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "alternative",
+      "part": "check360",
+      "keys": [
+        "pg200"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "mixc20",
+      "part": "check360",
+      "keys": [
+        "uer75-c20",
+        "mix75-c20"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "mix",
+      "part": "eng1",
+      "keys": [
+        "uer75",
+        "mix75"
+      ],
+      "method": "master"
+    },
+    {
+      "id": "max-search",
+      "part": "check360",
+      "keys": [
+        "max8"
+      ],
+      "method": "master"
+    }
+  ],
+  "pairs": {
+    "test": [
+      [
+        "large",
+        "ui"
+      ],
+      [
+        "large",
+        "general"
+      ],
+      [
+        "large",
+        "c20"
+      ],
+      [
+        "large",
+        "c20-five"
+      ],
+      [
+        "large-max",
+        "c20-prioroff"
+      ],
+      [
+        "large-max",
+        "large"
+      ],
+      [
+        "large-max",
+        "ui"
+      ],
+      [
+        "large-toggle",
+        "large"
+      ],
+      [
+        "large-toggle",
+        "c20-toggle"
+      ],
+      [
+        "large-correct",
+        "large-max"
+      ],
+      [
+        "large-correct",
+        "large-toggle"
+      ],
+      [
+        "ui",
+        "general"
+      ],
+      [
+        "ui",
+        "old"
+      ],
+      [
+        "ui",
+        "pg100"
+      ],
+      [
+        "ui",
+        "general-ui"
+      ],
+      [
+        "ui",
+        "ui-noai"
+      ],
+      [
+        "ui",
+        "ui-nowx"
+      ],
+      [
+        "ui",
+        "ui-neither"
+      ],
+      [
+        "ui",
+        "fb-simple"
+      ],
+      [
+        "general-ui",
+        "general"
+      ],
+      [
+        "pg100",
+        "general"
+      ],
+      [
+        "old",
+        "pg100"
+      ],
+      [
+        "toggle",
+        "ui"
+      ],
+      [
+        "high",
+        "ui"
+      ],
+      [
+        "strict",
+        "ui"
+      ],
+      [
+        "prior",
+        "ui"
+      ],
+      [
+        "five",
+        "ui"
+      ],
+      [
+        "qa",
+        "ui"
+      ],
+      [
+        "qa5",
+        "five"
+      ],
+      [
+        "qa5",
+        "qa"
+      ],
+      [
+        "qa",
+        "qa-nowx"
+      ],
+      [
+        "base1",
+        "base0"
+      ],
+      [
+        "fb-wx0",
+        "fb-nowx0"
+      ],
+      [
+        "fb-simple",
+        "fb-wx0"
+      ],
+      [
+        "fb-c20h10",
+        "fb-simple"
+      ],
+      [
+        "fb-simple",
+        "base1"
+      ],
+      [
+        "ui-noai",
+        "ui-neither"
+      ],
+      [
+        "ui-nowx",
+        "ui-neither"
+      ],
+      [
+        "c20-noai",
+        "ui-noai"
+      ],
+      [
+        "c20",
+        "ui"
+      ],
+      [
+        "c20",
+        "general"
+      ],
+      [
+        "c20",
+        "old"
+      ],
+      [
+        "c20",
+        "ui-nowx"
+      ],
+      [
+        "c20",
+        "c20-noai"
+      ],
+      [
+        "c20-toggle",
+        "toggle"
+      ],
+      [
+        "c20-toggle",
+        "c20"
+      ],
+      [
+        "c20-five",
+        "c20"
+      ],
+      [
+        "c20-qa5",
+        "c20-five"
+      ],
+      [
+        "c20-qa5",
+        "qa5"
+      ],
+      [
+        "c20-high",
+        "c20"
+      ],
+      [
+        "c20-high",
+        "c20-toggle"
+      ],
+      [
+        "c20-strict",
+        "c20"
+      ],
+      [
+        "c20-prior",
+        "c20"
+      ],
+      [
+        "c20-prioroff",
+        "c20"
+      ],
+      [
+        "c20-prioroff",
+        "c20-prior"
+      ],
+      [
+        "c20-prioroff",
+        "c20-qa5"
+      ]
+    ],
+    "initials": [
+      [
+        "ui",
+        "general"
+      ],
+      [
+        "ui",
+        "fb-simple"
+      ],
+      [
+        "c20",
+        "ui"
+      ],
+      [
+        "c20",
+        "general"
+      ],
+      [
+        "ui",
+        "ui-nowx"
+      ],
+      [
+        "qa",
+        "ui"
+      ],
+      [
+        "qa",
+        "qa-nowx"
+      ],
+      [
+        "qa5",
+        "qa"
+      ],
+      [
+        "c20-qa5",
+        "qa5"
+      ],
+      [
+        "ui",
+        "ui-noai"
+      ],
+      [
+        "ui-noai",
+        "ui-neither"
+      ],
+      [
+        "c20-qa5",
+        "c20"
+      ]
+    ],
+    "ext2": [
+      [
+        "ui",
+        "general"
+      ],
+      [
+        "ui",
+        "fb-simple"
+      ],
+      [
+        "c20",
+        "ui"
+      ],
+      [
+        "c20",
+        "general"
+      ],
+      [
+        "c20-qa5",
+        "c20"
+      ]
+    ],
+    "ext5": [
+      [
+        "ui",
+        "general"
+      ],
+      [
+        "ui",
+        "fb-simple"
+      ],
+      [
+        "c20",
+        "ui"
+      ],
+      [
+        "c20",
+        "general"
+      ],
+      [
+        "c20-qa5",
+        "c20"
+      ]
+    ],
+    "XL": [
+      [
+        "ui",
+        "general"
+      ],
+      [
+        "ui",
+        "fb-simple"
+      ],
+      [
+        "c20",
+        "ui"
+      ],
+      [
+        "c20",
+        "general"
+      ],
+      [
+        "c20-qa5",
+        "c20"
+      ]
+    ],
+    "test-typo": [
+      [
+        "ui",
+        "general"
+      ],
+      [
+        "ui",
+        "fb-simple"
+      ],
+      [
+        "c20",
+        "ui"
+      ],
+      [
+        "c20",
+        "general"
+      ],
+      [
+        "toggle",
+        "ui"
+      ],
+      [
+        "high",
+        "ui"
+      ],
+      [
+        "strict",
+        "ui"
+      ],
+      [
+        "c20-toggle",
+        "c20"
+      ],
+      [
+        "c20-high",
+        "c20"
+      ],
+      [
+        "c20-strict",
+        "c20"
+      ],
+      [
+        "large",
+        "ui"
+      ],
+      [
+        "large-max",
+        "large"
+      ],
+      [
+        "large-toggle",
+        "large"
+      ],
+      [
+        "large-correct",
+        "large-max"
+      ],
+      [
+        "large-correct",
+        "large-toggle"
+      ],
+      [
+        "guard",
+        "toggle"
+      ],
+      [
+        "guard",
+        "ui"
+      ]
+    ],
+    "initials-host": [
+      [
+        "qa",
+        "ui"
+      ]
+    ],
+    "initials-history": [
+      [
+        "qa",
+        "ui"
+      ]
+    ],
+    "initials-neither": [
+      [
+        "qa",
+        "ui"
+      ]
+    ],
+    "pair-empty": [
+      [
+        "ui",
+        "fb-simple"
+      ]
+    ],
+    "pair-last": [
+      [
+        "ui",
+        "fb-simple"
+      ]
+    ],
+    "pair-mid": [
+      [
+        "ui",
+        "fb-simple"
+      ]
+    ],
+    "pair-letters": [
+      [
+        "ui",
+        "fb-simple"
+      ]
+    ],
+    "eng1": [
+      [
+        "mix75",
+        "uer75"
+      ]
+    ],
+    "check360": [
+      [
+        "route",
+        "max8"
+      ],
+      [
+        "uer75-c20",
+        "mix75-c20"
+      ]
+    ]
+  },
+  "factorial": [
+    "ui",
+    "ui-noai",
+    "ui-nowx",
+    "ui-neither"
+  ],
+  "repeat": [
+    "ui"
+  ],
+  "checks": {
+    "paired_repeat": "check360",
+    "long_split": "ui",
+    "source_ablation": [
+      "ui",
+      "qa"
+    ],
+    "wx_pair": [
+      "c20",
+      "ui"
+    ],
+    "lattice_pair": [
+      "large",
+      "c20-five"
+    ],
+    "order_pair": [
+      "large-max",
+      "large"
+    ],
+    "recommendation_on_typo": "toggle",
+    "frozen_before_reading_formal_hits": true
+  }
+}

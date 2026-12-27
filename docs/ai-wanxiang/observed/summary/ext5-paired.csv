@@ -1,0 +1,10 @@
+part,trial,trial_at,ref,ref_at,group,n,gained,lost,net,delta_pp,kept,bothmiss,delta5_pp,delta_edits,delta_cer,lower,upper
+ext5,ext5-fb-simple,at,ext5-base0,at,S,200,56,7,49,24.5,36,101,27.0,-170,-12.1777,17.536,31.401
+ext5,ext5-fb-simple,at,ext5-base0,at,L,200,73,3,70,35.0,20,104,31.5,-283,-12.0068,27.895,42.079
+ext5,ext5-fb-simple,at,ext5-base0,at,all,400,129,10,119,29.75,56,205,29.25,-453,-12.0703,24.729,34.658
+ext5,ext5-fb-simple,at,ext5-base1,at,S,200,41,2,39,19.5,51,106,21.5,-197,-14.1118,13.725,25.381
+ext5,ext5-fb-simple,at,ext5-base1,at,L,200,38,1,37,18.5,55,106,20.0,-207,-8.7823,13.043,24.227
+ext5,ext5-fb-simple,at,ext5-base1,at,all,400,79,3,76,19.0,106,212,20.75,-404,-10.7647,15.008,23.008
+ext5,ext5-base1,at,ext5-base0,at,S,200,28,18,10,5.0,25,129,5.5,27,1.9341,-1.579,11.558
+ext5,ext5-base1,at,ext5-base0,at,L,200,46,13,33,16.5,10,131,11.5,-76,-3.2245,9.341,23.81
+ext5,ext5-base1,at,ext5-base0,at,all,400,74,31,43,10.75,35,260,8.5,-49,-1.3056,5.846,15.63

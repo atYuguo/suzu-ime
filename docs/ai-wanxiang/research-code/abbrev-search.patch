@@ -1,0 +1,169 @@
+--- a/core/logic/rerank_filter.cpp
++++ b/core/logic/rerank_filter.cpp
+@@ -31,6 +31,7 @@
+ #include "logic/mixed_preedit.h"
+ #include "logic/ascii_match.h"
+ #include "logic/rank_unified.h"
++#include "logic/formula_variants.h"
+ #include "logic/rerank_text.h"
+ #include "logic/shuangpin.h"
+ #include "logic/utf8.h"
+@@ -47,6 +48,27 @@
+ #endif
+ 
+ namespace suzu::logic {
++
++namespace {
++// 仅处理 26 键小写拼音，双拼、九键、显式分隔符和超长输入走原逻辑。
++// 只查看当前的按键，允许任意合法的全拼切分。
++constexpr size_t kMaxPinyinProbe = 256;
++bool needs_abbrev_search(std::string_view code) {
++    if (code.empty() || code.size() > kMaxPinyinProbe ||
++        code.find_first_not_of("abcdefghijklmnopqrstuvwxyz") != std::string_view::npos)
++        return false;
++    bool reachable[kMaxPinyinProbe + 1] = {};
++    reachable[0] = true;
++    for (size_t i = 0; i < code.size(); ++i) {
++        if (!reachable[i]) continue;
++        for (size_t n = 1; n <= 6 && i + n <= code.size(); ++n) {
++            if (is_valid_pinyin_syllable(code.substr(i, n)))
++                reachable[i+n] = true;
++        }
++    }
++    return !reachable[code.size()];
++}
++}  // namespace
+ 
+ #if SUZU_RANK_EXPLAIN
+ RankExplain *& rank_explain_sink() {
+@@ -646,12 +668,26 @@
+                      std::optional<size_t> best_e, int cc, const std::string & input, const std::string & context,
+                      std::unordered_set<int> & skip_tail) {
+         if (sp.restore_failed() || !(has_model && best_e && *best_e == input.size() && llm && llm->has_lattice())) return;
+-        if (cc < cfg.lattice_min_chars) return;
+         int beam = cfg.lattice_beam ? *cfg.lattice_beam : (llm->is_daemon() ? 1 : 2);
+         if (beam <= 0) return;
++        int minimum = cfg.lattice_min_chars;
++        int homophones = cfg.lattice_homophones;
++        int abbrev = cfg.lattice_abbrev;
++        // 实验项默认关闭。仅在无法完整切分的输入上，扩大本次词图搜索；
++        // 不改变纠错、普通打分或混输，不修改跨请求的共享配置。
++        if (!sp && cc >= 4) {
++            const int wider = host.config().get_int("llm_rerank/abbrev_lattice_beam").value_or(0);
++            if (wider > 0 && needs_abbrev_search(input)) {
++                minimum = std::min(minimum, 4);
++                beam = std::max(beam, std::min(wider, 8));
++                homophones = std::max(homophones, 15);
++                abbrev = std::max(abbrev, beam > 4 ? 60 : 30);
++            }
++        }
++        if (cc < minimum) return;
+         const auto tl = std::chrono::steady_clock::now();
+         const long long tl0 = tos();
+-        auto ll = llm->lattice(context, sp.gen_input(input), beam, cfg.lattice_homophones, cfg.lattice_budget_ms, cfg.lattice_abbrev,
++        auto ll = llm->lattice(context, sp.gen_input(input), beam, homophones, cfg.lattice_budget_ms, abbrev,
+                                cfg.lattice_async);
+         pmark("lat", tl, tl0, ll && !ll->empty(), ll ? static_cast<int>(ll->size()) : -1);
+         if (!ll || ll->empty()) return;
+@@ -886,6 +922,12 @@
+         if ((int)input.size() < cfg.typo_min_chars) return std::nullopt;
+         for (char c : input) if (c < 'a' || c > 'z') return std::nullopt;
+         if (all[0].start != 0) return std::nullopt;
++        // 实验项默认关闭。这里已经过纯小写及最小长度检查。合法全拼串
++        // 即使有歧义也不尝试误触纠正，未打完的音节和简拼仍走原有纠错。
++        if (input.size() <= kMaxPinyinProbe &&
++            host.config().get_bool("llm_rerank/typo_skip_full_pinyin").value_or(false) &&
++            !needs_abbrev_search(input))
++            return std::nullopt;
+         // 纠错要同时胜过精确池首选和用户眼下看到的首位。首位覆盖整段时把它的文字交给后端，后端在纠错的同一上文里
+         // 给它整段打分，返回纠错整句相对它的分差（head_margin）。首位可能来自 Rime 的补全、派生拼写或模糊音
+         // （shiyon→使用、baoci→保持），不在 Suzu 词典索引里，只和精确池比会拿凑出来的句子当对手。
+--- /dev/null
++++ b/core/logic/tests/test_abbrev_route.cpp
+@@ -0,0 +1,86 @@
++#include "test_util.h"
++#include "fakes.h"
++#include "logic/rerank_filter.h"
++#include "logic/shuangpin.h"
++#include <array>
++
++using namespace suzu::logic;
++namespace {
++struct RouteBackend final : t::FakeBackend {
++    std::array<int,3> args{{-1,-1,-1}};
++    std::optional<std::vector<PathScore>> lattice(const std::string &, const std::string &, int beam, int h, double,
++                                                  int abbreviated, bool) override {
++        args = {{beam, h, abbreviated}};
++        return lat;
++    }
++};
++std::array<int,3> request_shape(const std::string & code, const std::string & text, int setting, int normal = 2, bool sp = false,
++                                int skip_full = -1, int * typo_calls = nullptr) {
++    t::FakeHost host;
++    host.sid = "abbrev_test";
++    host.ud = "/nonexistent/suzu-abbrev-route";
++    host.cfg.v["translator/dictionary"] = "suzu";
++    if (setting >= 0) host.cfg.v["llm_rerank/abbrev_lattice_beam"] = std::to_string(setting);
++    host.cfg.v["llm_rerank/lattice_beam"] = std::to_string(normal);
++    if (skip_full >= 0) host.cfg.v["llm_rerank/typo_skip_full_pinyin"] = skip_full ? "true" : "false";
++    if (sp) host.cfg.lists[shuangpin::kCompiledKey] = {"mspy"};
++    host.in = code;
++    host.opts["ai_rerank"] = true;
++    RerankFilter::reset_configs();
++    shared().filter_cache.reset();
++    shared().cand_cap.reset();
++    RouteBackend backend;
++    backend.score_of = [](const std::string &) -> std::optional<double> { return -4.; };
++    if (typo_calls) backend.typo_r = TypoOutcome{};
++    backend.lat = std::vector<PathScore>{};
++    SessionState state;
++    state.history = {"测试一下今天输入的"};
++    RerankFilter f(host, state, &backend);
++    int j = 0;
++    f.begin([&]() -> std::optional<Cand> {
++        if (j >= 2) return std::nullopt;
++        Cand c;
++        c.src = j++;
++        c.type = "sentence";
++        c.end = code.size();
++        c.text = c.src ? "电影" + text.substr(6) : text;
++        return c;
++    });
++    if (typo_calls) *typo_calls = backend.typo_calls;
++    return backend.args;
++}
++}  // namespace
++
++TCASE("abbrev_lattice_mode_is_local_and_opt_in") {
++    const std::array<int,3> original{{2,7,0}}, broad{{4,15,30}}, maximum{{8,15,60}}, skipped{{-1,-1,-1}};
++    CHECK(request_shape("mingtianyiqichif", "明天一起吃饭", -1) == original);
++    CHECK(request_shape("mingtianyiqichif", "明天一起吃饭", 0) == original);
++    CHECK(request_shape("mingtianyiqichifan", "明天一起吃饭", 4) == original);
++    CHECK(request_shape("mingtianyiqichif", "明天一起吃饭", 4) == broad);
++    CHECK(request_shape("mtyiqichifan", "明天一起吃饭", 4) == broad);
++    CHECK(request_shape("mtyiqichifan", "明天一起吃饭", 99) == maximum);
++    CHECK(request_shape("mtyiqichifan", "明天一起吃饭", 4, 0) == skipped);
++    CHECK(request_shape("mingtianyiq", "明天一起", 4) == broad);
++    CHECK(request_shape("mingtianyiqi", "明天一起", 4) == skipped);
++    CHECK(request_shape("mingtianj", "明天见", 4) == skipped);
++    CHECK(request_shape("y;glruheuihk", "应该如何是好", 4, 2, true) == original);
++    CHECK(request_shape("mingtianyiqichifan", "明天一起吃饭", 4) == original);
++}
++
++TCASE("skip_complete_spelling_only_if_the_option_is_enabled") {
++    auto calls = [](const std::string & code, int flag, int wide = 0) {
++        int n = -1;
++        request_shape(code, "明天一起吃饭", wide, 2, false, flag, &n);
++        return n;
++    };
++    CHECK(calls("mingtianyiqichifan", -1) == 1);
++    CHECK(calls("mingtianyiqichifan", 0) == 1);
++    CHECK(calls("mingtianyiqichifan", 1) == 0);
++    CHECK(calls("mingtianyiqichifan", 1, 8) == 0);
++    CHECK(calls("mingtianyiqichif", 1) == 1);
++    CHECK(calls("mtyiqichifan", 1, 4) == 1);
++    CHECK(calls("mign tian", 1) == 0);
++    CHECK(calls("mign", 1) == 1);
++    CHECK(calls("xian", 1) == 0);
++    CHECK(calls(std::string(257, 'a'), 1) == 1);
++}

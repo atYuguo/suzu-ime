@@ -1,0 +1,84 @@
+{
+  "prefix": "pilotextra",
+  "profiles": {
+    "pg200": {
+      "model": "pg200",
+      "gram": 1,
+      "options": {
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo": false
+      }
+    },
+    "uer75": {
+      "model": "pg100+pg200+75",
+      "gram": 1,
+      "options": {
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo": false
+      }
+    },
+    "mix75": {
+      "model": "pg100+nous-mix+75",
+      "gram": 1,
+      "options": {
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo": false
+      }
+    },
+    "large": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "@grammar/collocation_penalty": -20,
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "long_sentence_keep": 5,
+        "sentence_keep": 5,
+        "lattice_beam": 4,
+        "lattice_homophones": 15,
+        "lattice_abbrev": 30,
+        "lattice_min_chars": 4
+      }
+    },
+    "route": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "@grammar/collocation_penalty": -20,
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "long_sentence_keep": 5,
+        "sentence_keep": 5,
+        "abbrev_lattice_beam": 8
+      },
+      "exe": "adaptive"
+    },
+    "guard": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo_skip_full_pinyin": true
+      },
+      "exe": "adaptive"
+    }
+  },
+  "pace": 50,
+  "delay": 400
+}
