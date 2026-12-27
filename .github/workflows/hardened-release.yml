@@ -48,10 +48,13 @@ jobs:
   windows:
     needs: validate
     uses: ./.github/workflows/windows-client.yml
+    with:
+      macos_checks_in_caller: true
 
   macos-build:
     needs: validate
-    runs-on: macos-26
+    # Only one ARM64 job. A re-run can try another image without changing the tag.
+    runs-on: ${{ github.run_attempt == '1' && 'xcode-27' || github.run_attempt == '2' && 'macos-15' || 'macos-26' }}
     timeout-minutes: 60
     env:
       IME_DEPS: ${{ github.workspace }}/ime-deps
@@ -64,6 +67,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          test "$(uname -m)" = arm64
+          if [[ "$(sw_vers -productVersion)" == 15.* ]]; then
+            # The default Xcode 16 on Sequoia cannot compile the Icon Composer asset.
+            export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
+          xcodebuild -version
           xcrun --find actool
           ninja --version
           mkdir -p "$IME_DEPS"
@@ -75,15 +85,24 @@ jobs:
           [[ "$ref" =~ ^[a-f0-9]{40}$ ]]
           git init -q "$IME_DEPS/rime-suzu"
           git -C "$IME_DEPS/rime-suzu" fetch --depth=1 --no-tags https://github.com/1zumiii/rime-suzu.git "$ref"
-      - name: Build and test Apple Silicon apps
+      - name: Build and test SuzuProtocol on macOS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S windows/SuzuProtocol -B tmp/build-proto-mac -DCMAKE_BUILD_TYPE=Release
+          cmake --build tmp/build-proto-mac --parallel 3
+          ctest --test-dir tmp/build-proto-mac --output-on-failure --no-tests=error
+      - name: Build and test Apple Silicon apps and the shared input core
         shell: bash
         run: |
           set -euo pipefail
           cmake -G Ninja -S macos -B tmp/build-macos -DCMAKE_BUILD_TYPE=Release \
+            -DSUZU_INPUT_CORE_TESTS=ON \
             "-DSUZU_RIME_CONFIG_DIR=$IME_DEPS/rime-suzu" \
             "-DSUZU_BOOST_SOURCE_DIR=$IME_DEPS/boost-1.92.0"
           cmake --build tmp/build-macos --parallel 3
-          ctest --test-dir tmp/build-macos --output-on-failure
+          ctest --test-dir tmp/build-macos -N | grep -F 'suzu_input_core_test'
+          ctest --test-dir tmp/build-macos --output-on-failure --no-tests=error
           app=tmp/build-macos/Suzu.app/Contents
           for plist in "$app/Info.plist" "$app/Helpers/SuzuSettings.app/Contents/Info.plist"; do
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")" = "${VERSION%.*}"
@@ -104,7 +123,8 @@ jobs:
 
   macos:
     needs: [validate, macos-build]
-    runs-on: macos-26
+    # Packaging inspects and signs Mach-O files without executing the ARM64 binaries.
+    runs-on: macos-26-intel
     environment: macos-release
     timeout-minutes: 15
     steps:
@@ -122,6 +142,7 @@ jobs:
           set -euo pipefail
           mkdir -p tmp/build-macos
           tar -xf tmp/Suzu.tar -C tmp/build-macos
+          test "$(lipo -archs tmp/build-macos/Suzu.app/Contents/MacOS/Suzu)" = arm64
           codesign --verify --deep --strict tmp/build-macos/Suzu.app
       - name: Sign and package with the pinned macOS identity
         shell: bash

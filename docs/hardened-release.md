@@ -4,9 +4,9 @@
 
 从 [atYuguo/suzu-ime 的 Releases](https://github.com/atYuguo/suzu-ime/releases) 选择 `Hardened-vX.Y.Z.N` 正式版。前三段沿用上游版本，第四段是 Hardened 修订号。从上游切换或从 Hardened v2.1.0 升级时，请手动安装对应平台的安装包并重启输入法及设置程序。新版客户端可以识别后续四段版本。
 
-## Hardened v2.3.0.2
+## Hardened v2.3.0.3
 
-沿用 v2.3.0.1 的上游基线。与[上一版](https://github.com/atYuguo/suzu-ime/releases/tag/Hardened-v2.3.0.1)相比，本次修订包含以下变化。
+沿用 v2.3.0.1 的上游基线。v2.3.0.2 的 macOS 构建未能取得运行器，未发布安装包。与[上一版](https://github.com/atYuguo/suzu-ime/releases/tag/Hardened-v2.3.0.1)相比，本次修订包含以下变化。
 
 - **macOS 安装和授权** 输入法及内置组件改用固定自签证书，便于后续升级保留辅助功能授权。从临时签名版升级后请重启输入法，首次切换可能需要[重新授权](../macos/README.md#安装)。安装时会识别从其他目录启动的同一输入法，避免旧副本继续占用输入连接。
 - **输入排序** 优先保留读音匹配的候选。每次输入跨页合计默认最多显示 2 条模糊音词组或句子，单字和置顶词不计入。可在“候选显示”中调整上限，设为 0 时不限数量。
@@ -30,8 +30,8 @@ Android 源码与上游标签一致，包含九键拼音切换、分段选词、
 
 | 平台 | 预期安装包文件名 | 签名状态 |
 |---|---|---|
-| Windows x64 | `suzu-windows-v2.3.0.2-x64.exe` | EXE 未签名 |
-| macOS Apple Silicon | `suzu-macos-v2.3.0.2.pkg` | 应用使用固定自签证书，PKG 未签名、未公证 |
+| Windows x64 | `suzu-windows-v2.3.0.3-x64.exe` | EXE 未签名 |
+| macOS Apple Silicon | `suzu-macos-v2.3.0.3.pkg` | 应用使用固定自签证书，PKG 未签名、未公证 |
 
 macOS 的系统短版本号显示上游版本。要查看包含 Hardened 修订号的完整版本，请打开 Suzu 设置里的“关于”。
 
@@ -81,17 +81,19 @@ git push --no-follow-tags -u origin Hardened
 
 在仓库的 `macos-release` 环境中，仅允许受信任的 `Hardened-v*` 标签部署。将同一份含私钥的 .p12 的 Base64 和导出密码分别存入环境机密 `MACOS_P12_BASE64`、`MACOS_P12_PASSWORD`，把证书的 40 位 SHA-1 指纹存入环境变量 `MACOS_SIGN_SHA1`。离线备份证书和密码，不要提交到仓库或每次构建重新生成。
 
-构建和测试通过后，独立的 macOS 任务在临时钥匙串中导入证书，签署并核验主程序和内置组件。缺少配置或证书不匹配时，两端都不会发布。可用 `codesign -dr- "$HOME/Library/Input Methods/Suzu.app"` 查看安装后的身份规则，核对应用标识和证书指纹。自签名不能提供 Apple 的开发者身份认证。
+发布时，同一台 Apple Silicon 运行器负责编译应用、测试前端、共享核心和 SuzuProtocol。首次运行使用 `xcode-27`，在 Actions 重跑失败任务时，第二次使用 `macos-15` 和 Xcode 26.3，第三次及以后使用 `macos-26`。单独运行 Windows Client 仍会执行 Mac 端协议和共享核心测试。
+
+构建和测试通过后，独立的 `macos-26-intel` 任务在临时钥匙串中导入证书，签署并核验主程序和内置组件。打包时不会运行输入法，安装包仍仅支持 Apple Silicon。缺少配置或证书不匹配时，两端都不会发布。可用 `codesign -dr- "$HOME/Library/Input Methods/Suzu.app"` 查看安装后的身份规则，核对应用标识和证书指纹。自签名不能提供 Apple 的开发者身份认证。
 
 ## 发布 Hardened 修订版
 
 1. 在 [Actions](https://github.com/atYuguo/suzu-ime/actions) 确认已为此 fork 启用工作流，允许发布任务用 `GITHUB_TOKEN` 写入仓库内容。
 2. 核对 fork 中的上游标签 `Suzu-ime-vX.Y.Z` 指向已审查、已合入 `Hardened` 的上游提交。工作流从发布版本的前三段查找该标签并验证提交历史。若 fork 缺少该标签，应先核对上游与本地标签指向同一提交，再单独推送该基线标签。不要覆盖已有标签。
-3. 将 `macos/CMakeLists.txt` 和 `windows/Installer/version.txt` 设为相同的 `X.Y.Z.N` 后提交。同一上游基线的修订号 `N` 从 1 开始递增。以下以 `2.3.0.2` 为例，已创建标签时跳过 `git tag`。
+3. 将 `macos/CMakeLists.txt` 和 `windows/Installer/version.txt` 设为相同的 `X.Y.Z.N` 后提交。同一上游基线的修订号 `N` 从 1 开始递增。以下以 `2.3.0.3` 为例，已创建标签时跳过 `git tag`。
 
    ```sh
    git diff --stat Suzu-ime-v2.3.0 Hardened
-   git tag -a Hardened-v2.3.0.2 Hardened -m "Suzu IME Hardened v2.3.0.2"
+   git tag -a Hardened-v2.3.0.3 Hardened -m "Suzu IME Hardened v2.3.0.3"
    ```
 
 4. 先推送分支，再核对远端分支顶端并单独推送该标签。新标签触发公开发布。
@@ -99,8 +101,8 @@ git push --no-follow-tags -u origin Hardened
    ```sh
    git push --no-follow-tags origin Hardened &&
      git fetch --no-tags origin Hardened &&
-     test "$(git rev-parse 'refs/tags/Hardened-v2.3.0.2^{commit}')" = "$(git rev-parse FETCH_HEAD)" &&
-     git push --no-follow-tags origin refs/tags/Hardened-v2.3.0.2
+     test "$(git rev-parse 'refs/tags/Hardened-v2.3.0.3^{commit}')" = "$(git rev-parse FETCH_HEAD)" &&
+     git push --no-follow-tags origin refs/tags/Hardened-v2.3.0.3
    ```
 
 5. 在 [Hardened desktop release](https://github.com/atYuguo/suzu-ime/actions/workflows/hardened-release.yml) 查看构建。完成前保持远端 `Hardened` 和标签指向同一提交。两端测试、打包和校验通过后，工作流创建一个包含四个附件的 Release 并标记为 Latest。请勿提前手动创建同名 Release。

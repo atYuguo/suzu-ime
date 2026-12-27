@@ -10,7 +10,7 @@
 cmake_minimum_required(VERSION 3.20)
 set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "")
 set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING "")
-project(SuzuInput VERSION 2.3.0.2 LANGUAGES C CXX Swift)
+project(SuzuInput VERSION 2.3.0.3 LANGUAGES C CXX Swift)
 
 # macOS 系统版本字段使用三段。构建号将补丁号与 Hardened 修订号各占 16 位，
 # 设置页、安装包与更新检查则从 SuzuReleaseVersion 读取完整版本。
@@ -22,7 +22,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-set(SUZU_INPUT_CORE_TESTS OFF CACHE BOOL "" FORCE)
+option(SUZU_INPUT_CORE_TESTS "同时构建并测试共享输入核心" OFF)
 add_subdirectory(../input-core input-core)
 
 set(SUZU_BUNDLE_ID "izumiii.suzu.inputmethod.Suzu" CACHE STRING "应用包 ID（TIS 要求含 .inputmethod.）")

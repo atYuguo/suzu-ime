@@ -3,6 +3,11 @@ name: Windows Client
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      macos_checks_in_caller:
+        description: The release workflow runs the macOS protocol and input core tests with the apps
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -13,6 +18,7 @@ concurrency:
 
 jobs:
   macos-protocol-and-core:
+    if: ${{ !inputs.macos_checks_in_caller }}
     name: Mac 协议与共享核心真依赖测试
     runs-on: macos-15
     timeout-minutes: 60
