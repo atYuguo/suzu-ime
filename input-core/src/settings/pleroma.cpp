@@ -774,6 +774,10 @@ SuzuStatus remove_json_impl(const Paths & ps, const std::string & id, std::strin
 
 }  // namespace
 
+bool accuracy_active(const std::string & ud) {
+    return is_qa5(read_selection_file(ud, accuracy::kFile));
+}
+
 SuzuStatus read_json(const std::string & ud, std::string * out) { return read_json_impl({ud, "", ""}, out); }
 
 SuzuStatus read_json(const std::string & ud, const std::string & catalog, const std::string & models_dir, std::string * out) {

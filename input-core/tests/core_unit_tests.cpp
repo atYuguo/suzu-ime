@@ -424,6 +424,15 @@ void test_breaker_build_and_switch() {
         b->start();
         CHECK(!b->status().user_enabled);   // 开关跨进程保留
         CHECK_EQ(b->status().consecutive_crashes, 0u);
+        b->set_preset_active(true);
+        CHECK(b->status().allowed && b->status().user_enabled);
+        CHECK(slurp(h.dir / AiBreaker::state_file_name()).find("enabled=0") != std::string::npos);
+        b->set_user_enabled(false);
+        b->set_preset_active(true);
+        CHECK(!b->status().allowed);
+        b->set_user_enabled(true);
+        b->set_preset_active(false);
+        CHECK(!b->status().user_enabled && !b->status().allowed);
         b->set_user_enabled(true);
         CHECK(b->status().allowed);
         CHECK_EQ(marker(h.dir), 'A');
@@ -1140,6 +1149,7 @@ void test_accuracy_preset() {
     CHECK(!fs::exists(patch));
     spit(lib / "pg.gguf", "AAAA");
     CHECK_EQ(pleroma::write_json(dir, on, &errors), SUZU_OK);
+    CHECK(pleroma::accuracy_active(dir));
     CHECK(pleroma::load_ready(dir));
     CHECK(pleroma::references(dir, (lib / "pg.gguf").u8string()));
     CHECK_EQ(pleroma::read_json(dir, &out), SUZU_OK);
@@ -1185,6 +1195,7 @@ void test_accuracy_preset() {
     fs::remove(lib / "pg.gguf");
     CHECK(!pleroma::load_ready(dir));
     CHECK_EQ(pleroma::write_json(dir, off, &errors), SUZU_OK);
+    CHECK(!pleroma::accuracy_active(dir));
     CHECK(!fs::exists(patch));
     CHECK_EQ(pleroma::read_json(dir, &out), SUZU_OK);
     CHECK(out.find("accuracy_values") == std::string::npos);

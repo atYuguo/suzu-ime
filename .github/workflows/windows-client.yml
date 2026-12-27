@@ -290,6 +290,10 @@ jobs:
           foreach ($file in @("rime_ice.schema.yaml", "rime_ice.dict.yaml", "dict_pack.lock", "cn_dicts")) {
             if (-not (Test-Path "tmp/stage-win/share/$file")) { throw "Missing Rime resource: $file" }
           }
+          $schema = Get-Content -Raw -Encoding UTF8 "tmp/stage-win/share/rime_ice.schema.yaml"
+          if ($schema -notmatch '(?m)^  - suzu_grammar:/patch\?\r?\n  - suzu_accuracy:/patch\?\r?$') {
+            throw "Windows schema must load the Chinese priority preset after the grammar switch"
+          }
 
       - name: 检查正式包 SuzuServer 拒绝 --stall-ping（退出码==2）
         shell: pwsh

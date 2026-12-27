@@ -6,7 +6,7 @@
 
 | 需要了解 | 资料 |
 |---|---|
-| 如何配置、备份和恢复 | [新版开启「中文优先」](../../macos/README.md#中文优先) · [旧版手动配置及其他方案](profiles/README.md) |
+| 如何配置、备份和恢复 | 开启「中文优先」 · [Windows](../../windows/README.md#中文优先) · [macOS](../../macos/README.md#中文优先) · [旧版手动配置及其他方案](profiles/README.md) |
 | 看所有分数、误差与习惯差异 | [完整与部分结果表](results.md) · [无 AI 对照](fallback.md) |
 | 确认某项有没有测完 | [截止说明](status.md) · [逐项清单](execution.csv) · [实际结果索引](observed/summary/trials.json) |
 | 理解语料、模型与指标 | [方法和来源](methods.md) · [固定模型版本与校验值](first/pleroma.json) |

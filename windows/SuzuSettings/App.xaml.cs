@@ -139,6 +139,9 @@ public partial class App : Application
         // 三个设置页共用一份快照，打开窗口时就开始读，切页时直接显示
         var snapshots = new SettingsSnapshotStore(service);
         _ = snapshots.RefreshAsync();
+        var models = WatchSyzygy(new ModelsViewModel(service, shell, shell, pickers, shell, downloader,
+            new PleromaService(Program.CustomControlPipe), launcher,
+            confirmInternet: () => ConfirmModelInternet(pickers.WindowHandle)));
 
         var appearance = new AppearanceViewModel(service, shell, shell);
         var gallery = new GalleryViewModel(
@@ -167,7 +170,7 @@ public partial class App : Application
                 "features",
                 "输入功能",
                 "管理输入辅助功能，设置自动保存。",
-                new DynamicSettingsViewModel(service, shell, shell, shell, safeOnly: true, excludeGroup: ShortcutsGroup, snapshots: snapshots)),
+                new DynamicSettingsViewModel(service, shell, shell, shell, safeOnly: true, excludeGroup: ShortcutsGroup, snapshots: snapshots, models: models)),
             new NavSection(
                 "shortcuts",
                 "快捷键",
@@ -203,14 +206,12 @@ public partial class App : Application
                 "ai",
                 "AI 与排序",
                 "调整候选排序和生成参数。改动自动保存，几秒后生效。",
-                new DynamicSettingsViewModel(service, shell, shell, shell, safeOnly: false, snapshots: snapshots)),
+                new DynamicSettingsViewModel(service, shell, shell, shell, safeOnly: false, snapshots: snapshots, models: models)),
             new NavSection(
                 "models",
                 "模型",
                 "管理本地 AI 推理模式与语法模型。",
-                WatchSyzygy(new ModelsViewModel(service, shell, shell, pickers, shell, downloader,
-                    new PleromaService(Program.CustomControlPipe), launcher,
-                    confirmInternet: () => ConfirmModelInternet(pickers.WindowHandle)))),
+                models),
             new NavSection(
                 "migration",
                 "同步与迁移",

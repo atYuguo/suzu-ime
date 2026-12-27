@@ -148,6 +148,7 @@ public sealed partial class ModelsViewModel
     /// <summary>正在下载的模型库模型（id），没有时为空。</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsLibraryDownloading))]
+    [NotifyPropertyChangedFor(nameof(CanToggleAccuracy))]
     private string _libraryDownloadingId = "";
 
     [ObservableProperty]
@@ -290,18 +291,36 @@ public sealed partial class ModelsViewModel
         {
             r.IsSelected = single && s!.IdSingle == r.Model.Id;
             r.InUse = r.IsSelected || (fused && (s!.IdA == r.Model.Id || s.IdB == r.Model.Id));
+            r.Reserved = ProtectedModel(r.Model.Id) && !r.InUse;
         }
     }
 
     private void ApplyOverride()
     {
         bool overridden = LibraryInCharge;
-        foreach (ModelItemViewModel card in Items) card.Overridden = overridden;
+        foreach (ModelItemViewModel card in Items)
+        {
+            card.Overridden = overridden;
+            card.Reserved = ProtectedModel(card.Item.Id);
+        }
     }
 
     private void ApplySelection(PleromaSelection sel, bool full)
     {
+        bool changed = _selection == null || sel.AccuracyEnabled != AccuracyEnabled;
         _selection = sel;
+        if (sel.AccuracyEnabled && _fusionIntent != null) SetFusionIntent(null);
+        if (changed)
+        {
+            full = true;
+            OnPropertyChanged(nameof(AccuracyEnabled));
+            OnPropertyChanged(nameof(CanToggleAccuracy));
+            OnPropertyChanged(nameof(ManualModelsEnabled));
+            DownloadGrammarCommand.NotifyCanExecuteChanged();
+            ImportGrammarCommand.NotifyCanExecuteChanged();
+            AccuracyChanged?.Invoke();
+        }
+        if (full) OnPropertyChanged(nameof(MissingAccuracyFiles));
         // 别处（Mac、另一个设置窗口）已经启用了组合：草稿作废，以文件为准
         if (Draft is { Preset: null } && sel is { Enabled: true, Mode: "fused" }) SetFusionIntent(null);
         FusionIntent? draft = Draft;
@@ -423,6 +442,7 @@ public sealed partial class ModelsViewModel
 
     private async Task<bool> WriteSelectionAsync(Dictionary<string, object> changes, bool fullRefresh)
     {
+        if (!ManualModelsEnabled) return false;
         PleromaError = "";
         PleromaWriteResult r = await _pleroma!.WriteAsync(changes);
         if (!r.Ok)
@@ -439,7 +459,7 @@ public sealed partial class ModelsViewModel
 
     partial void OnAiEnabledChanged(bool value)
     {
-        if (_suppress) return;
+        if (_suppress || !ManualModelsEnabled) return;
         if (!value)
         {
             SetFusionIntent(null);
@@ -472,7 +492,7 @@ public sealed partial class ModelsViewModel
 
     partial void OnModeIndexChanged(int value)
     {
-        if (_suppress) return;
+        if (_suppress || !ManualModelsEnabled) return;
         _ = GuardedAsync(() => value == SyzygyMode ? UseSyzygyAsync() : ResumeSingleAsync());
     }
 
@@ -616,6 +636,7 @@ public sealed partial class ModelsViewModel
     /// <summary>在下拉框里选了模型 A 或 B。两边选成同一个时互换。</summary>
     private void PickModel(bool isA, int oldIndex, PleromaModel picked)
     {
+        if (!ManualModelsEnabled) return;
         if (!picked.Available)
         {
             // 没下载：下拉框退回原来的选择，提示下载
@@ -715,12 +736,14 @@ public sealed partial class ModelsViewModel
     internal Task DownloadLibraryModelAsync(PleromaModel m) =>
         GuardedAsync(async () =>
         {
+            if (AccuracyBusy || ProtectedModel(m.Id)) return;
             if (m.CanDownload && !IsLibraryDownloading && !HardenedAccess.RequestModelDownload(_confirmInternet)) return;
             if (await DownloadLibraryAssetAsync(m)) await CommitDraftIfReadyAsync();
         });
 
     private async Task<bool> DownloadLibraryAssetAsync(PleromaModel m)
     {
+        if (AccuracyBusy || ProtectedModel(m.Id)) return false;
         ManagerMessage = "";
         if (!m.CanDownload)
         {
@@ -778,7 +801,7 @@ public sealed partial class ModelsViewModel
     internal Task RemoveLibraryModelAsync(PleromaModel m) =>
         GuardedAsync(async () =>
         {
-            if (_pleroma == null) return;
+            if (_pleroma == null || AccuracyBusy || ProtectedModel(m.Id)) return;
             ManagerMessage = "";
             var (ok, error) = await _pleroma.RemoveAsync(m.Id);
             if (ok) ShowManagerMessage($"已删除 {m.DisplayTitle}。", error: false);
@@ -790,6 +813,7 @@ public sealed partial class ModelsViewModel
     internal Task RemoveCatalogModelAsync(ModelCatalogItem item) =>
         GuardedAsync(async () =>
         {
+            if (AccuracyBusy || ProtectedModel(item.Id)) return;
             ManagerMessage = "";
             var (ok, error) = await _service.RemoveModelAsync(item.Id);
             if (ok) ShowManagerMessage($"已删除 {item.Title}。", error: false);
@@ -858,6 +882,7 @@ public sealed partial class ModelsViewModel
     internal Task UsePresetAsync(PleromaPreset p, bool showResult = true) =>
         GuardedAsync(async () =>
         {
+            if (!ManualModelsEnabled) return;
             List<PleromaModel> missing = MissingModels(p);
             if (missing.Count > 0 && IsLibraryDownloading) return;
             // 一次授权覆盖本次选择的组合。拒绝时保留原来的选择，下载中关闭联网也不再询问。

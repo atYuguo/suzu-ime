@@ -192,6 +192,9 @@ extern "C" SuzuStatus suzu_core_create(const SuzuCoreConfig * config, SuzuCore *
         core->state_dir, std::string(SUZU_CORE_VERSION_STRING) + "-" + SUZU_GIT_COMMIT_STRING, ai_available,
         policy, std::move(hooks));
     core->breaker->start();  // 状态目录不可写时熔断只在本进程内有效，不影响创建
+#if defined(_WIN32)
+    core->breaker->set_preset_active(suzu::input::pleroma::accuracy_active(core->user_data_dir));
+#endif
 #if defined(SUZU_HAS_AI)
     suzu::input::AiBreaker * breaker = core->breaker.get();
     suzu::shared_engine().set_wait_observer([breaker](suzu::WaitOutcome o) { breaker->on_outcome(to_breaker((int)o)); });
@@ -239,6 +242,9 @@ extern "C" void suzu_core_mark_planned_exit(SuzuCore * core) {
 
 extern "C" SuzuStatus suzu_core_deploy(SuzuCore * core, bool full_check) {
     if (!core) return SUZU_E_INVALID_ARGUMENT;
+#if defined(_WIN32)
+    core->breaker->set_preset_active(suzu::input::pleroma::accuracy_active(core->user_data_dir));
+#endif
     return suzu::input::rime_core_deploy(core->rime.get(), full_check);
 }
 

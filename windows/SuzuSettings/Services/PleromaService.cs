@@ -5,7 +5,7 @@ namespace SuzuSettings.Services;
 
 // 模型库与 Syzygy 组合推理（Pleroma）。模型库是用户目录下 pleroma/library.json 列出的模型，
 // 可以单独使用，也可以两个按权重组合打分。清单、校验、写入与融合都在输入核心里（C API suzu_pleroma_*），
-// 设置程序经服务的控制通道调用（pleroma.* 动作）。输入核心每次按键检查选择文件，改完下一次按键生效，不用部署。
+// 设置程序经服务的控制通道调用（pleroma.* 动作）。普通选择会热更新，中文优先还需部署万象补丁。
 // 界面照 Mac 端 macos/SuzuSettings/Sources/Models/PleromaView.swift。
 
 public sealed class PleromaModel
@@ -131,6 +131,9 @@ public sealed class PleromaSelection
     public string ModelB { get; init; } = "";
     public string IdSingle { get; init; } = "";
     public string ModelSingle { get; init; } = "";
+    public bool AccuracyEnabled { get; init; }
+    public IReadOnlyDictionary<string, JsonElement> AccuracyValues { get; init; } = new Dictionary<string, JsonElement>();
+    public IReadOnlyList<string> RestoreIds { get; init; } = Array.Empty<string>();
     public PleromaStatus? Status { get; init; }
 }
 
@@ -142,7 +145,7 @@ public interface IPleromaService
     /// <summary>读模型库清单。通道不通或核心太旧时返回 null。</summary>
     Task<PleromaLibrary?> LibraryAsync();
     Task<PleromaSelection?> ReadAsync();
-    /// <summary>changes 是 enabled、mode、id_a、id_b、id_single、weight_a、schedule 的任意子集。</summary>
+    /// <summary>传普通模型选择字段，或单独传 accuracy_preset（qa5 开启，空串关闭）。</summary>
     Task<PleromaWriteResult> WriteAsync(IReadOnlyDictionary<string, object> changes);
     /// <summary>删除模型库里一个模型的文件（清单不动）。正在使用的模型由核心拒绝，Error 是给用户看的原因。</summary>
     Task<(bool Ok, string? Error)> RemoveAsync(string id);
@@ -232,8 +235,16 @@ public static class PleromaJson
                     Error = s.TryGetProperty("error", out JsonElement se) && se.ValueKind == JsonValueKind.String ? se.GetString() : null,
                 };
             }
+            bool qa5 = Str(root, "accuracy_preset") == "qa5";
             return new PleromaSelection
             {
+                AccuracyEnabled = qa5,
+                AccuracyValues = qa5 && root.TryGetProperty("accuracy_values", out var values) && values.ValueKind == JsonValueKind.Object
+                    ? values.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.Clone())
+                    : new Dictionary<string, JsonElement>(),
+                RestoreIds = qa5 && root.TryGetProperty("restore_ids", out var ids) && ids.ValueKind == JsonValueKind.Array
+                    ? ids.EnumerateArray().Where(id => id.ValueKind == JsonValueKind.String).Select(id => id.GetString()!).ToArray()
+                    : Array.Empty<string>(),
                 Enabled = Bool(root, "enabled"),
                 Mode = Str(root, "mode") == "single" ? "single" : "fused",
                 IdA = Str(root, "id_a"),

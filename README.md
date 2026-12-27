@@ -127,6 +127,8 @@ xattr -d com.apple.quarantine ~/Downloads/suzu-macos-*.pkg
 2. 安装时默认不下载模型。勾选模型仅授权本次下载。安装后也可在使用引导或“模型”页点击下载，按提示开启联网。
 3. 安装后 Suzu 会自动加入系统输入法列表，不修改系统默认输入法。按 `Win + 空格` 或通过系统语言栏切换到 Suzu。
 
+在 **设置 → 模型 → 推荐方案** 打开[中文优先](windows/README.md#中文优先)，可使用与 macOS 相同的 PG100 和万象 LTS 组合。方案会关闭误触纠错，关闭方案后恢复原设置。
+
 从旧版升级时直接运行新安装包即可。用户词库、模型和常规设置会保留。首次切换到 Hardened 后，可按需重新开启[网络与外观权限](#桌面版安全加固)。如需卸载，可在设置的“状态与诊断”页点击“卸载 Suzu”。
 
 如需继续使用小狼毫，见 [rime-suzu 的安装说明](https://github.com/1zumiii/rime-suzu#安装)。该集成方案已不再与原生客户端同步更新，部分新功能及性能优化仅在原生客户端中提供，推荐优先使用 Suzu 原生客户端。更多信息见 [Windows 说明](windows/README.md)。
@@ -273,7 +275,7 @@ Suzu for Windows 是基于 TSF 框架开发的原生输入法，内置 Rime 输�
 
 ## 桌面版安全加固
 
-`Hardened` 分支基于[上游 Suzu IME v2.3.0](https://github.com/1zumiii/suzu-ime/commit/22c6934d6890f1890fc3f4c0a5c7e72b09a1f805)。[本版说明](docs/hardened-release.md#hardened-v2304)列出了输入排序、macOS 安装和签名方面的变化。以下改动适用于 macOS 和 Windows 桌面版。上游 Android 安装包不包含这些设置。
+`Hardened` 分支基于[上游 Suzu IME v2.3.0](https://github.com/1zumiii/suzu-ime/commit/22c6934d6890f1890fc3f4c0a5c7e72b09a1f805)。[本版说明](docs/hardened-release.md#hardened-v2305)介绍了 Windows 新增的中文优先方案。以下改动适用于 macOS 和 Windows 桌面版。上游 Android 安装包不包含这些设置。
 
 ### 默认权限与开启方式
 

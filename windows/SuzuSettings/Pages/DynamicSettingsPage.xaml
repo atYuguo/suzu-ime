@@ -27,9 +27,9 @@
                             <StackPanel VerticalAlignment="Center">
                                 <TextBlock Text="{x:Bind Label}" Style="{StaticResource CardTitleStyle}" />
                                 <TextBlock
-                                    Text="{x:Bind Help}"
+                                    Text="{x:Bind Help, Mode=OneWay}"
                                     Style="{StaticResource CardDescriptionStyle}"
-                                    Visibility="{x:Bind ui:UiConverters.ToVisibility(HasHelp)}" />
+                                    Visibility="{x:Bind ui:UiConverters.ToVisibility(HasHelp), Mode=OneWay}" />
                             </StackPanel>
                             <ToggleSwitch
                                 Grid.Column="1"
@@ -103,9 +103,9 @@
                             <StackPanel VerticalAlignment="Center">
                                 <TextBlock Text="{x:Bind Label}" Style="{StaticResource CardTitleStyle}" />
                                 <TextBlock
-                                    Text="{x:Bind Help}"
+                                    Text="{x:Bind Help, Mode=OneWay}"
                                     Style="{StaticResource CardDescriptionStyle}"
-                                    Visibility="{x:Bind ui:UiConverters.ToVisibility(HasHelp)}" />
+                                    Visibility="{x:Bind ui:UiConverters.ToVisibility(HasHelp), Mode=OneWay}" />
                             </StackPanel>
                             <NumberBox
                                 Grid.Column="1"
@@ -113,7 +113,8 @@
                                 Maximum="{x:Bind Maximum}"
                                 SmallChange="{x:Bind SmallChange}"
                                 ValidationMode="Disabled"
-                                Value="{x:Bind Number, Mode=TwoWay}"
+                                IsEnabled="{x:Bind ui:UiConverters.Not(ManagedByAccuracy), Mode=OneWay}"
+                                Value="{x:Bind ShownNumber, Mode=TwoWay}"
                                 SpinButtonPlacementMode="Hidden"
                                 PlaceholderText="{x:Bind Placeholder}"
                                 ToolTipService.ToolTip="{x:Bind Placeholder}"
@@ -360,6 +361,7 @@
                     <ToggleSwitch
                         MinWidth="0"
                         HorizontalAlignment="Right"
+                        IsEnabled="{x:Bind ViewModel.CanChangeAi, Mode=OneWay}"
                         IsOn="{x:Bind ViewModel.AiEnabled, Mode=TwoWay}"
                         OnContent=""
                         OffContent="" />

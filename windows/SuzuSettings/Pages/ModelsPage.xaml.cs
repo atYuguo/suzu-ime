@@ -84,6 +84,15 @@ public sealed partial class ModelsPage : Page
         if (ViewModel != null) ViewModel.ModeIndex = ModelsViewModel.SyzygyMode;
     }
 
+    private async void OnAccuracyToggled(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel is not { } vm || sender is not ToggleSwitch toggle || toggle.IsOn == vm.AccuracyEnabled) return;
+        await vm.SetAccuracyAsync(toggle.IsOn, message =>
+            AppDialog.ConfirmAsync(this, "下载并开启中文优先？", message, "下载并开启", defaultConfirm: true));
+        // 拒绝联网、取消下载或校验失败时，复原开关。切页后旧页面不再参与。
+        if (toggle.IsLoaded) toggle.IsOn = vm.AccuracyEnabled;
+    }
+
     /// <summary>在组合的下拉框里选了没下载的模型：提示下载。下载地址还没发布时只有“打开模型库文件夹”。</summary>
     private async void OnDownloadPrompt(PleromaModel model)
     {

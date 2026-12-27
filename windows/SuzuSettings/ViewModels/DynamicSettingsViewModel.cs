@@ -16,6 +16,7 @@ public sealed partial class DynamicSettingsViewModel : PageViewModelBase
     private readonly ISettingsService _service;
     private readonly IStatusSource _status;
     private readonly SettingsSnapshotStore _snapshots;
+    private readonly ModelsViewModel? _models;
     private bool _suppressAiToggle;
 
     public DynamicSettingsViewModel(
@@ -27,13 +28,16 @@ public sealed partial class DynamicSettingsViewModel : PageViewModelBase
         string? onlyGroup = null,
         string? excludeGroup = null,
         SettingsSnapshotStore? snapshots = null,
-        ShuangpinMemory? shuangpinMemory = null)
+        ShuangpinMemory? shuangpinMemory = null,
+        ModelsViewModel? models = null)
         : base(feedback, busy)
     {
         _shuangpinMemory = shuangpinMemory ?? new ShuangpinMemory();
         _service = service;
         _snapshots = snapshots ?? new SettingsSnapshotStore(service);
         _status = status;
+        _models = models;
+        if (models != null) models.AccuracyChanged += ApplyAccuracy;
         SafeOnly = safeOnly;
         _onlyGroup = onlyGroup;
         _excludeGroup = excludeGroup;
@@ -48,6 +52,14 @@ public sealed partial class DynamicSettingsViewModel : PageViewModelBase
     public IReadOnlyList<ShortcutRefGroup> ReferenceGroups { get; init; } = Array.Empty<ShortcutRefGroup>();
     public bool HasReference => ReferenceGroups.Count > 0;
     public bool ShowAiHeader => !SafeOnly;
+    public bool CanChangeAi => _models?.AccuracyEnabled != true;
+
+    private void ApplyAccuracy()
+    {
+        foreach (var field in Fields) field.ShowAccuracy(_models?.AccuracyValues);
+        OnPropertyChanged(nameof(CanResetDefaults));
+        OnPropertyChanged(nameof(CanChangeAi));
+    }
 
     /// <summary>改动后等多久再保存。连续点数值框时只在停下后保存一次。</summary>
     public TimeSpan SaveDelay { get; set; } = TimeSpan.FromMilliseconds(600);
@@ -104,7 +116,9 @@ public sealed partial class DynamicSettingsViewModel : PageViewModelBase
         SettingsSnapshot? fresh;
         try
         {
-            fresh = await _snapshots.RefreshAsync();
+            Task<SettingsSnapshot?> refresh = _snapshots.RefreshAsync();
+            if (_models != null) await _models.RefreshPleromaAsync(full: false);
+            fresh = await refresh;
         }
         finally
         {
@@ -167,6 +181,7 @@ public sealed partial class DynamicSettingsViewModel : PageViewModelBase
                 lastGroup = meta.Group;
             }
             SettingFieldViewModel field = SettingFieldViewModel.Create(meta, snapshot.Values, header);
+            field.ShowAccuracy(_models?.AccuracyValues);
             if (field.TryCollect(out object? v)) _saved[field.Path] = v;
             field.ValueChanged += OnFieldValueChanged;
             next.Add(field);
@@ -253,6 +268,7 @@ public sealed partial class DynamicSettingsViewModel : PageViewModelBase
         var changes = new Dictionary<string, object?>();
         foreach (SettingFieldViewModel f in Fields)
         {
+            if (f.ManagedByAccuracy) continue;
             f.ClearError();
             if (!f.TryCollect(out object? value)) return;   // 数值框清空或超范围：标红，等用户填好
             if (!_saved.TryGetValue(f.Path, out object? old) || !Equals(old, value))
@@ -331,7 +347,7 @@ public sealed partial class DynamicSettingsViewModel : PageViewModelBase
         && v is IConvertible c && c.ToDouble(System.Globalization.CultureInfo.InvariantCulture) != 0;
 
     /// <summary>本页有没有和默认值不同的字段。“恢复默认”按钮据此启用。</summary>
-    public bool CanResetDefaults => Fields.Any(f => !f.IsDefault);
+    public bool CanResetDefaults => Fields.Any(f => !f.ManagedByAccuracy && !f.IsDefault);
 
     /// <summary>以复选框并进上一张开关卡片的字段路径前缀。</summary>
     private const string InlineOptionPrefix = "suzu_fuzzy/";
@@ -384,7 +400,8 @@ public sealed partial class DynamicSettingsViewModel : PageViewModelBase
     [RelayCommand]
     private Task ResetDefaultsAsync()
     {
-        foreach (SettingFieldViewModel f in Fields) f.ResetToDefault();
+        foreach (SettingFieldViewModel f in Fields)
+            if (!f.ManagedByAccuracy) f.ResetToDefault();
         _saveCts?.Cancel();
         _saveCts?.Dispose();
         var cts = new CancellationTokenSource();
@@ -395,7 +412,7 @@ public sealed partial class DynamicSettingsViewModel : PageViewModelBase
 
     partial void OnAiEnabledChanged(bool value)
     {
-        if (_suppressAiToggle) return;
+        if (_suppressAiToggle || !CanChangeAi) return;
         _ = SetAiEnabledAsync(value);
     }
 
