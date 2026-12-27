@@ -783,12 +783,12 @@ enum SuzuApp {
         active?.syncCursorSwap()
     }
 
-    private static var fuzzyDeployTask: Task<Void, Never>?
+    private static var settingsDeployTask: Task<Void, Never>?
 
     // 在输入法进程合并连续勾选，设置窗口关闭后仍能部署。上一次部署未结束时保留最后一次请求。
-    private static func scheduleFuzzyDeploy() {
-        fuzzyDeployTask?.cancel()
-        fuzzyDeployTask = Task { @MainActor in
+    private static func scheduleSettingsDeploy() {
+        settingsDeployTask?.cancel()
+        settingsDeployTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(600))
             while !Task.isCancelled, let core {
                 if !core.isDeploying {
@@ -838,8 +838,9 @@ enum SuzuApp {
             object: nil, queue: .main
         ) { note in
             let pairsChanged = note.userInfo?["fuzzyPairsChanged"] as? Bool == true
+            let presetChanged = note.userInfo?["presetChanged"] as? Bool == true
             Task { @MainActor in
-                if pairsChanged { scheduleFuzzyDeploy() }
+                if pairsChanged || presetChanged { scheduleSettingsDeploy() }
                 else { requestDeploy(fullCheck: true) }
             }
         }

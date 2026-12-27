@@ -5,6 +5,7 @@
 //   select_stats.tsv（纯数字）、select_corpus.tsv 与 select_replay.jsonl（明文，难例全记、锚点按 select_anchor_rate 抽样）。
 // 与 Lua 版的差别：上文历史按会话各存一份（Lua 里所有输入框共用一份）。
 #include "logic/rerank_processor.h"
+#include "logic/accuracy_preset.h"
 
 #include <algorithm>
 #include <cmath>
@@ -83,6 +84,7 @@ PleromaCfg read_pleroma(const std::string & ud, RuntimeOverrides::Snapshot * sel
         p.vocab_a = get("pleroma/vocab_s");
         p.on = !p.model_a.empty() && !p.vocab_a.empty();
         if (p.on) p.sig = "single|" + p.model_a + "|" + p.vocab_a;
+        if (p.on && get(accuracy::kKey) == accuracy::kQA5) p.sig += "|qa5";
     } else {
         p.model_a = get("pleroma/model_a");
         p.vocab_a = get("pleroma/vocab_a");
@@ -381,13 +383,19 @@ void RerankProcessor::apply_config(const std::optional<std::string> & selection)
         }
     }
     if (auto cores = sc.get_int("llm_rerank/cpu_cores")) bc.n_threads = *cores;
+    // 模型和候选生成取自同一份配置，关闭方案时保持原有的初始化逻辑。
+    RuntimeOverrides::Snapshot snapshot;
+    const PleromaCfg pl = ai_->is_daemon() ? PleromaCfg{} : read_pleroma(ud, &snapshot);
+    const bool loadable = pleroma_loadable(ud, pl, snapshot);
+    const bool preset = snapshot.values.count(accuracy::kKey) != 0;
+    const OverlayConfigReader effective(sc, preset ? std::move(snapshot) : RuntimeOverrides::Snapshot{});
     if (!ai_->has_set_enabled()) {
-        const int mc = sc.get_int("llm_rerank/max_candidates").value_or(10);
+        const int mc = effective.get_int("llm_rerank/max_candidates").value_or(10);
         const int smc = sc.get_int("llm_rerank/sentence_max_candidates").value_or(16);
         bc.min_n_seq_max = std::max(mc, smc) + 1;
     }
     shared().cand_cap.reset();
-    const bool gen_on = sc.get_bool("llm_rerank/generate").value_or(true);
+    const bool gen_on = effective.get_bool("llm_rerank/generate").value_or(true);
     if (gen_on) {
         const int gb = sc.get_int("llm_rerank/gen_beam").value_or(20);
         std::string lex = sc.get_string("llm_rerank/lexicon_dir").value_or("");
@@ -409,9 +417,6 @@ void RerankProcessor::apply_config(const std::optional<std::string> & selection)
     const int idle = sc.get_int("llm_rerank/idle_unload_minutes_student").value_or(0);
     bc.idle_unload_sec = std::max(0, idle) * 60;
     if (!ai_->is_daemon()) {
-        RuntimeOverrides::Snapshot snapshot;
-        const PleromaCfg pl = read_pleroma(ud, &snapshot);
-        const bool loadable = pleroma_loadable(ud, pl, snapshot);   // 文件损坏或写了一半时不加载
         if (loadable && pl.single) {
             bc.model_path = pl.model_a;
             bc.vocab_path = pl.vocab_a;

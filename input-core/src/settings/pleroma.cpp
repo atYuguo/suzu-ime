@@ -11,8 +11,10 @@
 #include <sstream>
 #include <vector>
 
+#include "logic/accuracy_preset.h"
 #include "logic/runtime_overrides.h"
 #include "settings/assets.h"
+#include "settings/grammar.h"
 #include "util/json_lite.h"
 
 namespace fs = std::filesystem;
@@ -20,6 +22,8 @@ namespace fs = std::filesystem;
 namespace suzu::input::pleroma {
 
 namespace {
+
+namespace accuracy = logic::accuracy;
 
 const char * const kSelectionFile = "suzu_pleroma.yaml";
 const char * const kStatusFile = "suzu_pleroma_status.json";
@@ -288,7 +292,7 @@ struct Resolved {
     bool owned = true;   // 模型文件在库目录里（false：引用的是“模型”页下载的文件，由那边管理）
 };
 
-Resolved resolve(const Paths & ps, const Model & m) {
+Resolved resolve(const Paths & ps, const Model & m, bool verify_weights = false) {
     const std::string own = lib_dir(ps.ud).generic_u8string();
     std::vector<std::string> others;
     if (!ps.models_dir.empty()) {
@@ -310,7 +314,7 @@ Resolved resolve(const Paths & ps, const Model & m) {
     }
     const std::string cache = (lib_dir(ps.ud) / kHashCache).generic_u8string();
     Resolved r;
-    r.model = assets::locate({m.file, m.sha256, as_size(m.size)}, own, others, cache);
+    r.model = assets::locate({m.file, m.sha256, as_size(m.size), verify_weights}, own, others, cache);
     if (model_dir.filename() == ".suzu-models" && !r.model.empty()) {
         // 优先复用同一套权重与词表，避免引用其他单模型目录里的同款词表。
         const auto parent = fs::u8path(r.model).parent_path().generic_u8string();
@@ -335,14 +339,27 @@ bool same_file(const std::string & a, const std::string & b) {
 }
 
 // 与运行时共用补丁读取规则，只保留本文件负责的键。
-std::map<std::string, std::string> read_selection(const std::string & ud) {
+std::map<std::string, std::string> read_selection_file(const std::string & ud, const char * file) {
     std::map<std::string, std::string> out;
     std::string text;
-    if (!read_file(fs::u8path(ud) / kSelectionFile, &text)) return out;
+    if (!read_file(fs::u8path(ud) / file, &text)) return out;
     for (auto & [key, value] : logic::RuntimeOverrides::parse_patch_yaml(text)) {
         if (key.rfind("pleroma/", 0) == 0) out.emplace(key, std::move(value));
     }
     return out;
+}
+
+bool is_qa5(const std::map<std::string, std::string> & sel) {
+    const auto it = sel.find(accuracy::kKey);
+    return it != sel.end() && it->second == accuracy::kQA5;
+}
+
+std::map<std::string, std::string> read_selection(const std::string & ud) {
+    auto preset = read_selection_file(ud, accuracy::kFile);
+    if (is_qa5(preset)) return preset;
+    auto selection = read_selection_file(ud, kSelectionFile);
+    selection.erase(accuracy::kKey);
+    return selection;
 }
 
 // YAML 双引号字符串：路径里不允许出现引号、反斜杠与控制字符（校验时已挡掉）
@@ -426,6 +443,16 @@ std::vector<const char *> active_slots(const std::map<std::string, std::string> 
     return {"a", "b"};
 }
 
+// 模型管理页也需保护退出预设后将恢复使用的文件。
+std::vector<std::string> active_ids(const std::map<std::string, std::string> & sel) {
+    std::vector<std::string> ids;
+    for (const char * s : active_slots(sel)) {
+        const auto it = sel.find(std::string("pleroma/id_") + s);
+        if (it != sel.end() && !it->second.empty()) ids.push_back(it->second);
+    }
+    return ids;
+}
+
 // 已启用的选择现在能不能加载：用到的槽位都 slot_ready
 bool selection_ready(const std::string & ud, const std::map<std::string, std::string> & sel) {
     const auto slots = active_slots(sel);
@@ -437,16 +464,65 @@ bool selection_ready(const std::string & ud, const std::map<std::string, std::st
 // 写选择文件（补丁格式）。路径与 id 用双引号，含不支持字符的跳过
 bool save_selection(const std::string & ud, const std::map<std::string, std::string> & sel) {
     std::ostringstream y;
-    y << "# 由 Suzu 设置页生成：模型库里的模型（Syzygy 组合推理，或单独使用一个模型库里的模型）。请在设置页里修改。\n"
-         "# enabled 为 false 或删除本文件时，输入法回到“模型”页选中的单个模型。mode 为 single 时只用 model_s。\n"
-         "patch:\n";
+    const bool qa5 = is_qa5(sel);
+    if (qa5) {
+        // 覆盖停用万象时的三个字段，保留 suzu_grammar.yaml 以便关掉方案时恢复。
+        y << "# Suzu 中文优先（QA5），由“模型与推理”管理。\n"
+             "patch:\n"
+             "  grammar/language: \"wanxiang-lts-zh-hans\"\n"
+             "  grammar/collocation_penalty: -12\n"
+             "  translator/contextual_suggestions: true\n"
+             "  model_badge_filter/badge: \"❖\"\n";
+    } else {
+        y << "# 由 Suzu 设置页生成：模型库里的模型（Syzygy 组合推理，或单独使用一个模型库里的模型）。请在设置页里修改。\n"
+             "# enabled 为 false 或删除本文件时，输入法回到“模型”页选中的单个模型。mode 为 single 时只用 model_s。\n"
+             "patch:\n";
+    }
     for (auto & kv : sel) {
         const bool quoted = kv.first.rfind("pleroma/id_", 0) == 0 || kv.first.rfind("pleroma/model_", 0) == 0 ||
                             kv.first.rfind("pleroma/vocab_", 0) == 0;
         if (quoted && !yaml_safe(kv.second)) continue;
         y << "  " << yq(kv.first) << ": " << (quoted ? yq(kv.second) : kv.second) << "\n";
     }
-    return write_atomic(fs::u8path(ud) / kSelectionFile, y.str());
+    return write_atomic(fs::u8path(ud) / (qa5 ? accuracy::kFile : kSelectionFile), y.str());
+}
+
+// 仅在所有资源可用后原子发布。禁用只移除本程序生成的补丁，连自定义的原模型路径也不改写。
+SuzuStatus set_accuracy(const Paths & ps, const json::Value & value, std::string * errors) {
+    const auto fail = [&](const char * why) {
+        if (errors) *errors = "{\"accuracy_preset\":" + json::quote(why) + "}";
+        return SUZU_E_VALIDATION;
+    };
+    if (value.kind != json::Value::String || (!value.str.empty() && value.str != accuracy::kQA5))
+        return fail("未知的准确率方案");
+    const auto file = fs::u8path(ps.ud) / accuracy::kFile;
+    std::error_code ec;
+    const auto status = fs::symlink_status(file, ec);
+    if (ec && status.type() != fs::file_type::not_found) return SUZU_E_IO;
+    if (fs::exists(status) && (!fs::is_regular_file(status) || !is_qa5(read_selection_file(ps.ud, accuracy::kFile))))
+        return fail("suzu_accuracy.yaml 已被其他配置占用，请先备份并移走它");
+    if (value.str.empty()) {
+        if (!fs::exists(status)) return SUZU_OK;
+        fs::remove(file, ec);
+        return ec ? SUZU_E_IO : SUZU_OK;
+    }
+    const auto gram = fs::u8path(ps.ud) / settings::kGrammarFile;
+    if (!fs::is_regular_file(gram, ec) || fs::file_size(gram, ec) == 0 || ec) return fail("请先下载万象语法模型");
+    std::vector<Model> models;
+    std::vector<Preset> presets;
+    std::string err;
+    load_library(ps, &models, &presets, &err);
+    const auto m = std::find_if(models.begin(), models.end(), [](const Model & model) { return model.id == "pg100"; });
+    if (m == models.end()) return fail("模型库里没有 PG100");
+    const auto r = resolve(ps, *m, true);
+    if (!r.available) return fail("PG100 模型或词表缺失或校验失败，请重新下载");
+    if (!yaml_safe(r.model) || !yaml_safe(r.vocab)) return fail("路径含有不支持的字符");
+    std::map<std::string, std::string> sel = {
+        {accuracy::kKey, accuracy::kQA5}, {"pleroma/enabled", "true"}, {"pleroma/mode", "single"},
+        {"pleroma/id_s", m->id}, {"pleroma/model_s", r.model}, {"pleroma/vocab_s", r.vocab},
+    };
+    record_expect(&sel, "s", *m);
+    return save_selection(ps.ud, sel) ? SUZU_OK : SUZU_E_IO;
 }
 
 std::string picker_title(const Model & m, const std::string & title) {
@@ -518,6 +594,21 @@ SuzuStatus read_json_impl(const Paths & ps, std::string * out) {
       << ",\"mode\":" << json::quote(get("pleroma/mode", "fused") == "single" ? "single" : "fused")
       << ",\"id_single\":" << json::quote(get("pleroma/id_s", ""))
       << ",\"model_single\":" << json::quote(get("pleroma/model_s", ""));
+    if (is_qa5(sel)) {
+        o << ",\"accuracy_preset\":\"qa5\",\"accuracy_values\":{";
+        bool first = true;
+        for (const auto & f : accuracy::kFields) {
+            o << (first ? "" : ",") << json::quote(f.key) << ":" << f.value;
+            first = false;
+        }
+        o << "},\"restore_ids\":[";
+        first = true;
+        for (const auto & id : active_ids(read_selection_file(ud, kSelectionFile))) {
+            o << (first ? "" : ",") << json::quote(id);
+            first = false;
+        }
+        o << "]";
+    }
     // 当前组合对应的预设（模型 A、B 与权重都相同）的语义名；没有对应的预设时为空串（自定义组合）
     {
         std::vector<Model> models;
@@ -579,7 +670,13 @@ SuzuStatus write_json_impl(const Paths & ps, const std::string & changes_json, s
         if (out_errors) *out_errors = "{\"_\":" + json::quote(perr) + "}";
         return SUZU_E_VALIDATION;
     }
+    if (changes.size() == 1 && changes.front().first == "accuracy_preset")
+        return set_accuracy(ps, changes.front().second, out_errors);
     auto sel = read_selection(ud);
+    if (is_qa5(sel)) {
+        if (out_errors) *out_errors = "{\"_\":\"请先关闭中文优先，再切换模型\"}";
+        return SUZU_E_VALIDATION;
+    }
     std::map<std::string, std::string> errs;
     std::vector<Model> models;
     std::vector<Preset> presets;
@@ -653,9 +750,11 @@ SuzuStatus remove_json_impl(const Paths & ps, const std::string & id, std::strin
     if (!m) return fail(SUZU_E_NOT_FOUND, "模型库里没有这个模型");
 
     auto sel = read_selection(ud);
-    for (const char * s : active_slots(sel)) {
-        auto it = sel.find(std::string("pleroma/id_") + s);
-        if (it != sel.end() && it->second == id) return fail(SUZU_E_VALIDATION, "正在使用这个模型。请先切换到其他模型，再删除。");
+    for (const auto & used : active_ids(sel))
+        if (used == id) return fail(SUZU_E_VALIDATION, "正在使用这个模型。请先切换到其他模型，再删除。");
+    if (is_qa5(sel)) {
+        for (const auto & used : active_ids(read_selection_file(ud, kSelectionFile)))
+            if (used == id) return fail(SUZU_E_VALIDATION, "原方案正在使用这个模型。请先关闭中文优先并切换模型。");
     }
 
     // 只删库目录里的文件；引用的是“模型”页下载的文件时，由那边删除
@@ -706,14 +805,17 @@ SuzuStatus remove_json(const std::string & ud, const std::string & catalog, cons
 }
 
 bool references(const std::string & ud, const std::string & path) {
-    auto sel = read_selection(ud);
-    for (const char * s : active_slots(sel)) {
-        for (const char * k : {"pleroma/model_", "pleroma/vocab_"}) {
-            auto it = sel.find(std::string(k) + s);
-            if (it != sel.end() && same_file(it->second, path)) return true;
+    auto uses = [&](const auto & sel) {
+        for (const char * s : active_slots(sel)) {
+            for (const char * k : {"pleroma/model_", "pleroma/vocab_"}) {
+                auto it = sel.find(std::string(k) + s);
+                if (it != sel.end() && same_file(it->second, path)) return true;
+            }
         }
-    }
-    return false;
+        return false;
+    };
+    const auto sel = read_selection(ud);
+    return uses(sel) || (is_qa5(sel) && uses(read_selection_file(ud, kSelectionFile)));
 }
 
 bool load_ready(const std::string & ud) { return selection_ready(ud, read_selection(ud)); }

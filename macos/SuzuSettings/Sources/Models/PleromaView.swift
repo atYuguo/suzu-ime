@@ -69,6 +69,8 @@ private struct PleromaSelection: Decodable {
     let mode: String
     let id_single: String
     let model_single: String
+    let accuracy_values: [String: SettingValue]?
+    let restore_ids: [String]?
     let status: PleromaStatus?
 }
 
@@ -83,6 +85,9 @@ final class PleromaStore: ObservableObject {
     @Published private(set) var idA = ""
     @Published private(set) var idB = ""
     @Published private(set) var idSingle = ""
+    @Published private(set) var accuracyValues: [String: SettingValue] = [:]
+    @Published private(set) var restoreIDs: [String] = []
+    var accuracyEnabled: Bool { !accuracyValues.isEmpty }
     /// 模型 A 的权重（0~1），滑块拖动时先改这里，松手再写入
     @Published var weightA = 0.5
     @Published private(set) var statusText = ""
@@ -205,6 +210,10 @@ final class PleromaStore: ObservableObject {
         idA = sel.id_a
         idB = sel.id_b
         idSingle = sel.id_single
+        let values = sel.accuracy_values ?? [:]
+        if accuracyValues != values { accuracyValues = values }
+        let ids = sel.restore_ids ?? []
+        if restoreIDs != ids { restoreIDs = ids }
         modelA = sel.model_a
         modelB = sel.model_b
         modelSingle = sel.model_single
@@ -308,14 +317,23 @@ final class PleromaStore: ObservableObject {
         }
     }
 
-    private func write(_ changes: [String: Any]) {
+    @discardableResult
+    func setAccuracyEnabled(_ enabled: Bool) -> Bool {
+        supersedePendingDownload()
+        return write(["accuracy_preset": enabled ? "qa5" : ""], deploy: true)
+    }
+
+    @discardableResult
+    private func write(_ changes: [String: Any], deploy: Bool = false) -> Bool {
         guard let data = try? JSONSerialization.data(withJSONObject: changes, options: [.sortedKeys]),
-              let body = String(data: data, encoding: .utf8) else { return }
+              let body = String(data: data, encoding: .utf8) else { return false }
         guard perform({
             suzu_pleroma_write_json_ex(userDataDir.path, catalogPath, modelsPath, body, &$0)
-        }) else { return }
-        SettingsBridge.notifySettingsChanged()
+        }) else { return false }
+        if deploy { SettingsBridge.notifyDeploy(presetChanged: true) }
+        else { SettingsBridge.notifySettingsChanged() }
         refreshStatus(full: true)
+        return true
     }
 
     @discardableResult

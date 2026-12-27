@@ -1,4 +1,5 @@
 #include "logic/runtime_overrides.h"
+#include "logic/accuracy_preset.h"
 
 #include <atomic>
 #include <cctype>
@@ -247,6 +248,7 @@ uint64_t RuntimeOverrides::refresh(const std::string & user_dir, bool force) {
             sig_settings_ = {};
             sig_rank_ = {};
             sig_pleroma_ = {};
+            sig_accuracy_ = {};
             values_.clear();
             version_++;
         }
@@ -269,17 +271,20 @@ uint64_t RuntimeOverrides::refresh(const std::string & user_dir, bool force) {
     const fs::path p_settings = root / kDesktopFile;
     const fs::path p_rank = root / kAndroidFile;
     const fs::path p_pleroma = root / kPleromaFile;
+    const fs::path p_accuracy = root / accuracy::kFile;
     const FileSig s_settings = stat_file(p_settings);
     const FileSig s_rank = stat_file(p_rank);
     const FileSig s_pleroma = stat_file(p_pleroma);
+    const FileSig s_accuracy = stat_file(p_accuracy);
 
     // 显式通知或 force 时即使 mtime/size 没变（同字节长度+粗粒度时间戳）也重读，确保不漏改
     const bool need_read = force || dir_changed || notified || s_settings != sig_settings_ || s_rank != sig_rank_ ||
-                           s_pleroma != sig_pleroma_;
+                           s_pleroma != sig_pleroma_ || s_accuracy != sig_accuracy_;
     user_dir_ = user_dir;
     sig_settings_ = s_settings;
     sig_rank_ = s_rank;
     sig_pleroma_ = s_pleroma;
+    sig_accuracy_ = s_accuracy;
 
     if (!need_read) return version_;
 
@@ -301,6 +306,20 @@ uint64_t RuntimeOverrides::refresh(const std::string & user_dir, bool force) {
         if (read_file_text(p_pleroma, text)) {
             for (auto & kv : parse_patch_yaml(text))
                 if (kv.first.rfind("pleroma/", 0) == 0) merged[kv.first] = std::move(kv.second);   // 只认自己的键
+        }
+    }
+
+    // 与部署时的 __patch 顺序相同。热更新普通设置时也不能盖掉已开启的方案。
+    merged.erase(accuracy::kKey);
+    if (s_accuracy.exists) {
+        std::string text;
+        if (read_file_text(p_accuracy, text)) {
+            auto preset = parse_patch_yaml(text);
+            if (preset[accuracy::kKey] == accuracy::kQA5) {
+                for (auto & kv : preset)
+                    if (kv.first.rfind("pleroma/", 0) == 0) merged[kv.first] = std::move(kv.second);
+                for (const auto & f : accuracy::kFields) merged[f.key] = f.value;
+            }
         }
     }
 
@@ -341,6 +360,8 @@ void RuntimeOverrides::reset() {
     has_checked_ = false;
     sig_settings_ = {};
     sig_rank_ = {};
+    sig_pleroma_ = {};
+    sig_accuracy_ = {};
     values_.clear();
 }
 

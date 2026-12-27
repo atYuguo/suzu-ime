@@ -165,10 +165,13 @@ struct FieldRowView: View {
     }
 
     var body: some View {
-        let help = isUnavailable ? String(localized: "此功能在Mac端目前存在性能问题，暂时禁用") : currentHelp
+        let managed = store.accuracyValues[field.key] != nil
+        let help = managed ? String(localized: "由“模型与推理”中的“中文优先”管理。")
+            : isUnavailable ? String(localized: "此功能在Mac端目前存在性能问题，暂时禁用") : currentHelp
         VStack(alignment: .leading, spacing: 3) {
             LabeledContent(field.label) {
                 controlView
+                    .disabled(managed)
             }
             if !help.isEmpty {
                 Text(help)

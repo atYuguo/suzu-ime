@@ -60,6 +60,7 @@ final class ModelStore: ObservableObject {
     var recommendedModel: CatalogModel? { ModelLibrary.recommended(in: models) }
     static let grammarTarget = "grammar"
     static let combinationTarget = "pleroma-combination"
+    static let accuracyTarget = "accuracy-qa5"
 
     /// 用户目录里那份模型（迁移时链接的或手动放入的）对应的名字。按校验值认出目录里的模型，认不出就叫自定义模型。
     var legacyTitle: String {
@@ -83,6 +84,9 @@ final class ModelStore: ObservableObject {
     var operationTitle: String? {
         guard let operation else { return nil }
         if cancelling { return String(localized: "正在取消下载") }
+        if operation.target == Self.accuracyTarget && !operation.downloading {
+            return String(localized: "正在校验 PG100 和万象 LTS")
+        }
         if !operation.downloading { return String(localized: "正在复制\(operation.title)") }
         if progress >= 1 { return String(localized: "正在校验\(operation.title)") }
         return String(localized: "正在下载\(operation.title)")
@@ -166,8 +170,66 @@ final class ModelStore: ObservableObject {
         let library = library
         start(title: String(localized: "万象语法模型"), target: Self.grammarTarget, downloading: true) { progress in
             try await library.prepareGrammar(progress: progress)
+            try library.setGrammarEnabled(true)
         } finish: { store in
             store.didChangeGrammar(String(localized: "已下载并启用语法模型。"))
+        }
+    }
+
+    struct AccuracyPlan: Sendable {
+        let pg100: PleromaModel
+        let needsGrammar: Bool
+
+        var modelBytes: Int64 { pg100.available ? 0 : pg100.size + pg100.vocab_size }
+        var downloadBytes: Int64 { modelBytes + (needsGrammar ? ModelLibrary.grammarApproxSize : 0) }
+    }
+
+    func accuracyPlan(in pleroma: PleromaStore) -> AccuracyPlan? {
+        guard !isBusy else { return nil }
+        refresh()
+        pleroma.refresh()
+        guard let catalog = models.first(where: { $0.id == "PG100" }),
+              let model = pleroma.models.first(where: { $0.id == "pg100" && $0.matches(catalog) }),
+              model.available || model.canDownload else {
+            error = ModelLibrary.Failure.catalog.localizedDescription
+            return nil
+        }
+        return AccuracyPlan(pg100: model, needsGrammar: !grammarInstalled)
+    }
+
+    /// 两个文件都准备好后只提交一次。拒绝联网、取消和校验失败均不改动模型选择。
+    func enableAccuracy(_ plan: AccuracyPlan, in pleroma: PleromaStore) {
+        let downloads = pleroma.downloads
+        let library = library
+        let total = Double(max(plan.downloadBytes, 1))
+        let modelBytes = Double(plan.modelBytes)
+        start(title: String(localized: "中文优先所需的模型"), target: Self.accuracyTarget,
+              downloading: plan.downloadBytes > 0) { progress in
+            if !plan.needsGrammar { try library.verifyAccuracyGrammar() }
+            try Task.checkCancellation()
+            if !plan.pg100.available {
+                try await downloads.install(plan.pg100) { progress($0 * modelBytes / total) }
+            }
+            try Task.checkCancellation()
+            if plan.needsGrammar {
+                try await library.prepareGrammar(forAccuracy: true) {
+                    progress((modelBytes + $0 * Double(ModelLibrary.grammarApproxSize)) / total)
+                }
+            }
+        } finish: { store in
+            if pleroma.setAccuracyEnabled(true) {
+                store.feedback = String(localized: "已开启中文优先，输入法将自动重新部署。")
+            }
+        }
+    }
+
+    func disableAccuracy(in pleroma: PleromaStore) {
+        guard !isBusy else { return }
+        error = nil
+        feedback = nil
+        if pleroma.setAccuracyEnabled(false) {
+            refresh()
+            feedback = String(localized: "已恢复原模型和排序设置，输入法将自动重新部署。")
         }
     }
 
@@ -257,6 +319,8 @@ final class ModelStore: ObservableObject {
             } catch {
                 if Task.isCancelled {
                     self?.feedback = String(localized: "已取消下载。")
+                } else if target == Self.accuracyTarget {
+                    self?.error = String(localized: "未能开启中文优先。\(error.localizedDescription)")
                 } else {
                     self?.error = String(localized: "\(title)下载失败。\(error.localizedDescription)")
                 }

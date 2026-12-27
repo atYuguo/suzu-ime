@@ -17,6 +17,7 @@ final class SettingsStore: ObservableObject {
     @Published var fields: [SettingField] = []
     @Published var values: [String: SettingValue] = [:]
     @Published var savedValues: [String: SettingValue] = [:]
+    @Published private(set) var accuracyValues: [String: SettingValue] = [:]
     @Published var statusText: String?
     @Published var errorText: String?
     @Published var shortcutErrorText: String?
@@ -206,8 +207,15 @@ final class SettingsStore: ObservableObject {
         }
     }
 
+    /// 中文优先只替换显示值，保留原偏好和未提交的草稿。
+    func setAccuracyValues(_ overrides: [String: SettingValue]) {
+        guard overrides != accuracyValues else { return }
+        accuracyValues = overrides
+        updateDirty()
+    }
+
     func value(for field: SettingField) -> SettingValue {
-        values[field.key] ?? field.defaultValue
+        accuracyValues[field.key] ?? values[field.key] ?? field.defaultValue
     }
 
     /// 依赖的设置不满足时置灰（值保留）：增强英文识别只在混输模式为“大小写”时生效
@@ -234,7 +242,7 @@ final class SettingsStore: ObservableObject {
     }
 
     private func setValue(_ value: SettingValue, for field: SettingField) {
-        guard self.value(for: field) != value else { return }
+        guard accuracyValues[field.key] == nil, self.value(for: field) != value else { return }
         if field.isSafe {
             // 输入功能逐项写入，避免一并提交“AI 与排序”页的草稿。
             let drafts = draftKeys()
@@ -281,7 +289,7 @@ final class SettingsStore: ObservableObject {
     }
 
     func resetToDefaults() {
-        for f in fields where !f.isSafe && f.type != .key {
+        for f in fields where !f.isSafe && f.type != .key && accuracyValues[f.key] == nil {
             values[f.key] = f.defaultValue
         }
         updateDirty()
@@ -321,7 +329,7 @@ final class SettingsStore: ObservableObject {
         errorText = nil
         statusText = nil
         var changes: [String: SettingValue?] = [:]
-        for f in fields where !f.isSafe && f.type != .key {
+        for f in fields where !f.isSafe && f.type != .key && accuracyValues[f.key] == nil {
             let cur = value(for: f)
             if savedValues[f.key] != cur {
                 // 恢复到默认值时也显式写入，以覆盖上次部署编译进 build 方案的旧值，无需重新部署。
@@ -332,8 +340,9 @@ final class SettingsStore: ObservableObject {
             if !changes.isEmpty {
                 try SettingsBridge.writeChanges(userDataDir: userDataDir, changes: changes)
             }
-            savedValues = values
-            syncSavedValues(keepingDrafts: [])
+            let pending = draftKeys().intersection(accuracyValues.keys)
+            for key in changes.keys { savedValues[key] = values[key] }
+            syncSavedValues(keepingDrafts: pending)
             updateDirty()
             notifyFeatureChange(false)
             statusText = String(localized: "已保存，立即生效")
@@ -584,7 +593,7 @@ final class SettingsStore: ObservableObject {
     }
 
     private func updateDirty() {
-        isDirty = values != savedValues
+        isDirty = !draftKeys().isSubset(of: accuracyValues.keys)
         if isDirty { statusText = nil }
     }
 }
