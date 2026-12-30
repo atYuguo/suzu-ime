@@ -7,10 +7,10 @@
 在仓库根目录运行以下命令。安装包不含下载脚本。此命令禁止 APT 下载，首次安装时须先准备好系统依赖。
 
 ```sh
-sudo apt install --no-download ./tmp/linux-build/fcitx5-suzu_2.3.0.1+local12_amd64.deb
+sudo apt install --no-download ./tmp/linux-build/fcitx5-suzu_2.3.0.5+local13_amd64.deb
 ```
 
-1. 安装或升级到 local12 后，请重启 Fcitx 5 或重新登录，以加载新版插件和推理进程。首次安装时，在「Fcitx 5 配置」里添加 **Suzu 拼音（Hardened）**。已添加的用户无需重复操作。
+1. 安装或升级到 local13 后，请重启 Fcitx 5 或重新登录，以加载新版插件和推理进程。首次安装时，在「Fcitx 5 配置」里添加 **Suzu 拼音（Hardened）**。已添加的用户无需重复操作。
 2. 切换到 Suzu，等「正在部署词库」提示消失。部署期间按键交给应用。输入 `nihao`，空格选首项，数字或鼠标选其他项，Page Up / Page Down 翻页。退格逐字母删除，Esc 取消组字，主键盘和小键盘回车直接上屏原始英文。
 3. 在 GNOME 搜索 **Suzu 设置**，或执行 `suzu-settings`。左上角可按功能或参数名筛选页面。
 
@@ -42,6 +42,16 @@ sudo apt install --no-download ./tmp/linux-build/fcitx5-suzu_2.3.0.1+local12_amd
 重启后扩展未启用、没有有效的光标位置、桌面不兼容或自绘进程没有及时响应时，Suzu 使用 Fcitx 候选窗。关闭「Suzu 自绘候选窗」也能立即恢复 Fcitx 显示。只有单独确认「应用配色」才会改变 Fcitx 经典界面及其他使用该界面的输入法。字体回退、系统阴影和桌面缩放由 Linux 实现，与 Windows/macOS 有细微区别。
 
 ## 使用模型
+
+### 中文优先（QA5）
+
+在 **Suzu 设置 → 模型 → 推荐方案** 打开 **中文优先**。该方案默认关闭，适合通常能按准拼音的用户。启用后使用 PG100 单模型和万象 LTS，关闭误触纠错，调整首位门控和前缀稳定性，整句和长句候选上限各为 5。白霜仍可生成最多 16 条整句供排序。模糊音候选跨页合计默认上限为 2，可在「方寸绘境」单独调整。
+
+已有模型会在本地校验。缺少文件时会列出要下载的模型和大小，两者都缺时约 482 MB。确认下载并授权联网后才会访问下载源。也可先在本页分别导入模型，再离线开启。现有万象文件若与名录不符会保留，需先备份并更换。切换后重新激活 Suzu，等待自动部署完成。
+
+启用期间，「输入功能」「AI 与排序」「方寸绘境」显示方案接管的实际值，恢复默认会跳过这些项。关闭中文优先可恢复原有单模型或双模型、万象开关和排序参数。已下载的文件保留。开关只在本机生效，设置备份仍使用原参数。若原先关闭了本地 AI，方案只会临时开启候选排序，光标回读和换词仍然关闭。
+
+### 手动选择模型
 
 1. 在「模型」页点击 PG200 旁的「下载」。首次联网会单独询问，取消后不发起请求。也可点击文件夹按钮，依次选择本地权重和配套词表。
 2. 完成后点击「使用」选择单模型并开启本地 AI。首批候选可能在模型加载期间使用普通拼音排序。在「AI 与排序」调整重排范围、首选门控和个人习惯参数。
@@ -115,10 +125,17 @@ cmake -G Ninja -S linux -B tmp/linux-build -DCMAKE_BUILD_TYPE=Release \
 cmake --build tmp/linux-build --parallel 3
 ctest --test-dir tmp/linux-build --output-on-failure
 (cd tmp/linux-build && cpack -G DEB)
-python3 -I linux/tests/package.py tmp/linux-build/fcitx5-suzu_2.3.0.1+local12_amd64.deb
-python3 -I linux/tests/shell.py tmp/linux-build/fcitx5-suzu_2.3.0.1+local12_amd64.deb
+python3 -I linux/tests/package.py tmp/linux-build/fcitx5-suzu_2.3.0.5+local13_amd64.deb
+python3 -I linux/tests/shell.py tmp/linux-build/fcitx5-suzu_2.3.0.5+local13_amd64.deb
 DESTDIR="$PWD/tmp/linux-stage" cmake --install tmp/linux-build
 python3 -I linux/tests/lan.py tmp/linux-stage/usr/lib/x86_64-linux-gnu/fcitx5/suzu
+```
+
+如果本地已安装 PG100、PG200、配套词表和万象 LTS，还可以在临时目录运行以下离线测试，验证同一推理进程从双模型切到 QA5 再恢复。测试只复制指定模型文件。
+
+```sh
+python3 -I -B linux/tests/qa5.py tmp/linux-stage/usr/lib/x86_64-linux-gnu/fcitx5/suzu \
+  "${XDG_DATA_HOME:-$HOME/.local/share}/suzu-fcitx5"
 ```
 
 构建核对 llama.cpp 提交、方案提交和词库摘要。CTest 包含离线渲染、匿名通道、动态素材、主题包、画廊授权、离线下载模拟、签名、备份、单模型、双模型长句输入与异步补刷、快速空格选词、回读、光标换词、敏感输入、旧索引升级和多整句候选测试。安装包测试在临时 HOME 和独立 D-Bus 中启动系统 Fcitx 5。安装了 gtk4-broadwayd 时也检查 GTK 各页。可选的 `shell.py` 要求 GNOME Shell 50，在独立的无头 Wayland 和临时 HOME 验证扩展、鼠标、滚轮、动态主题、敏感框与回退，不操作当前桌面。局域网测试单独运行，只在 127.0.0.1 使用两个临时端口。

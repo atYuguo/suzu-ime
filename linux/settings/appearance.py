@@ -227,7 +227,8 @@ class Editor:
             self.offsets = None
 
     def state(self):
-        return sample(self.win.front, int(self.size.get_value()), self.selection)
+        front = dict(self.win.front, LocalAI=True) if self.win.accuracy else self.win.front
+        return sample(front, int(self.size.get_value()), self.selection)
 
     def refresh(self, *_):
         if not self.draft:

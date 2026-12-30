@@ -392,6 +392,8 @@ SUZU_CORE_API SuzuStatus suzu_pleroma_library_json(const char *user_data_dir, ch
  * "accuracy_preset"、"accuracy_values" 和 "restore_ids"（可选，本机方案、接管的排序参数及关闭后恢复的模型），
  * "load"（实际要加载的模型 {fused, model, vocab, model_b, vocab_b, weight_a, schedule}，关闭或文件不全时为 null）} */
 SUZU_CORE_API SuzuStatus suzu_pleroma_read_json(const char *user_data_dir, char **out_json);
+/* 仅读取本机方案开关，不扫描模型库，供前端在创建输入会话前查询。 */
+SUZU_CORE_API bool suzu_pleroma_accuracy_active(const char *user_data_dir);
 /* 写选择：changes_json 为 {"enabled": bool, "id_a": id, "id_b": id, "weight_a": 0~1, "schedule": 0~2} 的任意子集。
  * 支持 suzu_accuracy:/patch? 的客户端还可单独传 {"accuracy_preset":"qa5"} 或 {"accuracy_preset":""}
  * 开关 PG100 与万象的本机方案。切换后需重新部署，原模型选择与用户设置保持不变。

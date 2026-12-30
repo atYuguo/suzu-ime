@@ -1,7 +1,28 @@
 """Minimal one-layer, zero-weight GPT-2 GGUF, for offline load/inference tests only."""
+from contextlib import contextmanager
 from hashlib import sha256
+import json
 from math import prod
 from struct import pack
+from unittest.mock import patch
+
+
+@contextmanager
+def qa5_assets(b):
+    """Use the packaged names and real verifier with small, temporary files."""
+    from backend import GRAMMAR
+    weights, vocab, gram = b"PG100 fixture", b"tiny vocab", b"tiny grammar"
+    library, catalog = b.data / "pleroma.json", b.data / "models.json"
+    for src, dst in ((b.library, library), (b.catalog, catalog)):
+        data = json.loads(src.read_text())
+        model = next(m for m in data["models"] if m["id"].lower() == "pg100")
+        model.update(size=len(weights), sha256=sha256(weights).hexdigest(),
+                     vocab_size=len(vocab), vocab_sha256=sha256(vocab).hexdigest())
+        dst.write_text(json.dumps(data, ensure_ascii=False))
+    with (patch.object(b, "library", library), patch.object(b, "catalog", catalog),
+          patch.object(b, "p_args", (b.data, library, b.models)),
+          patch.dict(GRAMMAR, size=len(gram), sha256=sha256(gram).hexdigest())):
+        yield weights, vocab, gram
 
 
 def make_model(directory):

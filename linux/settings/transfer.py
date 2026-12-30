@@ -199,13 +199,13 @@ class Transfer:
                 self.check()
         raise ValueError("下载未完成或文件校验失败，可切换线路后继续下载。")
 
-    def install(self, m):
+    def install(self, m, *, for_qa5=False):
         total = m["size"] + m.get("vocab_size", 0)
         w = self.file(m, "", m["file"], total, 0)
         v = self.file(m, "vocab_", m["vocab_remote"], total, m["size"]) if "vocab_size" in m else None
         self.check()
         self.progress("校验并安装 " + m["title"], 1)
-        self.backend.install(m, w, v)
+        self.backend.install(m, w, v, for_qa5=for_qa5)
         w.unlink(missing_ok=True)
         if v:
             v.unlink(missing_ok=True)

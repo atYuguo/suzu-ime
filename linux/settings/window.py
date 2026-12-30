@@ -9,7 +9,7 @@ from appearance import Appearance
 
 PAGES = (
     ("features", "输入功能", "input-keyboard-symbolic", "全拼 双拼 简繁体 模糊音 表情 标点"),
-    ("models", "模型", "folder-download-symbolic", "下载 导入 组合 PG200 PG100 Pleroma 万象"),
+    ("models", "模型", "folder-download-symbolic", "推荐方案 中文优先 QA5 下载 导入 组合 PG200 PG100 Pleroma 万象"),
     ("ranking", "AI 与排序", "view-sort-descending-symbolic", "重排 分数 习惯 回读 光标换词 上下文 隐私"),
     ("shortcuts", "快捷键", "preferences-desktop-keyboard-shortcuts-symbolic", "热键"),
     ("dicts", "词库", "accessories-dictionary-symbolic", "白霜 附加词库 萌娘百科 口语句式 moegirl colloquial SCEL 拼音 导入"),
@@ -173,15 +173,20 @@ class Window(Adw.ApplicationWindow, Controls, ModelPages, DataPages, Appearance)
             row(g, "请升级并重启 Fcitx 5" if self.front else "无法连接 Fcitx 5",
                 "本机文件仍可管理。前端设置需要已启动的新版 Suzu 插件。",
                 button("重试", lambda: self.show_page(self.current)))
-        self.guard(lambda: getattr(self, tag + "_page")())
+        def load():
+            self.accuracy = self.b.qa5_values() if tag in ("features", "ranking", "appearance") else {}
+            getattr(self, tag + "_page")()
+        self.guard(load)
 
     def fields_for_page(self):
         fields = [f for f in self.fields if section(f) == self.current]
         values = self.b.read()
+        values.update(self.accuracy)
+        defaults = {f["key"]: None for f in fields if f["key"] not in self.accuracy}
         groups = {}
 
         def reset():
-            self.b.save({f["key"]: None for f in fields})
+            self.b.save(defaults)
             self.notify_core()
             self.show_page(self.current)
 
@@ -200,7 +205,7 @@ class Window(Adw.ApplicationWindow, Controls, ModelPages, DataPages, Appearance)
                 self.guard(apply, True)
             kind = f["type"]
             if kind == "bool":
-                toggle(group, title, value, changed, info)
+                w = toggle(group, title, value, changed, info)
             elif kind == "choice":
                 w = combo(group, title, f["options"], value, changed, info)
                 if f.get("option_help"):
@@ -208,14 +213,17 @@ class Window(Adw.ApplicationWindow, Controls, ModelPages, DataPages, Appearance)
                     w.connect("notify::selected", lambda w, _, opts=f["option_help"]:
                               w.set_subtitle(opts[w.get_selected()]))
             elif kind == "key":
-                entry = Adw.EntryRow(title=title, text=value, show_apply_button=True, use_markup=False)
-                entry.set_tooltip_text(info)
-                entry.connect("apply", lambda w, cb=changed: cb(w.get_text().strip()))
-                group.add(entry)
+                w = Adw.EntryRow(title=title, text=value, show_apply_button=True, use_markup=False)
+                w.set_tooltip_text(info)
+                w.connect("apply", lambda w, cb=changed: cb(w.get_text().strip()))
+                group.add(w)
             else:
-                spin(group, title, value, f["min"], f["max"], f["step"], info,
-                     lambda v, cb=changed, as_int=kind == "int": cb(int(v) if as_int else v))
-        row(self.group(), "恢复核心参数", f"仅恢复本页的 {len(fields)} 个输入核心设置",
+                w = spin(group, title, value, f["min"], f["max"], f["step"], info,
+                         lambda v, cb=changed, as_int=kind == "int": cb(int(v) if as_int else v))
+            if key in self.accuracy:
+                w.set_sensitive(False)
+                w.set_subtitle("由「中文优先」管理 · " + info)
+        row(self.group(), "恢复核心参数", f"仅恢复本页的 {len(defaults)} 个可编辑核心设置",
             button("恢复默认", lambda: self.ask("恢复本页核心参数？", "其他页面和已安装的模型会保留。", "恢复", reset)))
 
     def features_page(self):
@@ -227,13 +235,16 @@ class Window(Adw.ApplicationWindow, Controls, ModelPages, DataPages, Appearance)
 
     def ranking_page(self):
         g = self.group("本地推理", "调整参数会影响候选顺序和响应速度。没有模型时仍可使用白霜拼音。")
-        ai = self.frontend(g, "LocalAI", "本地 AI 重排")
+        ai = self.local_ai_row(g)
         row(g, "模型与组合权重", "", button("管理模型", lambda: self.show_page("models")))
         self.context_controls(ai)
         self.fields_for_page()
 
     def context_controls(self, ai):
-        group = self.group("光标与上文", "需启用本地 AI，并由应用向 Fcitx 提供文字。密码、敏感和终端输入框不读取。")
+        detail = "需启用本地 AI，并由应用向 Fcitx 提供文字。密码、敏感和终端输入框不读取。"
+        if self.accuracy and not self.front.get("LocalAI"):
+            detail = "中文优先仅临时开启排序。回读和换词需先关闭方案并单独开启本地 AI。"
+        group = self.group("光标与上文", detail)
 
         def change(key, active):
             def save():
@@ -263,8 +274,9 @@ class Window(Adw.ApplicationWindow, Controls, ModelPages, DataPages, Appearance)
                       lambda v: change("CursorSwap", v), "在汉字前停顿或按 Ctrl+Alt+. 查看同音词，按 Esc 取消。")
 
         def sensitivity(*_):
-            read.set_sensitive("ReadContext" in self.front and (ai.get_active() or read.get_active()))
-            swap.set_sensitive("CursorSwap" in self.front and (swap.get_active() or (ai.get_active() and read.get_active())))
+            enabled = self.front.get("LocalAI", False)
+            read.set_sensitive("ReadContext" in self.front and (enabled or read.get_active()))
+            swap.set_sensitive("CursorSwap" in self.front and (swap.get_active() or (enabled and read.get_active())))
 
         ai.connect("notify::active", sensitivity)
         sensitivity()
@@ -309,7 +321,7 @@ class Window(Adw.ApplicationWindow, Controls, ModelPages, DataPages, Appearance)
     def about_page(self):
         g = self.group()
         status = Adw.StatusPage(title="Suzu 拼音", icon_name="fcitx-suzu",
-                                description="Hardened 2.3.0.1+local12  ·  Fcitx 5\nLinux x86_64")
+                                description="Hardened 2.3.0.5+local13  ·  Fcitx 5\nLinux x86_64")
         g.add(status)
         g = self.group("版本与许可")
         row(g, "Suzu IME", "GPL-3.0  ·  本机构建，通过本地 DEB 升级", button("检查版本", self.check_version))

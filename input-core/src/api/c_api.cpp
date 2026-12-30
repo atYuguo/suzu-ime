@@ -197,7 +197,7 @@ extern "C" SuzuStatus suzu_core_create(const SuzuCoreConfig * config, SuzuCore *
         core->state_dir, std::string(SUZU_CORE_VERSION_STRING) + "-" + SUZU_GIT_COMMIT_STRING, ai_available,
         policy, std::move(hooks));
     core->breaker->start();  // 状态目录不可写时熔断只在本进程内有效，不影响创建
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(SUZU_FCITX5)
     core->breaker->set_preset_active(suzu::input::pleroma::accuracy_active(core->user_data_dir));
 #endif
 #if defined(SUZU_HAS_AI)
@@ -248,7 +248,7 @@ extern "C" void suzu_core_mark_planned_exit(SuzuCore * core) {
 
 extern "C" SuzuStatus suzu_core_deploy(SuzuCore * core, bool full_check) {
     if (!core) return SUZU_E_INVALID_ARGUMENT;
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(SUZU_FCITX5)
     core->breaker->set_preset_active(suzu::input::pleroma::accuracy_active(core->user_data_dir));
 #endif
     return suzu::input::rime_core_deploy(core->rime.get(), full_check);
@@ -575,6 +575,14 @@ extern "C" SuzuStatus suzu_pleroma_library_json(const char * user_data_dir, char
         return st;
     } catch (...) {
         return SUZU_E_INTERNAL;
+    }
+}
+
+extern "C" bool suzu_pleroma_accuracy_active(const char * user_data_dir) {
+    try {
+        return user_data_dir && suzu::input::pleroma::accuracy_active(user_data_dir);
+    } catch (...) {
+        return false;
     }
 }
 

@@ -93,6 +93,43 @@ class ModelPages:
         except GLib.Error:
             self.toast("已保存模型选择，请启动 Fcitx 5 并开启本地 AI 重排")
 
+    def change_qa5(self, enabled, pg):
+        def done(_):
+            self.notify_core()
+            self.toast(("已开启中文优先" if enabled else "已恢复原模型和排序设置") + "，下次激活 Suzu 时重新部署")
+
+        missing = []
+        if enabled:
+            if not pg:
+                raise ValueError("模型名录中缺少 PG100，请检查安装包。")
+            if not pg["available"]:
+                missing.append(pg)
+            if not self.b.grammar.exists() and not self.b.grammar.is_symlink():
+                missing.append(GRAMMAR)
+        if not missing:
+            self.run("校验中文优先模型" if enabled else "恢复原设置", lambda: self.b.set_qa5(enabled), done)
+            return
+
+        def prepare(transfer):
+            for m in missing:
+                transfer.install(m, for_qa5=True)
+            transfer.check()
+            self.b.set_qa5(True, transfer.check)
+
+        names = "、".join(m["title"] for m in missing)
+        mb = sum(m["size"] + m.get("vocab_size", 0) for m in missing) / 1e6
+        reason = f"下载 {names}，约 {mb:.1f} MB。校验通过后自动启用并重新部署。"
+        self.ask("下载缺少的模型并开启中文优先？", reason, "继续",
+                 lambda: self.authorized(reason, lambda: self.run("下载中文优先模型", prepare, done, network=True)),
+                 reject=lambda: self.show_page(self.current))
+
+    def local_ai_row(self, group, detail=""):
+        if not self.accuracy:
+            return self.frontend(group, "LocalAI", "本地 AI 重排", detail)
+        ai = toggle(group, "本地 AI 重排", True, None, "由「中文优先」管理，关闭方案后恢复原设置")
+        ai.set_sensitive(False)
+        return ai
+
     def import_model(self, m):
         def install(w, v=None):
             def done(_):
@@ -105,12 +142,18 @@ class ModelPages:
 
     def models_page(self):
         models, presets, selected = self.b.inventory()
+        self.accuracy = selected.get("accuracy_values", {})
+        qa5 = selected.get("accuracy_preset") == "qa5"
+        g = self.group("推荐方案", "适合通常能按准拼音的用户。关闭后恢复原模型、语法开关和排序参数，保留下载的文件。")
+        toggle(g, "中文优先", qa5, lambda v: self.guard(lambda: self.change_qa5(v, models.get("pg100")), True),
+               "QA5 · 使用 PG100 和万象 LTS，调整中文候选排序并关闭误触纠错")
         fused = selected["enabled"] and selected["mode"] == "fused"
         current = [selected["id_a"], selected["id_b"]] if fused else [
             selected["id_single"] if selected["enabled"] else selected["base"]]
         active = " + ".join(models[mid]["title"] for mid in current if mid in models)
-        g = self.group("推理方式", "在本机 CPU 运行。首次使用可先下载 PG200，再点击「使用」。")
-        self.frontend(g, "LocalAI", "本地 AI 重排", active or "尚未选择模型")
+        detail = "关闭中文优先后可切换其他模型或组合。" if qa5 else "首次使用可先下载 PG200，再点击「使用」。"
+        g = self.group("推理方式", "在本机 CPU 运行。" + detail)
+        self.local_ai_row(g, active or "尚未选择模型")
         if active:
             row(g, "组合推理" if fused else "单模型", active + ("  ·  A 占 %.0f%%" % (selected["weight_a"]*100)
                                                              if fused else ""))
@@ -118,6 +161,7 @@ class ModelPages:
         ids = list(models)
         names = [k.upper() if k.startswith("pg") else k.title() for k in ids]
         card = box(True, 8)
+        card.set_sensitive(not qa5)
         card.add_css_class("syzygy")
         card.add_css_class("card")
         g.add(card)
@@ -215,28 +259,31 @@ class ModelPages:
                 g = self.group("Suzu 通用模型", "下载或导入时同时校验权重和词表。")
             elif mid == "sophia":
                 g = self.group("Pleroma 模型库", "每个模型都可以单独使用，也可以加入下方的双模型组合。")
-            self.model_row(g, m, m["available"], mid in current)
+            self.model_row(g, m, m["available"], mid in current,
+                           qa5 and (mid == selected["base"] or mid in selected["restore_ids"]))
 
         g = self.group("语法模型", "万象 LTS 由本地 Rime Octagram 加载，可独立于 AI 排序使用。")
         installed = self.b.grammar.is_file()
-        self.model_row(g, GRAMMAR, installed, False)
+        self.model_row(g, GRAMMAR, installed, qa5)
         if installed:
             def change(v):
                 self.b.enable_grammar(v)
                 self.notify_core()
-            toggle(g, "上下文语法建议", not self.b.patch.exists(),
-                   lambda v: self.guard(lambda: change(v), True), "修改后重新部署输入方案")
+            grammar = toggle(g, "上下文语法建议", qa5 or not self.b.patch.exists(),
+                             lambda v: self.guard(lambda: change(v), True),
+                             "由「中文优先」管理" if qa5 else "修改后重新部署输入方案")
+            grammar.set_sensitive(not qa5)
 
-    def model_row(self, group, m, available, active):
+    def model_row(self, group, m, available, active, restore=False):
         mid = m["id"]
         info = m.get("note", "中文语法建议") + f"  ·  {m['size']/1e6:.1f} MB"
         buttons = []
         if available:
-            info += "  ·  已选中" if active else "  ·  已安装"
-            if mid != "wanxiang":
+            info += "  ·  已选中" if active else ("  ·  为原设置保留" if restore else "  ·  已安装")
+            if mid != "wanxiang" and not self.accuracy:
                 buttons.append(button("使用", lambda: self.run("切换模型", lambda: self.b.select(mid),
                                                              lambda _: self.enabled()), "suggested-action"))
-            if not active:
+            if not active and not restore:
                 def remove():
                     self.b.remove(mid)
                     self.notify_core()
@@ -247,7 +294,8 @@ class ModelPages:
             part = self.b.parts / (m["sha256"] + ".part")
             buttons.append(button("继续下载" if part.exists() else "下载",
                                   lambda: self.download([m]), "suggested-action" if mid == "pg200" else None))
-        buttons.append(button("导入本地文件", lambda: self.import_model(m), "flat", "document-open-symbolic"))
+        if not self.accuracy or not (active or restore):
+            buttons.append(button("导入本地文件", lambda: self.import_model(m), "flat", "document-open-symbolic"))
         r = row(group, m["title"], info, *buttons)
         r.set_tooltip_text(m["file"] + "\nSHA-256  " + m["sha256"])
 

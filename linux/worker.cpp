@@ -122,6 +122,10 @@ int importModel(const char *id, const char *weights, const char *vocab) {
         std::cerr << "请检查模型、词表和用户目录的路径与权限。\n";
         return 1;
     }
+    if (suzu_pleroma_accuracy_active(data.c_str())) {
+        std::cerr << "请先在 Suzu 设置的「模型」页关闭中文优先，再切换模型。\n";
+        return 1;
+    }
     const auto models = data / "models";
     fs::create_directories(models);
     const auto catalog = fs::read_symlink("/proc/self/exe").parent_path() / "models.json";
@@ -173,7 +177,9 @@ struct Worker {
     }
 
     bool activate(const Request &q) {
-        const bool ai = q.value & localAI;
+        // QA5 temporarily enables ranking only. Keep the original permission
+        // mask for reading surrounding text and replacing words.
+        const bool ai = (q.value & localAI) || suzu_pleroma_accuracy_active(".");
         if (suzu_core_reload_settings(core) != SUZU_OK ||
             suzu_core_ai_set_enabled(core, ai) != SUZU_OK ||
             suzu_session_create(core, &session) != SUZU_OK) return false;

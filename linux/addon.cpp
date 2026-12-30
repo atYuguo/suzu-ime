@@ -118,7 +118,7 @@ class Engine final : public InputMethodEngine {
 public:
     explicit Engine(Instance &instance) : client_(instance.eventLoop(), helperPath("suzu-worker"), [this](int32_t token) {
             auto *ic = current_.get();
-            if (ready_ && composing_ && ic && ic->hasFocus() && !restricted(ic->capabilityFlags()) && *config_.ai)
+            if (ready_ && composing_ && ic && ic->hasFocus() && !restricted(ic->capabilityFlags()) && sessionAI_)
                 perform(ic, {Op::Refresh, token});
         }, [this](const SwapReply &reply) { swap_.receive(reply); }),
         swap_(instance.eventLoop(), [this](const SwapRequest &request) { return client_.sendSwap(request); },
@@ -390,7 +390,7 @@ private:
     }
 
     const char *badge(const Response &r) const {
-        if (!r.count || !*config_.ai || !*config_.badge) return "";
+        if (!r.count || !*config_.badge || (!*config_.ai && r.ai == SUZU_AI_DISABLED)) return "";
         if (r.ai == SUZU_AI_READY) return "本地 AI";
         if (r.ai == SUZU_AI_LOADING) return "本地模型加载中";
         return "本地 AI 未就绪，使用拼音候选";

@@ -1,5 +1,6 @@
 """Exercise the extracted DEB with the real Fcitx daemon and a private D-Bus."""
 from pathlib import Path
+import json
 import os
 import runpy
 import shutil
@@ -85,6 +86,71 @@ def window_test(settings):
             yield from tree(child)
             child = child.get_next_sibling()
 
+    def preference(title, kind=Adw.SwitchRow):
+        return next(w for w in tree(win.page) if isinstance(w, kind) and w.get_title() == title)
+
+    def switch_qa5(enabled):
+        preference("中文优先").set_active(enabled)
+        deadline = time.monotonic() + 10
+        while win.busy:
+            assert time.monotonic() < deadline
+            GLib.MainContext.default().iteration(False)
+            time.sleep(.01)
+        assert preference("中文优先").get_active() == enabled, errors
+        assert len(errors) == 1 and "重新部署" in errors.pop()
+        assert not any(settings["read_settings"]()[k] for k in ("LocalAI", "ReadContext", "CursorSwap"))
+
+    def test_qa5():
+        assert "qa5" in win.rows["models"].words and not preference("中文优先").get_active()
+        with patch.object(win, "ask") as ask:
+            preference("中文优先").set_active(True)
+            ask.assert_called_once()
+            assert "PG100" in ask.call_args.args[1] and "万象" in ask.call_args.args[1]
+            ask.call_args.kwargs["reject"]()
+            assert not preference("中文优先").get_active() and not win.busy
+        assets = runpy.run_path(str(Path(__file__).with_name("fixture.py")))["qa5_assets"]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(win, "b", settings["Backend"](
+                settings["resources"], Path(tmp))), assets(win.b) as (weights, vocab, gram):
+            pg = win.b.inventory()[0]["pg100"]
+            (win.b.models / pg["file"]).write_bytes(weights)
+            (win.b.models / "PG100.vocab.txt").write_bytes(vocab)
+            win.b.grammar.write_bytes(gram)
+            win.b.enable_grammar(False)
+            win.b.save({"llm_rerank/typo": True, "llm_rerank/unified/top_gate": 2.1})
+            win.show_page("models")
+            switch_qa5(True)
+            for title in ("上下文语法建议", "本地 AI 重排"):
+                assert preference(title).get_active() and not preference(title).get_sensitive()
+            win.show_page("features")
+            assert not preference("误触纠错").get_active() and not preference("误触纠错").get_sensitive()
+            win.show_page("ranking")
+            assert not preference("本地 AI 重排").get_sensitive() and not preference("读取光标前文").get_sensitive()
+            gate = preference("首位门控", Adw.SpinRow)
+            assert gate.get_value() == .3 and not gate.get_sensitive()
+            backup = Path(tmp) / "settings.json"
+            with patch.object(win, "toast"):
+                win.export(backup)
+            original = json.loads(backup.read_text())
+            assert original["settings"]["llm_rerank/unified/top_gate"] == 2.1
+            assert original["settings"]["llm_rerank/typo"] and not original["appearance"]["LocalAI"]
+            assert "accuracy_preset" not in original["settings"]
+            with patch.object(win, "ask") as ask:
+                reset = next(w for w in tree(win.page) if isinstance(w, Gtk.Button) and w.get_label() == "恢复默认")
+                reset.emit("clicked")
+                ask.call_args.args[3]()
+                assert win.b.read()["llm_rerank/unified/top_gate"] == 2.1
+            win.show_page("appearance")
+            limit = preference("整句候选上限", Adw.SpinRow)
+            assert limit.get_value() == 5 and not limit.get_sensitive()
+            assert preference("模糊音候选上限", Adw.SpinRow).get_sensitive()
+            win.show_page("models")
+            switch_qa5(False)
+            assert not preference("上下文语法建议").get_active()
+            assert not preference("本地 AI 重排").get_active() and preference("本地 AI 重排").get_sensitive()
+            assert win.b.read()["llm_rerank/typo"] and win.b.read()["llm_rerank/unified/top_gate"] == 2.1
+            assert not win.b.routes.exists()
+        win.show_page("models")
+
     errors = []
     win.toast = errors.append
     for tag in win.rows:
@@ -94,26 +160,25 @@ def window_test(settings):
         assert not errors, (tag, errors)
         if tag == "models":
             assert len(win.b.inventory()[0]) == 7
+            test_qa5()
         if tag == "ranking":
-            def toggle_item(title):
-                return next(w for w in tree(win.page) if isinstance(w, Adw.SwitchRow) and w.get_title() == title)
-            assert not toggle_item("读取光标前文").get_active()
-            assert not toggle_item("光标换词").get_sensitive()
-            toggle_item("本地 AI 重排").set_active(True)
+            assert not preference("读取光标前文").get_active()
+            assert not preference("光标换词").get_sensitive()
+            preference("本地 AI 重排").set_active(True)
             with patch.object(win, "ask") as ask:
-                toggle_item("读取光标前文").set_active(True)
+                preference("读取光标前文").set_active(True)
                 ask.assert_called_once()
                 ask.call_args.kwargs["reject"]()
                 assert not settings["read_settings"]()["ReadContext"]
-                toggle_item("读取光标前文").set_active(True)
+                preference("读取光标前文").set_active(True)
                 ask.call_args.args[3]()
                 assert settings["read_settings"]()["ReadContext"]
-                toggle_item("光标换词").set_active(True)
+                preference("光标换词").set_active(True)
                 ask.call_args.args[3]()
                 assert settings["read_settings"]()["CursorSwap"]
-            toggle_item("读取光标前文").set_active(False)
+            preference("读取光标前文").set_active(False)
             assert not settings["read_settings"]()["CursorSwap"]
-            toggle_item("本地 AI 重排").set_active(False)
+            preference("本地 AI 重排").set_active(False)
         if tag == "dicts":
             for title in ("萌娘百科", "口语句式"):
                 item, = (w for w in tree(win.page) if isinstance(w, Adw.ActionRow) and w.get_title() == title)

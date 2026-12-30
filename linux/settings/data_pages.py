@@ -276,6 +276,8 @@ class DataPages(Devices):
     def restore(self, path):
         values, items, front = read_backup(path, {f["key"] for f in self.fields}, self.front)
         def apply():
+            if "LocalAI" in front:
+                self.b.require_manual()
             self.b.save(values)
             if items is not None:
                 file = self.b.data / "emoji_custom.txt"

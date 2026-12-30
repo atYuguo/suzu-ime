@@ -85,7 +85,8 @@ def spin(group, title, value, start, end, step, description="", changed=None):
 
 def toggle(group, title, active, changed, description=""):
     w = Adw.SwitchRow(title=title, subtitle=description, active=active, use_markup=False)
-    w.connect("notify::active", lambda w, _: changed(w.get_active()))
+    if changed:
+        w.connect("notify::active", lambda w, _: changed(w.get_active()))
     group.add(w)
     return w
 

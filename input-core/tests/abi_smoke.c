@@ -33,6 +33,7 @@ int main(void) {
   CHECK(info.abi_version == SUZU_CORE_ABI_VERSION);
   CHECK(info.core_version != NULL && info.git_commit != NULL);
   CHECK(suzu_core_handshake(SUZU_CORE_ABI_VERSION + 1, NULL) == SUZU_E_ABI_MISMATCH);
+  CHECK(!suzu_pleroma_accuracy_active(NULL));
   printf("core %s (%s), librime %s, rime+lua %d, ai %d\n", info.core_version, info.git_commit,
          info.librime_version ? info.librime_version : "-", (int)info.has_rime, (int)info.has_ai);
 

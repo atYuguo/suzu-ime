@@ -5,13 +5,14 @@ from pathlib import Path
 from threading import Event
 import json
 import os
+import runpy
 import sys
 import tempfile
 import zipfile
 
 root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "linux/settings"))
-from backend import Backend, atomic, encode
+from backend import Backend, GRAMMAR, GRAMMAR_AUTO, GRAMMAR_OFF, atomic, encode
 from data_pages import mapping, read_backup, saved_rows, transferable
 from gallery import palette
 from transfer import Transfer, Cancelled, endpoint
@@ -30,6 +31,63 @@ def rejected(error, f):
     except error:
         return
     raise AssertionError("Operation should have been rejected")
+
+
+def test_qa5(b):
+    assets = runpy.run_path(str(Path(__file__).with_name("fixture.py")))["qa5_assets"]
+    with assets(b) as (weights, vocab, gram):
+        assert not b.qa5_active()
+        b.save({"llm_rerank/sentence_keep": 3, "llm_rerank/typo": True})
+        preset = b.data / "suzu_accuracy.yaml"
+        marker = b.data / ".deploy"
+        rejected(ValueError, lambda: b.set_qa5(True))
+        b.patch.write_bytes(GRAMMAR_AUTO + b"\n" + GRAMMAR_OFF.encode())
+        pg = b.inventory()[0]["pg100"]
+        transfer = Transfer(b, Event(), lambda *_: None)
+        transfer.open = lambda url, *_: Response(gram if url == GRAMMAR["url"] else
+                                                 vocab if url.endswith(pg["vocab_remote"]) else weights)
+        b.preferences(internet=True)
+        transfer.install(pg, for_qa5=True)
+        transfer.install(GRAMMAR, for_qa5=True)
+        assert b.patch.read_text() == GRAMMAR_OFF and not marker.exists()
+        assert not (b.data / "suzu_active_model.json").exists()
+        b.preferences(internet=False)
+        rejected(Cancelled, lambda: b.set_qa5(True, transfer.check))
+        for path in (b.grammar, b.models / pg["file"], b.models / "PG100.vocab.txt"):
+            valid = path.read_bytes()
+            path.write_bytes(b"!" * len(valid))
+            rejected(ValueError, lambda: b.set_qa5(True))
+            assert path.read_bytes() == b"!" * len(valid)
+            path.write_bytes(valid)
+        assert not preset.exists() and not marker.exists()
+        preset.write_text("# user data")
+        for enabled in (True, False):
+            rejected(ValueError, lambda: b.set_qa5(enabled))
+        assert preset.read_text() == "# user data"
+        preset.unlink()
+        b.set_qa5(True)
+        selection = b.selection()
+        assert b.qa5_active() and selection["accuracy_preset"] == "qa5" and marker.exists()
+        assert selection["id_single"] == "pg100" and not selection["load"]["fused"]
+        overrides = selection["accuracy_values"]
+        assert len(overrides) == 12 and overrides["llm_rerank/sentence_keep"] == 5
+        assert not overrides["llm_rerank/typo"] and overrides["llm_rerank/unified/top_gate"] == .3
+        assert b.read()["llm_rerank/sentence_keep"] == 3 and b.read()["llm_rerank/typo"]
+        for action in (lambda: b.enable_grammar(False), lambda: b.remove("wanxiang"),
+                       lambda: b.remove("pg100"), lambda: b.select("pg100"),
+                       lambda: b.save({"llm_rerank/sentence_keep": None})):
+            rejected(ValueError, action)
+        assert b.read()["llm_rerank/fuzzy_keep"] == 2
+        b.save({"llm_rerank/fuzzy_keep": 4})
+        marker.unlink()
+        b.set_qa5(False)
+        assert not b.qa5_active() and not preset.exists() and marker.exists()
+        assert b.read()["llm_rerank/sentence_keep"] == 3 and b.read()["llm_rerank/fuzzy_keep"] == 4
+        assert b.patch.read_text() == GRAMMAR_OFF and b.grammar.read_bytes() == gram
+        b.enable_grammar(True)
+        b.set_qa5(True)
+        b.set_qa5(False)
+        assert not b.patch.exists() and not b.network()["internet"]
 
 
 def test_addons(b):
@@ -171,4 +229,5 @@ os.umask(0o077)
 with tempfile.TemporaryDirectory() as d:
     test(Backend(Path(sys.argv[1]).resolve(), Path(d)))
     test_addons(Backend(Path(sys.argv[1]).resolve(), Path(d) / "addons"))
-print("Settings, offline policy, resume, cancellation, integrity, gallery, backups and dictionaries passed")
+    test_qa5(Backend(Path(sys.argv[1]).resolve(), Path(d) / "qa5"))
+print("Settings, QA5, offline policy, resume, cancellation, integrity, gallery, backups and dictionaries passed")

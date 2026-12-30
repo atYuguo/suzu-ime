@@ -276,7 +276,7 @@ Suzu for Windows 是基于 TSF 框架开发的原生输入法，内置 Rime 输�
 
 ## 桌面版安全加固
 
-[Linux Fcitx 5 开发版](linux/README.md#数据和联网)默认关闭互联网、在线画廊、未签名外观和局域网同步。读取光标前文与光标换词也默认关闭，可在「AI 与排序」中分别授权。GNOME Shell 50 / Wayland 下可在「方寸绘境」启用 Suzu 自绘候选窗，内置三套签名外观可离线使用。
+[Linux Fcitx 5 开发版](linux/README.md#数据和联网)默认关闭互联网、在线画廊、未签名外观和局域网同步。可在「模型 → 推荐方案」一键启用或关闭[中文优先（QA5）](linux/README.md#中文优先qa5)。读取光标前文与光标换词也默认关闭，可在「AI 与排序」中分别授权。GNOME Shell 50 / Wayland 下可在「方寸绘境」启用 Suzu 自绘候选窗，内置三套签名外观可离线使用。
 
 `Hardened` 分支基于[上游 Suzu IME v2.3.0](https://github.com/1zumiii/suzu-ime/commit/22c6934d6890f1890fc3f4c0a5c7e72b09a1f805)。[本版说明](docs/hardened-release.md#hardened-v2305)介绍了 Windows 新增的中文优先方案。以下改动适用于 macOS 和 Windows 桌面版。上游 Android 安装包不包含这些设置。
 
