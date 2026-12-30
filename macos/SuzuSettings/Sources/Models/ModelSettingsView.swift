@@ -19,9 +19,127 @@ struct ModelSettingsView: View {
     @ObservedObject var pleroma: PleromaStore
     @State private var showsManager = false
     @State private var pendingDownload: PendingDownload?
+    @State private var pendingAccuracy: ModelStore.AccuracyPlan?
 
     var body: some View {
         SettingsForm {
+            Section {
+                Toggle("中文优先", isOn: Binding(
+                    get: { pleroma.accuracyEnabled },
+                    set: { setAccuracy($0) }
+                ))
+                .toggleStyle(.switch)
+                .disabled(store.isBusy)
+                if let title = store.progressTitle(for: ModelStore.accuracyTarget) {
+                    ModelProgressView(store: store, title: title, stopsDownload: true)
+                }
+            } header: {
+                Text("推荐方案")
+            } footer: {
+                Text("搭配 PG100 和万象 LTS，兼顾词组、短句和长句。适合很少按错键的用户。开启后会关闭误触纠错，整句和长句最多各保留 5 个候选。关闭后恢复原设置。")
+            }
+            if pleroma.accuracyEnabled {
+                activeAccuracy
+            } else {
+                manualSettings
+            }
+            Section {
+                Button {
+                    showsManager = true
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "list.bullet.rectangle")
+                            .foregroundStyle(Color.accentColor)
+                            .frame(width: 20)
+                        Text("管理已下载的模型")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(store.isBusy)
+            } header: {
+                Text("存储")
+            }
+        }
+        .onAppear {
+            store.refresh()
+            pleroma.startWatching()
+        }
+        .onDisappear { pleroma.stopWatching() }
+        .onChange(of: store.cached) { _, _ in pleroma.refresh() }
+        .onChange(of: store.isBusy) { _, busy in
+            if !busy { pleroma.refresh() }
+        }
+        .sheet(isPresented: $showsManager) {
+            ModelManagerSheet(store: store, pleroma: pleroma) { showsManager = false }
+        }
+        .alert("下载并开启中文优先？", isPresented: Binding(
+            get: { pendingAccuracy != nil },
+            set: { if !$0 { pendingAccuracy = nil } }
+        ), presenting: pendingAccuracy) { plan in
+            Button("下载并开启") { store.enableAccuracy(plan, in: pleroma) }
+            Button("取消", role: .cancel) {}
+        } message: { plan in
+            let titles = [plan.pg100.available ? nil : "PG100", plan.needsGrammar ? "万象 LTS" : nil]
+                .compactMap { $0 }.joined(separator: "、")
+            let size = ByteCountFormatter.string(fromByteCount: plan.downloadBytes, countStyle: .file)
+            Text("需要下载 \(titles)（约 \(size)）。校验通过后会自动启用并重新部署。")
+        }
+        .alert("下载并使用模型？", isPresented: Binding(
+            get: { pendingDownload != nil },
+            set: { if !$0 { pendingDownload = nil } }
+        ), presenting: pendingDownload) { pending in
+            Button("下载并使用") {
+                store.downloadForCombination(pending.models, in: pleroma, use: pending.combination)
+            }
+            Button("取消", role: .cancel) {}
+        } message: { pending in
+            let titles = pending.models.map(\.pickerTitle).joined(separator: "、")
+            let bytes = pending.models.reduce(0) { $0 + $1.size + $1.vocab_size }
+            let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+            Text("需要下载 \(titles)（约 \(size)）。下载完成后自动切换。")
+        }
+    }
+
+    private func setAccuracy(_ enabled: Bool) {
+        if !enabled {
+            store.disableAccuracy(in: pleroma)
+        } else if let plan = store.accuracyPlan(in: pleroma) {
+            if plan.downloadBytes > 0 { pendingAccuracy = plan }
+            else { store.enableAccuracy(plan, in: pleroma) }
+        }
+    }
+
+    private var activeAccuracy: some View {
+        Section {
+            ModelSummaryRow(symbol: "cpu", title: "Suzu-UER12-PG100", value: pleroma.statusText,
+                            active: pleroma.statusOK)
+            ModelSummaryRow(symbol: "text.book.closed", title: String(localized: "万象 LTS 简体中文"),
+                            value: store.grammarInstalled ? String(localized: "已启用") : String(localized: "未下载"),
+                            active: store.grammarInstalled)
+            if !store.grammarInstalled || !pleroma.availableModels.contains(where: { $0.id == "pg100" }) {
+                Label("模型文件缺失，请关闭后重新开启中文优先以补齐文件。", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.red)
+            }
+            ModelStatusMessage(store: store)
+            if let error = pleroma.error {
+                Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+            }
+        } header: {
+            Text("当前方案")
+        } footer: {
+            Text("如需手动切换模型或调整方案中的排序参数，请先关闭中文优先。")
+        }
+    }
+
+    @ViewBuilder
+    private var manualSettings: some View {
+        Group {
             Section {
                 Toggle("启用 AI 排序", isOn: Binding(get: { aiEnabled }, set: { setAI($0) }))
                     .disabled(store.isBusy)
@@ -76,53 +194,6 @@ struct ModelSettingsView: View {
             } footer: {
                 Text("改善整句组词效果，可与任意 AI 推理模式同时使用。")
             }
-            Section {
-                Button {
-                    showsManager = true
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "list.bullet.rectangle")
-                            .foregroundStyle(Color.accentColor)
-                            .frame(width: 20)
-                        Text("管理已下载的模型")
-                            .foregroundStyle(.primary)
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            } header: {
-                Text("存储")
-            }
-        }
-        .onAppear {
-            store.refresh()
-            pleroma.startWatching()
-        }
-        .onDisappear { pleroma.stopWatching() }
-        .onChange(of: store.cached) { _, _ in pleroma.refresh() }
-        .onChange(of: store.isBusy) { _, busy in
-            if !busy { pleroma.refresh() }
-        }
-        .sheet(isPresented: $showsManager) {
-            ModelManagerSheet(store: store, pleroma: pleroma) { showsManager = false }
-        }
-        .alert("下载并使用模型？", isPresented: Binding(
-            get: { pendingDownload != nil },
-            set: { if !$0 { pendingDownload = nil } }
-        ), presenting: pendingDownload) { pending in
-            Button("下载并使用") {
-                store.downloadForCombination(pending.models, in: pleroma, use: pending.combination)
-            }
-            Button("取消", role: .cancel) {}
-        } message: { pending in
-            let titles = pending.models.map(\.pickerTitle).joined(separator: "、")
-            let bytes = pending.models.reduce(0) { $0 + $1.size + $1.vocab_size }
-            let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-            Text("需要下载 \(titles)（约 \(size)）。下载完成后自动切换。")
         }
     }
 
@@ -267,7 +338,7 @@ struct ModelManagerSheet: View {
                 Text("模型管理")
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(.primary)
-                Text("模型文件独立于当前推理模式管理。")
+                Text(pleroma.accuracyEnabled ? "中文优先会保留原方案所用的模型，方便关闭时恢复。" : "模型文件独立于当前推理模式管理。")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -315,6 +386,7 @@ private struct ManagerCatalogRow: View {
 
     var body: some View {
         let selected = (!pleroma.enabled && store.isSelected(model)) || (shared.map { pleroma.uses($0.id) } ?? false)
+        let retained = pleroma.accuracyEnabled && (store.isSelected(model) || pleroma.restoreIDs.contains(shared?.id ?? ""))
         let available = store.isAvailable(model) || shared?.available == true
         let stored = store.stored.contains(model.id)
         let libraryTarget = shared.map { "pleroma/\($0.id)" }
@@ -326,6 +398,7 @@ private struct ManagerCatalogRow: View {
                     Button("已选中") {}.disabled(true)
                 } else if stored || (shared?.available == true && shared?.owned == true) {
                     Button("删除") { confirmsRemoval = true }
+                        .disabled(retained)
                 } else if !available {
                     if let shared, shared.canDownload {
                         Button(pleroma.downloads.hasPartial(shared) ? "继续下载" : "下载") {
@@ -365,6 +438,7 @@ private struct ManagerLibraryRow: View {
                 if model.available {
                     if model.owned && !inUse {
                         Button("删除") { confirmsRemoval = true }
+                            .disabled(pleroma.restoreIDs.contains(model.id))
                     }
                 } else if model.canDownload {
                     Button(pleroma.downloads.hasPartial(model) ? "继续下载" : "下载") {

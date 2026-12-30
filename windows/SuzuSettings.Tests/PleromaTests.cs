@@ -18,10 +18,16 @@ internal sealed class FakePleromaService : IPleromaService
     public double WeightA { get; set; } = 0.5;
     public PleromaStatus? Status { get; set; }
     public List<Dictionary<string, object>> Writes { get; } = new();
+    public bool Accuracy { get; set; }
+    public bool RejectAccuracy { get; set; }
 
     public Task<PleromaLibrary?> LibraryAsync() => Task.FromResult(LibraryAvailable ? Library : null);
 
-    public Task<PleromaSelection?> ReadAsync() => Task.FromResult<PleromaSelection?>(new PleromaSelection
+    public Task<PleromaSelection?> ReadAsync() => Task.FromResult<PleromaSelection?>(Accuracy ? PleromaJson.ParseSelection("""
+        {"enabled":true,"mode":"single","id_single":"pg100","accuracy_preset":"qa5",
+         "accuracy_values":{"llm_rerank/unified/top_gate":0.3,"llm_rerank/typo":false},
+         "restore_ids":["pg200","sophia"]}
+        """) : new PleromaSelection
     {
         Enabled = Enabled,
         Mode = Mode,
@@ -43,6 +49,10 @@ internal sealed class FakePleromaService : IPleromaService
         {
             switch (k)
             {
+                case "accuracy_preset":
+                    if (RejectAccuracy) errors[k] = "PG100 校验失败";
+                    else Accuracy = (string)v == "qa5";
+                    break;
                 case "enabled": Enabled = (bool)v; break;
                 case "mode": Mode = (string)v; break;
                 case "weight_a": WeightA = Convert.ToDouble(v); break;

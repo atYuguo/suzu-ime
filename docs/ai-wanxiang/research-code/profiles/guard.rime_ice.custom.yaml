@@ -1,0 +1,2 @@
+patch:
+  "llm_rerank/typo_skip_full_pinyin": true

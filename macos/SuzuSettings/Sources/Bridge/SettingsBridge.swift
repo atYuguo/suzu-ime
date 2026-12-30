@@ -200,11 +200,12 @@ enum SettingsBridge {
         }
     }
 
-    static func notifyDeploy(fuzzyPairsChanged: Bool = false) {
+    static func notifyDeploy(fuzzyPairsChanged: Bool = false, presetChanged: Bool = false) {
+        let info = presetChanged ? ["presetChanged": true] : fuzzyPairsChanged ? ["fuzzyPairsChanged": true] : nil
         DistributedNotificationCenter.default().postNotificationName(
             deployNotification,
             object: nil,
-            userInfo: fuzzyPairsChanged ? ["fuzzyPairsChanged": true] : nil,
+            userInfo: info,
             deliverImmediately: true
         )
     }
@@ -387,9 +388,30 @@ enum SettingsBridge {
         let emojiCount: Int
     }
 
+    // “中文优先”等模型库单模型可以在原选择为“停用”时启用，诊断页应检查实际加载的文件。
+    private static func statusModel(userDataDir: URL) -> (weights: URL, vocab: URL)? {
+        struct Selection: Decodable {
+            struct Load: Decodable {
+                let model: String
+                let vocab: String
+            }
+            let enabled: Bool
+            let mode: String
+            let load: Load?
+        }
+        var ptr: UnsafeMutablePointer<CChar>?
+        defer { if let ptr { suzu_string_free(ptr) } }
+        if suzu_pleroma_read_json(userDataDir.path, &ptr) == SUZU_OK, let ptr,
+           let sel = try? JSONDecoder().decode(Selection.self, from: Data(String(cString: ptr).utf8)),
+           sel.enabled && sel.mode == "single" {
+            return sel.load.map { (URL(fileURLWithPath: $0.model), URL(fileURLWithPath: $0.vocab)) }
+        }
+        return ModelLibrary(userDataDir: userDataDir).selectedFiles.map { ($0.weights, $0.vocab) }
+    }
+
     static func inspectStatus(userDataDir: URL) -> StatusInfo {
         let fm = FileManager.default
-        let selectedFiles = ModelLibrary(userDataDir: userDataDir).selectedFiles
+        let selectedFiles = statusModel(userDataDir: userDataDir)
         let builtURL = userDataDir.appendingPathComponent("build/rime_ice.schema.yaml")
         let breakerURL = userDataDir.appendingPathComponent("suzu_ai_breaker.txt")
         let logDir = userDataDir.appendingPathComponent("logs")

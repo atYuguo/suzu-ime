@@ -209,6 +209,13 @@ private func checkInputFeatures(in parent: URL) throws {
           let rank = store.fields.first(where: { $0.key == "llm_rerank/max_candidates" }) else { throw failure }
 
     store.setNumber(rank, 14)
+    // 中文优先锁定重排参数，但不覆盖之前的草稿，也不触发单项保存。
+    store.setAccuracyValues([rank.key: .number(10), "llm_rerank/typo": .bool(false)])
+    store.setNumber(rank, 16)
+    guard store.value(for: rank) == .number(10), !store.isDirty, notifications.isEmpty,
+          store.savedValues[rank.key] == rank.defaultValue else { throw failure }
+    store.setAccuracyValues([:])
+    guard store.value(for: rank) == .number(14), store.isDirty else { throw failure }
     store.setBool(ai, true)
     store.setNumber(emoji, 8)
     for field in pairs { store.setBool(field, true) }
@@ -421,12 +428,18 @@ private func checkPleromaChoices(in parent: URL) throws {
     models.download(missing[0], in: store)
     models.download(oldModels[0])
     models.downloadGrammar()
+    guard let plan = models.accuracyPlan(in: store), plan.pg100.id == "pg100",
+          plan.needsGrammar, plan.modelBytes > 0,
+          plan.downloadBytes == plan.modelBytes + ModelLibrary.grammarApproxSize else {
+        throw ModelLibrary.Failure.catalog
+    }
+    models.enableAccuracy(plan, in: store)
     let started = models.use(oldModels[0])
-    guard !started, prompts == 5, !models.isBusy, models.error == nil, store.awaitingDownload == nil,
+    guard !started, prompts == 6, !store.accuracyEnabled, !models.isBusy, models.error == nil, store.awaitingDownload == nil,
           !preferences.bool(forKey: HardenedAccess.internetKey),
           HardenedAccess.requestModelDownload(in: preferences, confirm: { prompts += 1; return true }),
           HardenedAccess.requestModelDownload(in: preferences, confirm: { prompts += 1; return false }),
-          prompts == 6, preferences.bool(forKey: HardenedAccess.internetKey),
+          prompts == 7, preferences.bool(forKey: HardenedAccess.internetKey),
           !preferences.bool(forKey: HardenedAccess.galleryKey) else {
         throw NSError(domain: "SuzuSettingsSelfCheck", code: 1,
                       userInfo: [NSLocalizedDescriptionKey: "Model download consent failed"])
@@ -559,6 +572,12 @@ func checkModelLibrary(in parent: URL) throws {
 
     let grammar = userDataDir.appendingPathComponent("wanxiang-lts-zh-hans.gram")
     try Data("fixture".utf8).write(to: grammar)
+    do {
+        try library.verifyAccuracyGrammar()
+        throw CheckFailure(message: "中文优先接受了不匹配的万象版本")
+    } catch ModelLibrary.Failure.grammarVersion {}
+    let preserved = try Data(contentsOf: grammar)
+    try check(preserved == Data("fixture".utf8), "版本校验改变了已有语法模型")
     try check(library.grammarEnabled, "existing grammar model was not recognized")
     try library.setGrammarEnabled(false)
     try check(!library.grammarEnabled && fm.fileExists(atPath: grammar.path),

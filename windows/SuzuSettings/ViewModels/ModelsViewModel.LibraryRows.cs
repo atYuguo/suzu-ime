@@ -46,7 +46,13 @@ public sealed partial class LibraryRowViewModel : ObservableObject
 
     public bool ShowUseButton => !IsSelected;
 
-    public bool ShowDeleteButton => Model.Available && !InUse;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowDeleteButton))]
+    private bool _reserved;
+
+    partial void OnReservedChanged(bool value) => DeleteCommand.NotifyCanExecuteChanged();
+
+    public bool ShowDeleteButton => Model.Available && !InUse && !Reserved;
 
     public bool ShowDownloadButton => !Model.Available;
 

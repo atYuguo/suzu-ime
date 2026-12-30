@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 
 namespace suzu::input {
@@ -89,6 +90,8 @@ public:
     void on_outcome(BreakerOutcome outcome);   // 每次带时限的模型请求返回时
     void on_activate();                        // 输入框获得焦点
     void set_user_enabled(bool enabled);
+    // Windows 另有持久化的 AI 总开关。预设期间暂用独立开关，不覆盖普通偏好或解除熔断。
+    void set_preset_active(bool active);
     // 设置里切换崩溃熔断。关掉时解除已有的崩溃熔断并清零连续崩溃计数
     void set_crash_trip(bool on);
     // 手动恢复：清零崩溃计数、解除崩溃熔断与暂停。卡住的任务还没退出时故障闸门保持关闭
@@ -133,6 +136,7 @@ private:
     bool started_ = false;
     bool exited_ = false;
     bool last_allowed_ = false;
+    std::optional<bool> preset_enabled_;
     bool applied_once_ = false;
     int64_t allowed_since_ = 0;
     std::string saved_build_;

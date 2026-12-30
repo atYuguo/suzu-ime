@@ -81,7 +81,7 @@ int64_t AiBreaker::now() const {
 }
 
 bool AiBreaker::allowed_locked() const {
-    return available_ && st_.user_enabled && st_.trip != BreakerTrip::Crashes && !exited_;
+    return available_ && preset_enabled_.value_or(st_.user_enabled) && st_.trip != BreakerTrip::Crashes && !exited_;
 }
 
 bool AiBreaker::active_locked() const { return allowed_locked(); }
@@ -320,11 +320,21 @@ void AiBreaker::on_activate() {
     if (active_locked()) try_recover_stall_locked();
 }
 
+void AiBreaker::set_preset_active(bool active) {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (preset_enabled_.has_value() == active) return;
+    if (active) preset_enabled_ = true;
+    else preset_enabled_.reset();
+    sync_allowed_locked(true);
+}
+
 void AiBreaker::set_user_enabled(bool enabled) {
     std::lock_guard<std::mutex> lk(mu_);
-    if (st_.user_enabled == enabled) return;
-    st_.user_enabled = enabled;
-    save_locked();
+    // 托盘仍可暂停当前方案。重部署同一方案不会重置本次暂停。
+    bool & current = preset_enabled_ ? *preset_enabled_ : st_.user_enabled;
+    if (current == enabled) return;
+    current = enabled;
+    if (!preset_enabled_) save_locked();
     const bool before = last_allowed_;
     sync_allowed_locked(true);
     // 允许与否没变（例如崩溃熔断中关掉开关）时，开关本身也是对外可见的变化
@@ -383,6 +393,7 @@ void AiBreaker::clean_exit() {
 BreakerStatus AiBreaker::status() const {
     std::lock_guard<std::mutex> lk(mu_);
     BreakerStatus s = st_;
+    s.user_enabled = preset_enabled_.value_or(st_.user_enabled);
     s.busy = st_.busy_until_unix_ms > 0 && now() < st_.busy_until_unix_ms;
     if (!s.busy) s.busy_until_unix_ms = 0;
     return s;

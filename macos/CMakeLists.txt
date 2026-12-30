@@ -10,7 +10,7 @@
 cmake_minimum_required(VERSION 3.20)
 set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "")
 set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING "")
-project(SuzuInput VERSION 2.3.0.1 LANGUAGES C CXX Swift)
+project(SuzuInput VERSION 2.3.0.5 LANGUAGES C CXX Swift)
 
 # macOS 系统版本字段使用三段。构建号将补丁号与 Hardened 修订号各占 16 位，
 # 设置页、安装包与更新检查则从 SuzuReleaseVersion 读取完整版本。
@@ -22,7 +22,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-set(SUZU_INPUT_CORE_TESTS OFF CACHE BOOL "" FORCE)
+option(SUZU_INPUT_CORE_TESTS "同时构建并测试共享输入核心" OFF)
 add_subdirectory(../input-core input-core)
 
 set(SUZU_BUNDLE_ID "izumiii.suzu.inputmethod.Suzu" CACHE STRING "应用包 ID（TIS 要求含 .inputmethod.）")
@@ -171,9 +171,11 @@ add_dependencies(SuzuInput SuzuIconAssets)
 set_property(TARGET SuzuInput APPEND PROPERTY LINK_DEPENDS
   "${_icon_out}/Assets.car" "${_shared_res}/AppIcon.icns" "${_input_res}/suzu_menu.pdf")
 
-# 把动态库放进应用包
-set(_fw "$<TARGET_BUNDLE_CONTENT_DIR:SuzuInput>/Frameworks")
+# 保存链接器原始输出。增量构建会反复签名应用包，不能把上次的签名算进前端摘要。
+set(_linked_frontend "${CMAKE_CURRENT_BINARY_DIR}/Suzu.linked")
 add_custom_command(TARGET SuzuInput POST_BUILD
+  BYPRODUCTS "${_linked_frontend}"
+  COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:SuzuInput>" "${_linked_frontend}"
   # Ninja's legacy Swift rule writes an unused dependency sidecar in Contents/MacOS.
   COMMAND ${CMAKE_COMMAND} -E rm -f "$<TARGET_FILE:SuzuInput>.d"
   COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_CONTENT_DIR:SuzuInput>/Resources"
@@ -290,12 +292,17 @@ else()
   endif()
 endif()
 
-# 最后一步：按核心、librime、方案数据和前端主程序的内容写构建身份，并放好带令牌的 librime（见 stamp_build_identity.sh）
+# 写完构建身份再签名。直接打开构建目录里的 Suzu.app 时，链接器默认的签名标识
+# “Suzu” 与 CFBundleIdentifier 不符，imklaunchagent 会拒绝输入法连接。
 add_custom_target(SuzuBuildIdentity ALL
   COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/scripts/stamp_build_identity.sh"
-    "$<TARGET_BUNDLE_DIR:SuzuInput>" "$<TARGET_FILE:suzu_input_core>" "${SUZU_RIME_LIB_DIR}"
+    "$<TARGET_BUNDLE_DIR:SuzuInput>" "$<TARGET_FILE:suzu_input_core>" "${SUZU_RIME_LIB_DIR}" "${_linked_frontend}"
+  COMMAND /usr/bin/codesign --force --sign - "${_helpers}/SuzuSettings.app"
+  COMMAND /usr/bin/codesign --force --sign - "${_helpers}/SuzuSettingsLauncher.app"
+  COMMAND /usr/bin/codesign --force --sign - --identifier izumiii.suzu.input-source "${_helpers}/suzu-input-source"
+  COMMAND /usr/bin/codesign --force --sign - --identifier "${SUZU_BUNDLE_ID}" "$<TARGET_BUNDLE_DIR:SuzuInput>"
   DEPENDS SuzuInput SuzuHelpers suzu_input_core
-  COMMENT "写入构建身份并放好带令牌的动态库")
+  COMMENT "写入构建身份、放好动态库并签名输入法")
 if(TARGET SuzuSharedData)
   add_dependencies(SuzuBuildIdentity SuzuSharedData)
 endif()
@@ -303,6 +310,10 @@ endif()
 option(SUZU_MAC_FRONTEND_TESTS "构建无窗口的 macOS 前端测试" ON)
 if(SUZU_MAC_FRONTEND_TESTS)
   enable_testing()
+  add_test(NAME suzu_input_signature
+    COMMAND /usr/bin/codesign --verify --deep --strict -R "=identifier \"${SUZU_BUNDLE_ID}\"" "$<TARGET_BUNDLE_DIR:SuzuInput>")
+  add_test(NAME suzu_installer_checks
+    COMMAND /bin/bash "${CMAKE_CURRENT_SOURCE_DIR}/Tests/InstallerChecks.sh")
   add_executable(SuzuFrontendChecks
     Tests/FrontendChecks.swift
     SuzuInput/Sources/Core/CoreBridge.swift

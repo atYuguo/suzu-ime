@@ -1,0 +1,66 @@
+{
+  "prefix": "pilot50",
+  "profiles": {
+    "general": {
+      "model": "general",
+      "gram": 1,
+      "options": {}
+    },
+    "steady": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3
+      }
+    },
+    "off": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo": false
+      }
+    },
+    "c20": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "@grammar/collocation_penalty": -20
+      }
+    },
+    "c20off": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "alpha": 0.15,
+        "stick": 0.1,
+        "short_gate": 0.5,
+        "top_gate": 0.3,
+        "typo": false,
+        "@grammar/collocation_penalty": -20
+      }
+    },
+    "prior": {
+      "model": "pg100",
+      "gram": 1,
+      "options": {
+        "alpha": 0.3,
+        "stick": 0.1,
+        "short_gate": 0,
+        "top_gate": 0.1
+      }
+    }
+  },
+  "pace": 50,
+  "delay": 400
+}

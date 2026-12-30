@@ -1,0 +1,41 @@
+{
+  "parent": "27290aa2c21c7e7e062d3b3336077a5b46ccda564772a72c2fb64a6a0b5ed409",
+  "sample_hashes": {
+    "freshA": "6081a2c0a99a4309c69547dfd01dfb5494adf40aeafd5587e5745e795f5acd80",
+    "freshB": "cd142b229068cdde5268e848c20c2b67e429ca2c6d40178ad89d7601faa9d415",
+    "fresh": "05b6ce5d606bf06a2902f4655a7d039b448289364e8431031c74c523564be639"
+  },
+  "program": "master",
+  "profiles": {
+    "pg100": "pg100",
+    "general": "general",
+    "pg200": "pg200",
+    "uer75": "pg100+pg200+75",
+    "mix75": "pg100+nous-mix+75"
+  },
+  "rounds": [
+    {
+      "id": "wide",
+      "settings": "large-max",
+      "names": [
+        "pg100",
+        "general",
+        "pg200",
+        "uer75",
+        "mix75"
+      ]
+    },
+    {
+      "id": "narrow",
+      "settings": "c20",
+      "names": [
+        "pg100",
+        "general"
+      ]
+    }
+  ],
+  "parts": [
+    "freshA",
+    "freshB"
+  ]
+}

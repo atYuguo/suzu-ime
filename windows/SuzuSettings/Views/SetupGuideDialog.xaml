@@ -229,7 +229,11 @@
 
                     <!-- 第 2 步：推理模式 -->
                     <StackPanel Spacing="12" Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.IsModelStep), Mode=OneWay}">
-                        <Border Style="{StaticResource SettingsCardStyle}" Padding="0">
+                        <TextBlock Text="中文优先已开启，当前使用 PG100 和万象 LTS。关闭中文优先后可手动切换模型。"
+                                   TextWrapping="Wrap" Style="{StaticResource BodySecondaryStyle}"
+                                   Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.Models.AccuracyEnabled), Mode=OneWay, FallbackValue=Collapsed}" />
+                        <Border Style="{StaticResource SettingsCardStyle}" Padding="0"
+                                Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.Models.ManualModelsEnabled), Mode=OneWay, FallbackValue=Visible}">
                             <StackPanel>
                                 <!-- 推理模式：单模型 / 联合推理（同模型页的分段切换）。只改引导里展示的内容，点“使用”才生效 -->
                                 <Grid Padding="16,14" ColumnSpacing="12"

@@ -40,7 +40,7 @@ if [[ -e "$RIME_SUZU/.git" ]]; then
 elif [[ "${SUZU_ALLOW_UNPINNED_RIME_CONFIG:-}" == 1 ]]; then
   RIME_CONFIG_DIR="$RIME_SUZU"
   RIME_SOURCE="unpinned $RIME_SUZU"
-  echo "警告：方案未固定提交（$RIME_SUZU），不要用于发布" >&2
+  echo "警告：方案未固定提交（${RIME_SUZU}），不要用于发布" >&2
 else
   echo "错误：$RIME_SUZU 不是 rime-suzu 仓库；开发试验可设 SUZU_ALLOW_UNPINNED_RIME_CONFIG=1" >&2
   exit 1
@@ -202,7 +202,7 @@ if sed -E 's/#.*//' "$STAGE_TMP/rime_ice.schema.yaml" "$STAGE_TMP/suzu_rime_ice.
 fi
 
 # 改写 rime_ice.schema.yaml 顶部的 __patch 顺序：
-#   suzu_rime_ice -> suzu_pack -> rime_ice.custom -> suzu_settings -> suzu_dicts -> suzu_grammar
+#   suzu_rime_ice -> suzu_pack -> rime_ice.custom -> suzu_settings -> suzu_dicts -> suzu_grammar -> suzu_accuracy
 #   suzu_dicts 是用户导入词库的合并词库（translator/packs），由输入核心生成
 awk '
   BEGIN { in_patch = 0; replaced = 0 }
@@ -214,6 +214,7 @@ awk '
     print "  - suzu_settings:/patch?"
     print "  - suzu_dicts:/patch?"
     print "  - suzu_grammar:/patch?"
+    print "  - suzu_accuracy:/patch?"
     in_patch = 1
     replaced = 1
     next

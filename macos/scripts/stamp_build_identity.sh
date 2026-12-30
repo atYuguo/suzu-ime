@@ -7,12 +7,13 @@
 #   SuzuFrontendHash  输入法前端主程序的摘要。前端只能随进程重启生效，与运行中的不同时，换核心改为重启。
 # 摘要按未改 install name、未签名的输入文件算，与签名和令牌本身无关，同样的输入总得到同样的令牌。
 #
-# 用法：stamp_build_identity.sh <Suzu.app> <libsuzu_input_core.dylib> <librime 目录>
+# 用法：stamp_build_identity.sh <Suzu.app> <libsuzu_input_core.dylib> <librime 目录> <前端链接产物>
 set -euo pipefail
 
 APP="$1"
 CORE="$2"
 RIME_DIR="$3"
+LINKED_FRONTEND="$4"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PLIST="$APP/Contents/Info.plist"
 SHARED="$APP/Contents/SharedSupport"
@@ -28,7 +29,7 @@ core_inputs() {
 }
 
 TOKEN="c$(core_inputs | digest)"
-FRONTEND="$(/usr/bin/shasum -a 256 < "$APP/Contents/MacOS/Suzu" | digest)"
+FRONTEND="$(/usr/bin/shasum -a 256 < "$LINKED_FRONTEND" | digest)"
 
 "$SCRIPT_DIR/stage_frameworks.sh" "$APP/Contents/Frameworks" "$CORE" "$RIME_DIR" "$TOKEN"
 

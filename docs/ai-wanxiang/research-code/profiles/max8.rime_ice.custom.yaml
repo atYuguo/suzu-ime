@@ -1,0 +1,8 @@
+patch:
+  "grammar/collocation_penalty": -20
+  "translator/max_sentences": 32
+  "llm_rerank/lattice_abbrev": 60
+  "llm_rerank/lattice_beam": 8
+  "llm_rerank/lattice_homophones": 15
+  "llm_rerank/lattice_min_chars": 4
+  "llm_rerank/sentence_max_candidates": 32

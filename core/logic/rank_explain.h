@@ -63,7 +63,7 @@ struct RankExplain {
     bool ok = true;                 // inner 没抛异常
     std::vector<ExplainStep> steps; // 按发生顺序
     bool mixed_lower_applied = false, typo_applied = false;
-    int pin_dedup_dropped = 0, long_dropped = 0, glyph_tail_dropped = 0;
+    int pin_dedup_dropped = 0, long_dropped = 0, fuzzy_dropped = 0, glyph_tail_dropped = 0;
 
     // inner()
     std::string skip;               // 空 = 走完统一排序；否则为提前返回的原因码

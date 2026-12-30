@@ -270,6 +270,9 @@ struct SettingsRootView: View {
         .environment(\.syzygyActive, pleromaActive)
         .tint(pleromaActive ? SyzygyTheme.accent : nil)
         .onChange(of: selection) { SettingsScrollbars.shared.pageChanged() }
+        .onChange(of: pleroma.accuracyValues, initial: true) { _, values in
+            store.setAccuracyValues(values)
+        }
         .onChange(of: pleromaActive, initial: true) { _, active in
             SettingsScrollbars.shared.syzygy = active
         }
@@ -300,7 +303,7 @@ struct SettingsRootView: View {
         }
         .onDisappear { finishThemeSwitch() }
         .onChange(of: pleromaActive) { oldVal, newVal in
-            guard oldVal != newVal else { return }
+            guard oldVal != newVal, !pleroma.accuracyEnabled else { return }
             let targetState = newVal ? 1 : 0
             // 窗口刚打开时 pleroma.refresh() 会把初始 false 刷成真实状态；
             // 若与上次记录一致，说明只是初始化加载，不播切换动画也不覆盖用户手动主题。
@@ -341,6 +344,10 @@ struct SettingsRootView: View {
     }
 
     private func syncInitialThemeOnAppear() {
+        if pleroma.accuracyEnabled {
+            SyzygyTheme.applyAppAppearance(mode: settingsThemeMode)
+            return
+        }
         let isSyzygy = pleroma.isSyzygy
         if isSyzygy {
             if !syzygyDarkAutoMigrated || lastKnownSyzygyState == 0 {

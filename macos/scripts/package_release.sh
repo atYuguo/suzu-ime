@@ -11,6 +11,7 @@
 #   SUZU_BUILD_APP          源 Suzu.app 路径（默认 tmp/build-macos/Suzu.app）
 #   SUZU_OUT_DIR            输出目录（默认 tmp/release-macos）
 #   SUZU_SIGN_IDENTITY      应用签名证书名（--local 默认 "Suzu Local Dev Signing"；--release 必填 Developer ID Application）
+#   SUZU_SIGN_KEYCHAIN      仅在指定钥匙串中查找应用签名身份（可选）
 #   SUZU_INSTALLER_IDENTITY 安装包签名证书名（--release 可选 Developer ID Installer）
 #   SUZU_NOTARY_PROFILE     xcrun notarytool 钥匙串配置名（启用 --notarize 时必填）
 
@@ -58,6 +59,9 @@ else
     exit 1
   fi
   SIGN_FLAGS=(--force --options runtime --timestamp --entitlements "$ENTITLEMENTS" --sign "$SIGN_ID")
+fi
+if [[ -n "${SUZU_SIGN_KEYCHAIN:-}" ]]; then
+  SIGN_FLAGS+=(--keychain "$SUZU_SIGN_KEYCHAIN")
 fi
 
 rm -rf "$OUT_DIR"

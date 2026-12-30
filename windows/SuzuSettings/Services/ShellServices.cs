@@ -50,6 +50,9 @@ public interface IModelDownloadService
 
     GrammarStatusInfo GetGrammarStatus(string userDir);
 
+    /// <summary>复用已校验的万象 LTS，或下载到空位置。保留原语法开关和其他版本的文件。</summary>
+    Task PrepareAccuracyGrammarAsync(string userDir, bool download, IProgress<double>? progress, CancellationToken cancellationToken);
+
     Task<GrammarStatusInfo> DownloadGrammarAsync(
         string userDir,
         IProgress<double>? progress,

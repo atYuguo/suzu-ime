@@ -62,12 +62,13 @@ struct ModelLibrary: Sendable {
     }
 
     enum Failure: LocalizedError {
-        case catalog, grammarFile, response(Int), integrity, missing, inUse
+        case catalog, grammarFile, grammarVersion, response(Int), integrity, missing, inUse
 
         var errorDescription: String? {
             switch self {
             case .catalog: return String(localized: "无法读取可下载模型的列表。")
             case .grammarFile: return String(localized: "请选择万象语法模型文件（.gram）。")
+            case .grammarVersion: return String(localized: "已有语法模型与中文优先所需的万象 LTS 版本不一致。文件已保留，请先备份，再在“语法模型”中更换。")
             case .response(let status): return String(localized: "下载服务器返回 HTTP \(status)。请稍后重试。")
             case .integrity: return String(localized: "文件校验失败。请重新下载。")
             case .missing: return String(localized: "模型文件或词表缺失。")
@@ -100,7 +101,15 @@ struct ModelLibrary: Sendable {
         (grammarSize ?? 0) > 0 && !FileManager.default.fileExists(atPath: grammarPatch.path)
     }
 
-    func prepareGrammar(progress: @escaping @Sendable (Double) -> Void) async throws {
+    func verifyAccuracyGrammar() throws {
+        do {
+            try Self.verify(grammarFile, size: Self.grammarApproxSize, sha256: Self.grammarSHA256)
+        } catch Failure.integrity {
+            throw Failure.grammarVersion
+        }
+    }
+
+    func prepareGrammar(forAccuracy: Bool = false, progress: @escaping @Sendable (Double) -> Void) async throws {
         try HardenedAccess.requireInternet()
         let fm = FileManager.default
         let staging = root.appendingPathComponent(".download-\(UUID().uuidString)", isDirectory: true)
@@ -111,6 +120,19 @@ struct ModelLibrary: Sendable {
             progress(Double($0) / Double(Self.grammarApproxSize))
         }
         try Task.checkCancellation()
+        // 首次下载前万象没有启用。将核心的临时停用标记转为普通停用，
+        // 由中文优先补丁单独启用，关闭预设或启用失败都不会改变原来的开关。
+        if forAccuracy {
+            guard !fm.fileExists(atPath: grammarFile.path),
+                  (try? fm.destinationOfSymbolicLink(atPath: grammarFile.path)) == nil else {
+                throw Failure.grammarVersion
+            }
+            let auto = "# suzu: auto (grammar model not installed)"
+            if !fm.fileExists(atPath: grammarPatch.path) ||
+                (try? String(contentsOf: grammarPatch, encoding: .utf8))?.hasPrefix(auto) == true {
+                try writeDisabledGrammarPatch()
+            }
+        }
         try fm.moveItem(at: file, to: grammarFile)
     }
 
@@ -121,15 +143,19 @@ struct ModelLibrary: Sendable {
                 try FileManager.default.removeItem(at: grammarPatch)
             }
         } else {
-            let patch = """
-            patch:
-              grammar/language: ""
-              translator/contextual_suggestions: false
-              model_badge_filter/badge: ""
-
-            """
-            try patch.write(to: grammarPatch, atomically: true, encoding: .utf8)
+            try writeDisabledGrammarPatch()
         }
+    }
+
+    private func writeDisabledGrammarPatch() throws {
+        let patch = """
+        patch:
+          grammar/language: ""
+          translator/contextual_suggestions: false
+          model_badge_filter/badge: ""
+
+        """
+        try patch.write(to: grammarPatch, atomically: true, encoding: .utf8)
     }
 
     func removeGrammar() throws {

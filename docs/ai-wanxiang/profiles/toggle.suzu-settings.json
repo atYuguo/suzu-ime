@@ -1,0 +1,14 @@
+{
+  "format": "suzu-settings",
+  "platform": "macos",
+  "settings": {
+    "llm_rerank/long_sentence_keep": 2,
+    "llm_rerank/sentence_keep": 2,
+    "llm_rerank/typo": true,
+    "llm_rerank/unified/alpha": 0.15,
+    "llm_rerank/unified/short_gate": 0.5,
+    "llm_rerank/unified/stick": 0.1,
+    "llm_rerank/unified/top_gate": 0.3
+  },
+  "version": 1
+}

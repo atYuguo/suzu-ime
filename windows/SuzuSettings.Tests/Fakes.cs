@@ -121,10 +121,11 @@ internal sealed class FakeSettingsService : ISettingsService
         return Task.FromResult(ExecuteResult);
     }
 
+    public (bool Ok, string? Error) DeployResult { get; set; } = (true, null);
     public Task<(bool Ok, string? Error)> TriggerDeployAsync()
     {
         Calls.Add("deploy");
-        return Task.FromResult((true, (string?)null));
+        return Task.FromResult(DeployResult);
     }
     public Task<(bool Ok, string? Error)> TriggerSyncAsync() => Task.FromResult((true, (string?)null));
 
@@ -248,6 +249,13 @@ internal sealed class FakeModelDownloadService : IModelDownloadService
     }
 
     public GrammarStatusInfo GetGrammarStatus(string userDir) => GrammarStatus;
+
+    public Func<CancellationToken, Task>? VerifyGrammar { get; set; }
+    public async Task PrepareAccuracyGrammarAsync(string userDir, bool download, IProgress<double>? progress, CancellationToken cancellationToken)
+    {
+        if (download) await DownloadGrammarAsync(userDir, progress, cancellationToken);
+        else if (VerifyGrammar != null) await VerifyGrammar(cancellationToken);
+    }
 
     public Task<GrammarStatusInfo> DownloadGrammarAsync(
         string userDir, IProgress<double>? progress, CancellationToken cancellationToken)

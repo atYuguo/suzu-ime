@@ -7,7 +7,7 @@
     xmlns:vm="using:SuzuSettings.ViewModels">
     <!--
       对齐 Mac 端模型页（macos/SuzuSettings/Sources/Models/ModelSettingsView.swift、PleromaView.swift）：
-      AI 排序（开关 + 推理模式）→ 单模型列表或 Syzygy 组合 → 语法模型 → 存储（模型管理）。
+      推荐方案 → 手动选择 AI 排序和语法模型，或显示当前方案 → 存储（模型管理）。
       分组、顺序和文案照搬 Mac，样式用本程序的卡片：每行左边名称和“说明 · 状态”，右边一个主操作。
       联合推理使用 Windows 原生控件和独立的 Syzygy 卡片材质。
     -->
@@ -75,6 +75,61 @@
 
     <Grid>
         <StackPanel Spacing="4">
+            <StackPanel Spacing="4" Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.HasPleroma)}">
+                <TextBlock Text="推荐方案" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,6" AutomationProperties.HeadingLevel="Level2" />
+                <Border Style="{StaticResource SettingsCardStyle}">
+                    <StackPanel Spacing="10">
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <FontIcon Glyph="&#xE8C1;" FontSize="18" VerticalAlignment="Center"
+                                      Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock Text="中文优先" Style="{StaticResource CardTitleStyle}" />
+                                <TextBlock Text="搭配 PG100 和万象 LTS，兼顾词组、短句和长句。" TextWrapping="Wrap" Style="{StaticResource CardDescriptionStyle}" />
+                            </StackPanel>
+                            <ToggleSwitch Grid.Column="2" OnContent="" OffContent="" MinWidth="0" VerticalAlignment="Center"
+                                          AutomationProperties.Name="中文优先" IsOn="{x:Bind ViewModel.AccuracyEnabled, Mode=OneWay}"
+                                          IsEnabled="{x:Bind ViewModel.CanToggleAccuracy, Mode=OneWay}" Toggled="OnAccuracyToggled" />
+                        </Grid>
+                        <StackPanel Spacing="8" Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.AccuracyBusy), Mode=OneWay}">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="正在准备中文优先方案…" Style="{StaticResource CardDescriptionStyle}" VerticalAlignment="Center" />
+                                <Button Grid.Column="1" Content="停止" Command="{x:Bind ViewModel.CancelAccuracyCommand}"
+                                        Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.AccuracyDownloading), Mode=OneWay}" />
+                            </Grid>
+                            <ProgressBar Maximum="100" Value="{x:Bind ViewModel.AccuracyPercent, Mode=OneWay}"
+                                         AutomationProperties.Name="中文优先模型下载进度"
+                                         IsIndeterminate="{x:Bind ui:UiConverters.Not(ViewModel.AccuracyDownloading), Mode=OneWay}" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+                <TextBlock Text="适合拼音通常按对的用户。开启后会关闭误触纠错，整句和长句最多各保留 5 个候选。关闭后恢复原设置。"
+                           Style="{StaticResource FooterTextStyle}" TextWrapping="Wrap" />
+            </StackPanel>
+            <StackPanel Spacing="4" Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.AccuracyEnabled), Mode=OneWay}">
+                <TextBlock Text="当前方案" Style="{StaticResource SectionTitleStyle}" Margin="0,20,0,6" AutomationProperties.HeadingLevel="Level2" />
+                <Border Style="{StaticResource SettingsCardStyle}">
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="Suzu-UER12-PG100  ·  万象 LTS 简体中文" Style="{StaticResource CardTitleStyle}" TextWrapping="Wrap" />
+                        <TextBlock Text="{x:Bind ViewModel.PleromaStatusText, Mode=OneWay}" Style="{StaticResource CardDescriptionStyle}" TextWrapping="Wrap" />
+                        <TextBlock Text="模型文件缺失，请关闭后重新开启中文优先以补齐文件。" TextWrapping="Wrap" Style="{StaticResource CaptionErrorStyle}"
+                                   Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.MissingAccuracyFiles), Mode=OneWay}" />
+                    </StackPanel>
+                </Border>
+                <TextBlock Text="如需手动切换模型或调整方案中的排序参数，请先关闭中文优先。" Style="{StaticResource FooterTextStyle}" TextWrapping="Wrap" />
+            </StackPanel>
+            <TextBlock Text="{x:Bind ViewModel.PleromaError, Mode=OneWay}" Style="{StaticResource CaptionErrorStyle}" Margin="2,4,0,0"
+                       IsTextSelectionEnabled="True"
+                       Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.HasPleromaError), Mode=OneWay}" />
+            <StackPanel Spacing="4" Margin="0,20,0,0" Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.ManualModelsEnabled), Mode=OneWay}">
             <!-- ================= AI 排序 ================= -->
             <TextBlock Text="AI 排序" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,6" AutomationProperties.HeadingLevel="Level2" />
 
@@ -140,10 +195,6 @@
                     </Border>
                 </Grid>
             </Border>
-            <TextBlock Text="{x:Bind ViewModel.PleromaError, Mode=OneWay}" Style="{StaticResource CaptionErrorStyle}" Margin="2,4,0,0"
-                       IsTextSelectionEnabled="True"
-                       Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.HasPleromaError), Mode=OneWay}" />
-
             <!-- ================= Syzygy 组合推理 ================= -->
             <ContentControl HorizontalContentAlignment="Stretch" IsTabStop="False"
                             IsEnabled="{x:Bind ViewModel.AiEnabled, Mode=OneWay}"
@@ -470,10 +521,11 @@
                 </StackPanel>
             </Border>
             <TextBlock Text="改善整句组词效果，可与任意 AI 推理模式同时使用。" Style="{StaticResource FooterTextStyle}" />
+            </StackPanel>
 
             <!-- ================= 存储 ================= -->
             <TextBlock Text="存储" Style="{StaticResource SectionTitleStyle}" Margin="0,20,0,6" AutomationProperties.HeadingLevel="Level2" />
-            <Button Style="{StaticResource CardButtonStyle}" Click="OnManageClick">
+            <Button Style="{StaticResource CardButtonStyle}" Click="OnManageClick" IsEnabled="{x:Bind ui:UiConverters.Not(ViewModel.AccuracyBusy), Mode=OneWay}">
                 <Grid ColumnSpacing="12">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
@@ -517,7 +569,7 @@
                                             <Button Content="正在使用" IsEnabled="False"
                                                     Visibility="{x:Bind ui:UiConverters.ToVisibility(IsActive), Mode=OneWay}" />
                                             <!-- 模型库接管推理时，选中的下载模型不在推理，但切回单模型要用它：不给删 -->
-                                            <Border Background="Transparent" ToolTipService.ToolTip="切回单模型时使用它。换成别的模型后才能删除。"
+                                            <Border Background="Transparent" ToolTipService.ToolTip="当前方案或原有选择需要此模型。换成别的模型后才能删除。"
                                                     Visibility="{x:Bind ui:UiConverters.ToVisibility(ShowSelectedBadge), Mode=OneWay}">
                                                 <Button Content="已选中" IsEnabled="False" />
                                             </Border>
@@ -572,6 +624,8 @@
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                         <Button Content="正在使用" IsEnabled="False"
                                                 Visibility="{x:Bind ui:UiConverters.ToVisibility(InUse), Mode=OneWay}" />
+                                        <Button Content="原方案保留" IsEnabled="False"
+                                                Visibility="{x:Bind ui:UiConverters.ToVisibility(Reserved), Mode=OneWay}" />
                                         <!-- 还没发布下载地址时按钮禁用；禁用的按钮收不到悬停，说明挂在外层 -->
                                         <Border Background="Transparent" ToolTipService.ToolTip="{x:Bind DownloadTooltip}"
                                                 Visibility="{x:Bind ui:UiConverters.ToVisibility(ShowDownloadButton)}">

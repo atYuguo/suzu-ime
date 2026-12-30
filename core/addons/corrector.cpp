@@ -301,6 +301,7 @@ public:
                 }
                 lookup_key = buf_;
             }
+            it.cand.spelling.assign(lookup_key);
             auto * begin = kCorrections;
             auto * end = kCorrections + kCorrectionsCount;
             auto * found = std::lower_bound(begin, end, lookup_key,

@@ -424,6 +424,15 @@ void test_breaker_build_and_switch() {
         b->start();
         CHECK(!b->status().user_enabled);   // 开关跨进程保留
         CHECK_EQ(b->status().consecutive_crashes, 0u);
+        b->set_preset_active(true);
+        CHECK(b->status().allowed && b->status().user_enabled);
+        CHECK(slurp(h.dir / AiBreaker::state_file_name()).find("enabled=0") != std::string::npos);
+        b->set_user_enabled(false);
+        b->set_preset_active(true);
+        CHECK(!b->status().allowed);
+        b->set_user_enabled(true);
+        b->set_preset_active(false);
+        CHECK(!b->status().user_enabled && !b->status().allowed);
         b->set_user_enabled(true);
         CHECK(b->status().allowed);
         CHECK_EQ(marker(h.dir), 'A');
@@ -1104,6 +1113,108 @@ void test_pleroma_asset_integrity() {
     CHECK(!available("a"));
     CHECK_EQ(pleroma::read_json(ud.u8string(), cat, md, &out), SUZU_OK);
     CHECK(out.find(R"("fused":true)") == std::string::npos);
+}
+
+void test_accuracy_preset() {
+    g_case = "accuracy_preset";
+    const auto ud = fresh_dir("中文优先");
+    const auto lib = ud / "pleroma", patch = ud / "suzu_accuracy.yaml";
+    const auto dir = ud.u8string();
+    const std::string on = R"({"accuracy_preset":"qa5"})", off = R"({"accuracy_preset":""})";
+    std::string sha, vocab_sha, out, errors;
+    spit(lib / "pg.gguf", "AAAA");
+    spit(lib / "fallback.gguf", "BB");
+    spit(lib / "extra.gguf", "CC");
+    spit(lib / "s.vocab.txt", "ab\n");
+    CHECK(models::sha256_file((lib / "pg.gguf").u8string(), &sha));
+    CHECK(models::sha256_file((lib / "s.vocab.txt").u8string(), &vocab_sha));
+    spit(lib / "library.json", R"({"schema":1,"models":[
+        {"id":"pg100","file":"pg.gguf","vocab":"s.vocab.txt","size":4,"sha256":")" + sha +
+        R"(","vocab_size":3,"vocab_sha256":")" + vocab_sha + R"("},
+        {"id":"pg200","file":"fallback.gguf","vocab":"s.vocab.txt"},
+        {"id":"extra","file":"extra.gguf","vocab":"s.vocab.txt"}]})");
+    CHECK_EQ(pleroma::write_json(dir, R"({"enabled":true,"mode":"fused","id_a":"pg200","id_b":"pg100"})", &errors), SUZU_OK);
+    const auto pair = slurp(ud / "suzu_pleroma.yaml");
+    const std::string grammar = "patch:\n  grammar/language: \"\"\n  translator/contextual_suggestions: false\n";
+    const std::string custom = "patch:\n  grammar/collocation_penalty: -20\n";
+    const std::string settings = "patch:\n  llm_rerank/typo: true\n  llm_rerank/unified/top_gate: 6\n";
+    spit(ud / "suzu_grammar.yaml", grammar);
+    spit(ud / "rime_ice.custom.yaml", custom);
+    spit(ud / "suzu_settings.yaml", settings);
+    CHECK_EQ(pleroma::write_json(dir, R"({"accuracy_preset":"unknown"})", &errors), SUZU_E_VALIDATION);
+    CHECK_EQ(pleroma::write_json(dir, on, &errors), SUZU_E_VALIDATION);  // 缺万象
+    spit(ud / "wanxiang-lts-zh-hans.gram", "fixture");
+    spit(lib / "pg.gguf", "BAD!");
+    CHECK_EQ(pleroma::write_json(dir, on, &errors), SUZU_E_VALIDATION);  // 同体积损坏
+    CHECK(!fs::exists(patch));
+    spit(lib / "pg.gguf", "AAAA");
+    CHECK_EQ(pleroma::write_json(dir, on, &errors), SUZU_OK);
+    CHECK(pleroma::accuracy_active(dir));
+    CHECK(pleroma::load_ready(dir));
+    CHECK(pleroma::references(dir, (lib / "pg.gguf").u8string()));
+    CHECK_EQ(pleroma::read_json(dir, &out), SUZU_OK);
+    CHECK(out.find(R"("accuracy_preset":"qa5")") != std::string::npos);
+    CHECK(out.find(R"("id_single":"pg100")") != std::string::npos);
+    CHECK(out.find(R"("restore_ids":["pg200","pg100"])") != std::string::npos);
+    CHECK(out.find(R"("load":{"fused":false)") != std::string::npos);
+    CHECK(out.find(R"("llm_rerank/unified/qa":0)") != std::string::npos);
+    CHECK(out.find(R"("llm_rerank/typo":false)") != std::string::npos);
+    const auto yaml = slurp(patch);
+    CHECK(yaml.find("grammar/language: \"wanxiang-lts-zh-hans\"") != std::string::npos);
+    CHECK(yaml.find("grammar/collocation_penalty: -12") != std::string::npos);
+    CHECK(yaml.find("translator/contextual_suggestions: true") != std::string::npos);
+    suzu::logic::RuntimeOverrides over;
+    over.refresh(dir, true);
+    auto effective = over.snapshot().values;
+    CHECK_EQ(effective["pleroma/mode"], "single");
+    CHECK_EQ(effective["pleroma/id_s"], "pg100");
+    CHECK_EQ(effective["llm_rerank/unified/top_gate"], "0.3");
+    CHECK_EQ(effective["llm_rerank/unified/short_gate"], "0.5");
+    CHECK_EQ(effective["llm_rerank/unified/alpha"], "0.15");
+    CHECK_EQ(effective["llm_rerank/unified/stick"], "0.1");
+    CHECK_EQ(effective["llm_rerank/unified/qa"], "0");
+    CHECK_EQ(effective["llm_rerank/typo"], "false");
+    CHECK_EQ(effective["llm_rerank/sentence_keep"], "5");
+    CHECK_EQ(effective["llm_rerank/long_sentence_keep"], "5");
+    CHECK_EQ(effective["llm_rerank/max_candidates"], "10");
+    for (const auto * key : {"llm_rerank/stage2", "llm_rerank/generate", "llm_rerank/lattice_async"})
+        CHECK_EQ(effective[key], "true");
+    CHECK_EQ(pleroma::write_json(dir, R"({"enabled":false})", &errors), SUZU_E_VALIDATION);
+    CHECK_EQ(pleroma::remove_json(dir, "pg100", &errors), SUZU_E_VALIDATION);
+    CHECK(pleroma::references(dir, (lib / "fallback.gguf").u8string()));
+    CHECK_EQ(pleroma::remove_json(dir, "pg200", &errors), SUZU_E_VALIDATION);
+    CHECK_EQ(pleroma::remove_json(dir, "extra", &errors), SUZU_OK);
+    CHECK_EQ(slurp(ud / "suzu_settings.yaml"), settings);
+    spit(ud / "suzu_settings.yaml", settings + "  llm_rerank/max_candidates: 14\n  llm_rerank/mixed_mode: 2\n");
+    over.refresh(dir, true);
+    effective = over.snapshot().values;
+    CHECK_EQ(effective["llm_rerank/max_candidates"], "10");
+    CHECK_EQ(effective["llm_rerank/mixed_mode"], "2");
+
+    // 即使文件被外部移走，仍然能关闭方案、恢复原来的选择以及刚调整过的参数。
+    fs::remove(lib / "pg.gguf");
+    CHECK(!pleroma::load_ready(dir));
+    CHECK_EQ(pleroma::write_json(dir, off, &errors), SUZU_OK);
+    CHECK(!pleroma::accuracy_active(dir));
+    CHECK(!fs::exists(patch));
+    CHECK_EQ(pleroma::read_json(dir, &out), SUZU_OK);
+    CHECK(out.find("accuracy_values") == std::string::npos);
+    CHECK(out.find(R"("id_a":"pg200")") != std::string::npos);
+    over.refresh(dir, true);
+    effective = over.snapshot().values;
+    CHECK_EQ(effective["pleroma/mode"], "fused");
+    CHECK_EQ(effective["llm_rerank/unified/top_gate"], "6");
+    CHECK_EQ(effective["llm_rerank/typo"], "true");
+    CHECK_EQ(effective["llm_rerank/max_candidates"], "14");
+    CHECK(!effective.count("llm_rerank/unified/qa"));
+    CHECK_EQ(slurp(ud / "suzu_pleroma.yaml"), pair);
+    CHECK_EQ(slurp(ud / "suzu_grammar.yaml"), grammar);
+    CHECK_EQ(slurp(ud / "rime_ice.custom.yaml"), custom);
+    spit(lib / "pg.gguf", "AAAA");
+    CHECK(pleroma::load_ready(dir));
+    spit(patch, custom);
+    CHECK_EQ(pleroma::write_json(dir, off, &errors), SUZU_E_VALIDATION);
+    CHECK_EQ(slurp(patch), custom);
 }
 
 void test_pleroma_load_check() {
@@ -1858,6 +1969,7 @@ int run_all_tests(const fs::path & root, const std::string & only = std::string(
     test_pleroma();
     test_pleroma_assets();
     test_pleroma_asset_integrity();
+    test_accuracy_preset();
     test_pleroma_load_check();
     test_ctxlink_host();
     test_lexicon_sources();

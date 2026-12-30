@@ -382,10 +382,29 @@ public sealed class ModelDownloadService : IModelDownloadService
         return new GrammarStatusInfo(false, 0, target);
     }
 
-    public async Task<GrammarStatusInfo> DownloadGrammarAsync(
+    public async Task PrepareAccuracyGrammarAsync(
+        string userDir, bool download, IProgress<double>? progress, CancellationToken cancellationToken)
+    {
+        string path = Path.Combine(userDir, GrammarFileName);
+        if (download && !File.Exists(path))
+        {
+            await DownloadGrammarCoreAsync(userDir, progress, cancellationToken, forAccuracy: true);
+            return;
+        }
+        await using var file = File.OpenRead(path);
+        if (file.Length != GrammarKnownSize ||
+            !Convert.ToHexString(await SHA256.HashDataAsync(file, cancellationToken)).Equals(GrammarSha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("已有语法模型与中文优先所需的万象 LTS 版本不一致。文件已保留，请先备份，再在“语法模型”中更换。");
+    }
+
+    public Task<GrammarStatusInfo> DownloadGrammarAsync(
         string userDir,
         IProgress<double>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        DownloadGrammarCoreAsync(userDir, progress, cancellationToken, forAccuracy: false);
+
+    private async Task<GrammarStatusInfo> DownloadGrammarCoreAsync(
+        string userDir, IProgress<double>? progress, CancellationToken cancellationToken, bool forAccuracy)
     {
         if (string.IsNullOrWhiteSpace(userDir))
         {
@@ -395,7 +414,7 @@ public sealed class ModelDownloadService : IModelDownloadService
         RequireNetworkAccess();
         Directory.CreateDirectory(userDir);
         string targetPath = Path.Combine(userDir, GrammarFileName);
-        string tmpPath = targetPath + ".download.tmp";
+        string tmpPath = targetPath + (forAccuracy ? $".{Guid.NewGuid():N}.tmp" : ".download.tmp");
 
         try
         {
@@ -403,7 +422,8 @@ public sealed class ModelDownloadService : IModelDownloadService
                 tmpPath, GrammarKnownSize, GrammarSha256,
                 bytes => progress?.Report(Math.Clamp((double)bytes / GrammarKnownSize, 0, 1.0)), cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            File.Move(tmpPath, targetPath, overwrite: true);
+            if (forAccuracy) InstallAccuracyGrammar(tmpPath, userDir);
+            else File.Move(tmpPath, targetPath, overwrite: true);
             progress?.Report(1.0);
             return GetGrammarStatus(userDir);
         }
@@ -418,6 +438,15 @@ public sealed class ModelDownloadService : IModelDownloadService
                 // ignore cleanup error
             }
         }
+    }
+
+    internal static void InstallAccuracyGrammar(string verifiedFile, string userDir)
+    {
+        // 只由 suzu_accuracy 启用新下载的语法模型。避免核心在首次部署时移除自动停用标记。
+        string target = Path.Combine(userDir, GrammarFileName);
+        if (File.Exists(target)) throw new IOException("语法模型已变更。文件已保留，请重试。");
+        if (GrammarSwitch.IsEnabled(userDir)) GrammarSwitch.SetEnabled(userDir, false);
+        File.Move(verifiedFile, target);
     }
 
     public async Task<GrammarStatusInfo> ImportGrammarFileAsync(

@@ -238,8 +238,13 @@ public sealed partial class SetupGuideViewModel : ObservableObject
         ModelItemViewModel? featured = m.Items.FirstOrDefault(c => c.Item.Active) ?? m.Items.FirstOrDefault();
         if (!ReferenceEquals(featured, FeaturedModel)) FeaturedModel = featured;
 
-        ModelReady = m.HasActiveModel;
-        if (m.HasPleromaError)
+        ModelReady = m.HasActiveModel && !m.MissingAccuracyFiles;
+        if (m.MissingAccuracyFiles)
+        {
+            Message = "模型文件缺失，请前往“模型”页关闭后重新开启中文优先。";
+            MessageIsError = true;
+        }
+        else if (m.HasPleromaError)
         {
             Message = m.PleromaError;
             MessageIsError = true;

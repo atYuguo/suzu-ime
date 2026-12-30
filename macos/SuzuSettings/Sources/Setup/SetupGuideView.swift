@@ -270,7 +270,18 @@ struct SetupGuideView: View {
         switch step {
         case .enable: enableContent
         case .permissions: permissionsContent
-        case .model: modelContent
+        case .model:
+            if pleroma.accuracyEnabled {
+                SetupCard {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Label("中文优先已开启", systemImage: "checkmark.circle")
+                        Text("当前使用 PG100 和万象 LTS。关闭中文优先后可手动切换模型。")
+                        Button("前往“模型”页", action: showModels)
+                    }
+                }
+            } else {
+                modelContent
+            }
         }
     }
 

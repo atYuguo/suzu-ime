@@ -1,0 +1,23 @@
+{
+  "explore-pg100-w10": {
+    "n": 400,
+    "identical_rows": 400,
+    "sha256": "6c56f09a27ab8c264ea3602202e72c08297105aa86956636617b29866165f4bb"
+  },
+  "valid-fb-simple": {
+    "n": 600,
+    "identical_rows": 600,
+    "sha256": "142292e8e5afa3a57a36166097fa1cb4086c8abed32cacaa83eaf00f00fefdb8"
+  },
+  "matched_case_files": 75,
+  "matched_native_dictionaries": {
+    "rime_ice.table.bin": "0dd6275013623ab3536e8068d8202b03c86ff3a09debf3e0b2c81a252d594439",
+    "radical_pinyin.reverse.bin": "578cb1673dc4563a32d6f082b2ee06095ecc3b3ecaae15aece4d240dba70168d",
+    "melt_eng.reverse.bin": "6ea036b8f1e9f5bb1db1f88504baee3670e44dcac6d92cf3e98ed30ace473ab6",
+    "melt_eng.table.bin": "490d5aee0aa9973d374f02b82514f9af6d42261f50c9dc9b8b58fdfa3f393166",
+    "melt_eng.prism.bin": "74b8d523d1634c88d63695ca3313d288756a4d62ef6f904e9d6302c1fd0ddbea",
+    "rime_ice.reverse.bin": "54be767cec2ec8acbddbe43cb9b63eed9e9c3b7cbb7ad5d049063ba927e23d81",
+    "radical_pinyin.table.bin": "e1b41a3a444d5028e6b25cfe52d686e64efbb4e5aeeedef5892f7571cdbddd75",
+    "radical_pinyin.prism.bin": "1a14893a3c4e433dd7038efb325d6546e4fd443b2b51bb7446622f09aa93f956"
+  }
+}

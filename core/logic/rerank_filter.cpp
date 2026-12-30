@@ -4,6 +4,7 @@
 //   max_candidates          参与重排的候选数，默认 10；sentence_max_candidates 整句组的上限，默认 16
 //   generate / gen_k        候选生成与每次生成的词数
 //   fuzzy_penalty           靠模糊音凑出的候选扣分（统一排序用 unified/fp，这里只决定回放数据与旧参数）
+//   fuzzy_keep              模糊音词组和句子合计最多显示几条，默认 2，0 为不限
 //   stage2 / stage2_context_chars / stage2_min_rest  四字两阶段
 //   lattice_*               整句词图神经束搜索；mixed_*  中英混输；typo_*  键盘误触纠错
 //   long_sentence_chars / long_sentence_keep        长句只留前几条
@@ -20,6 +21,7 @@
 #include <ctime>
 #include <limits>
 #include <map>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -246,7 +248,11 @@ struct RerankFilter::Impl {
         bool has_nat = false;
     } flags;
     bool gen_off = false;
+    const std::string input_now;
     shuangpin::InputView sp;   // 双拼方案与这一键还原成的全拼；全拼时为空
+    const int fuzzy_keep;
+    bool tail_glyph = false;
+    int long_seen = 0, sentence_seen = 0, fuzzy_seen = 0;
     bool pinned_head = false;   // 最前面有置顶候选：重排后的首位不是最终首位，不挂模型标记
     const std::chrono::steady_clock::time_point t_start = std::chrono::steady_clock::now();
     double ms_since(std::chrono::steady_clock::time_point t) const {
@@ -263,7 +269,9 @@ struct RerankFilter::Impl {
     long long tos() const { return llm ? llm->timeouts() : 0; }
 
     Impl(RerankFilter & f_, const FilterConfig & c)
-        : f(f_), host(f_.host_), st(f_.st_), llm(f_.ai_), cfg(c), sp(host.schema_id(), host.config(), host.input()) {}
+        : f(f_), host(f_.host_), st(f_.st_), llm(f_.ai_), cfg(c), input_now(host.input()),
+          sp(host.schema_id(), host.config(), input_now),
+          fuzzy_keep((sp ? sp.keys(input_now) : lower_alpha_quote_space(input_now)) ? cfg.fuzzy_keep : 0) {}
 
     void append_line(const std::string & name, const std::string & line) {
         const std::string ud = host.user_dir();
@@ -316,11 +324,11 @@ struct RerankFilter::Impl {
         size_t i = 0;
         while (i < cm.size()) {
             if (static_cast<unsigned char>(cm[i]) >= 128) {
-                size_t j = i;
-                while (j < cm.size() && static_cast<unsigned char>(cm[j]) >= 128) j++;
-                auto it = kTone.find(cm.substr(i, j - i));
-                o += it != kTone.end() ? it->second : std::string("\x01");
-                i = j;
+                const size_t n = char_len_at(cm, i);
+                auto it = kTone.find(cm.substr(i, n));
+                if (it == kTone.end()) return std::nullopt;
+                o += it->second;
+                i += n;
             } else {
                 o += cm[i++];
             }
@@ -366,7 +374,8 @@ struct RerankFilter::Impl {
     }
 
     bool fuzzy_raw(const Cand & c, const std::string & input) {
-        auto sylls = comment_syllables(c.comment);
+        auto sylls = comment_syllables(c.spelling.empty() ? c.comment : c.spelling);
+        if (sylls && static_cast<int>(sylls->size()) != utf8_len(c.text)) sylls.reset();
         if (!sylls) sylls = reverse_syllables(c.text);
         if (!sylls) return false;
         if (sp) return sp.fuzzy(c.start, c.end, input, *sylls);
@@ -377,17 +386,63 @@ struct RerankFilter::Impl {
         seg = replace_all(s2, "v", "u");
         if (seg.empty()) return false;
         const auto & sy = *sylls;
+        // 一个字可以有多个读音，简拼又可以有多种切分。翻页时也会检查，避免反复展开同一状态。
+        std::vector<char> failed(sy.size() * (seg.size() + 1), 0);
         std::function<bool(size_t, size_t)> m = [&](size_t i, size_t pos) -> bool {
             if (i >= sy.size()) return pos == seg.size();
+            char & seen = failed[i * (seg.size() + 1) + pos];
+            if (seen) return false;
             for (const auto & opt : sy[i]) {
-                for (size_t len = 1; len <= opt.size(); len++) {
-                    if (pos + len <= seg.size() && seg.compare(pos, len, opt, 0, len) == 0 && m(i + 1, pos + len))
-                        return true;
+                for (size_t len = 1; len <= opt.size() && pos + len <= seg.size(); len++) {
+                    if (seg[pos + len - 1] != opt[len - 1]) break;
+                    // jian 是 jiang 的前缀，但 an/ang、en/eng、in/ing 是两种读音。
+                    // 声母简拼及 zhon → zhong 这类未完成音节仍允许前缀匹配。
+                    if (sy.size() > 1 && len >= 2 && len + 1 == opt.size()) {
+                        const auto ending = std::string_view(opt).substr(len - 2);
+                        if (ending == "ang" || ending == "eng" || ending == "ing") continue;
+                    }
+                    if (m(i + 1, pos + len)) return true;
                 }
             }
+            seen = 1;
             return false;
         };
         return !m(0, 0);
+    }
+
+    bool fuzzy_for_rank(const Cand & c) {
+        return c.fuzzy ? *c.fuzzy : fuzzy_raw(c, input_now);
+    }
+
+    bool check_fuzzy(const Cand & c) const {
+        // Rime 的简繁转换与 emoji 都用 simplified 类型，只检查含多个汉字的候选。
+        if (!fuzzy_keep || c.pinned) return false;
+        const bool word = c.type == "phrase" || c.type == "user_phrase" || c.type == "sentence" || c.type == "simplified";
+        return word && han_count(c.text) >= 2;
+    }
+
+    bool keep(const Cand & c) {
+        if (tail_glyph && sh.glyph.bad(c.text)) {
+            SUZU_EX(ex_->glyph_tail_dropped++);
+            return false;
+        }
+        const bool sentence = c.type == "sentence" && c.end == input_now.size();
+        const bool long_one = sentence && cfg.long_sentence_keep > 0 && utf8_len(c.text) >= cfg.long_sentence_chars;
+        if ((sentence && cfg.sentence_keep > 0 && sentence_seen >= cfg.sentence_keep) ||
+            (long_one && long_seen >= cfg.long_sentence_keep)) {
+            SUZU_EX(ex_->long_dropped++);
+            return false;
+        }
+        const bool fuzzy = c.fuzzy ? *c.fuzzy : check_fuzzy(c) && fuzzy_raw(c, input_now);
+        if (fuzzy && fuzzy_seen >= fuzzy_keep) {
+            SUZU_EX(ex_->fuzzy_dropped++);
+            return false;
+        }
+        // 只有真正显示的候选才占名额，丢掉的模糊句不能挤掉后面的准确整句。
+        if (sentence) ++sentence_seen;
+        if (long_one) ++long_seen;
+        if (fuzzy) ++fuzzy_seen;
+        return true;
     }
 
     // ------------------------------------------------ 杂项
@@ -433,12 +488,6 @@ struct RerankFilter::Impl {
         if (pe) c.preedit = *pe;
         c.src = -1;
         return c;
-    }
-
-    bool long_sentence(const Cand & c, const std::string & input) {
-        if (c.type != "sentence" || c.end != input.size()) return false;
-        int n = utf8_len(c.text);
-        return (n < 0 ? 0 : n) >= cfg.long_sentence_chars;
     }
 
     int cand_limit(bool is_sentence) {
@@ -559,7 +608,7 @@ struct RerankFilter::Impl {
             if (x.dw_int) x.f.dw = *x.dw_int;
             x.f.pr = pp_eff(prev_any, c.text);
             x.f.ch = pp_choice(prev_any, input, c.text);
-            x.f.fz = fuzzy_raw(c, input);
+            x.f.fz = fuzzy_for_rank(c);
             x.f.wd = weird(c.text);
             x.f.r = rank[i];
             if (hv && st.rank_hints.rec.count(c.text)) x.f.rec = 1;
@@ -578,7 +627,7 @@ struct RerankFilter::Impl {
         x.f.r = r;
         // 上限外的原生候选经生成或词图补入时，沿用原候选的读音和覆盖范围。
         x.inr = native ? 1 : 0;
-        x.f.fz = native && fuzzy_raw(cand, input);
+        x.f.fz = native && fuzzy_for_rank(cand);
         x.dw_int = word_dw(w);
         if (x.dw_int) x.f.dw = *x.dw_int;
         x.f.fq = word_freq_eff(w);
@@ -1009,8 +1058,23 @@ struct RerankFilter::Impl {
         if (!best_e) {
             for (auto & [e, g] : groups) if (g.size() >= 2 && (!best_e || e > *best_e)) best_e = e;
         }
+        int kmax = 0;
         if (best_e) {
-            for (int i : groups[*best_e]) { full.push_back(orig[i - 1]); full_pos.push_back(i); }
+            full_pos = groups[*best_e];
+            // 模糊词挤满打分窗口时，让同一段后面的准确词也能参与重排。
+            // 留下少量模糊词给上文打分，其余暂时后移，最终按显示顺序统一计数。
+            kmax = std::max(1, cand_limit(orig[full_pos.front() - 1].type == "sentence"));
+            if (fuzzy_keep && static_cast<int>(full_pos.size()) > kmax) {
+                const int allowance = std::min(fuzzy_keep, kmax - 1);
+                int fuzzy = 0;
+                auto exact = [&](int i) { return !orig[i - 1].fuzzy.value_or(false); };
+                for (int j = 0; j < kmax; ++j) {
+                    if (exact(full_pos[j]) || ++fuzzy <= allowance) continue;
+                    std::stable_partition(full_pos.begin() + j, full_pos.end(), exact);
+                    break;
+                }
+            }
+            for (int i : full_pos) full.push_back(orig[i - 1]);
         }
         SUZU_EX(for (auto & [e, g] : groups) ex_->groups.emplace_back(e, g); ex_->best_e = best_e;
                 ex_->full_pos = full_pos);
@@ -1091,7 +1155,6 @@ struct RerankFilter::Impl {
 #endif
             rp->set("cw", JValue::integer(llm ? llm->context_chars() : 0));
         }
-        const int kmax = cand_limit(!all.empty() && all[0].type == "sentence");
         std::vector<std::string> cands;
         for (size_t i = 0; i < all.size() && static_cast<int>(i) < kmax; i++) cands.push_back(all[i].text);
 
@@ -1357,6 +1420,7 @@ struct RerankFilter::Impl {
 // ---------------------------------------------------------------- 外层
 
 RerankFilter::RerankFilter(SessionHost & host, SessionState & st, AiBackend * ai) : host_(host), st_(st), ai_(ai) {}
+RerankFilter::~RerankFilter() = default;
 
 void RerankFilter::reset_configs() {
     configs().clear();
@@ -1381,9 +1445,9 @@ const FilterConfig & RerankFilter::config() {
             it = m.emplace(sid, std::move(next)).first;
         }
     }
-    cfg_ = &it->second.cfg;
-    if (cfg_->dict && *cfg_->dict != sh.reverse_dict) sh.reverse_dict = *cfg_->dict;
-    return *cfg_;
+    const auto & cfg = it->second.cfg;
+    if (cfg.dict && *cfg.dict != sh.reverse_dict) sh.reverse_dict = *cfg.dict;
+    return cfg;
 }
 
 std::string RerankFilter::context_text() { return live_context(host_, st_, ai_); }
@@ -1399,8 +1463,9 @@ std::vector<Cand> RerankFilter::begin(const std::function<std::optional<Cand>()>
     const bool diag_stuck = st_.in_filter;
     sh.glyph.set_user_dir(host_.user_dir());
     sh.glyph.refresh();
-    tail_glyph_ = sh.glyph.count() > 0;
-    Impl im(*this, cfg);
+    impl_ = std::make_unique<Impl>(*this, cfg);
+    auto & im = *impl_;
+    im.tail_glyph = sh.glyph.count() > 0;
     if (sh.select_stats_on || (ai_ && ai_->has_fix_note())) im.flags.rp = JValue::object();
     SUZU_EX(*ex_ = RankExplain{}; ex_->input = host_.input());
 
@@ -1408,7 +1473,7 @@ std::vector<Cand> RerankFilter::begin(const std::function<std::optional<Cand>()>
     while (static_cast<int>(native.size()) < cfg.scan_limit) {
         auto c = pull();
         if (!c) break;
-        if (tail_glyph_ && sh.glyph.bad(c->text)) { SUZU_EX(ex_->glyph_dropped++); continue; }
+        if (im.tail_glyph && sh.glyph.bad(c->text)) { SUZU_EX(ex_->glyph_dropped++); continue; }
         native.push_back(std::move(*c));
     }
     SUZU_EX(ex_step(ex_, "native", native));
@@ -1445,6 +1510,7 @@ std::vector<Cand> RerankFilter::begin(const std::function<std::optional<Cand>()>
             mapped.push_back({c, body.empty() ? std::string() : body.back().text, head});
         } else {
             body.push_back(c);
+            if (im.check_fuzzy(c)) body.back().fuzzy = im.fuzzy_raw(c, im.input_now);
         }
     }
     im.pinned_head = np > 0;
@@ -1504,19 +1570,10 @@ std::vector<Cand> RerankFilter::begin(const std::function<std::optional<Cand>()>
         SUZU_EX(ex_step(ex_, "pin_restore", cap));
     }
     if (!mapped.empty()) { cap = place_mapped(std::move(cap), mapped); SUZU_EX(ex_step(ex_, "mapped", cap)); }
-    input_now_ = host_.input();
-    long_seen_ = 0;
-    sentence_seen_ = 0;
     {
         std::vector<Cand> kept;
-        for (auto & c : cap) if (keep_tail_long(c)) kept.push_back(c);
-        SUZU_EX(ex_->long_dropped = static_cast<int>(cap.size() - kept.size()));
-        cap = std::move(kept);
-    }
-    if (tail_glyph_) {
-        std::vector<Cand> kept;
-        for (auto & c : cap) if (!sh.glyph.bad(c.text)) kept.push_back(c);
-        SUZU_EX(ex_->glyph_tail_dropped = static_cast<int>(cap.size() - kept.size()));
+        kept.reserve(cap.size());
+        for (auto & c : cap) if (im.keep(c)) kept.push_back(std::move(c));
         cap = std::move(kept);
     }
     SUZU_EX(ex_step(ex_, "final", cap));
@@ -1543,8 +1600,8 @@ std::vector<Cand> RerankFilter::begin(const std::function<std::optional<Cand>()>
             // 还原置顶和映射后再标记，避免回放用文字猜测同名候选的来源。
             if (np || !mapped.empty())
                 im.flags.rp->set("pinned", JValue::integer(!cap.empty() && cap.front().pinned ? 1 : 0));
-            info->rp = im.flags.rp;
-            info->nat = im.flags.nat;
+            info->rp = std::move(im.flags.rp);
+            info->nat = std::move(im.flags.nat);
             info->has_nat = im.flags.has_nat;
         }
         info->t = now_sec();
@@ -1595,28 +1652,15 @@ std::vector<Cand> RerankFilter::begin(const std::function<std::optional<Cand>()>
     // 记下这一键的首选，下一键做前缀稳定性
     if (st_.rerank) {
         RerankState & rs = *st_.rerank;
-        if (!(rs.top && rs.top->input == input_now_)) rs.prev = rs.top;
-        if (!cap.empty()) rs.top = RerankState::Top{input_now_, cap[0].text, cap[0].end == input_now_.size()};
+        if (!(rs.top && rs.top->input == im.input_now)) rs.prev = rs.top;
+        if (!cap.empty()) rs.top = RerankState::Top{im.input_now, cap[0].text, cap[0].end == im.input_now.size()};
         else rs.top.reset();
     }
     return cap;
 }
 
-bool RerankFilter::keep_tail_long(const Cand & c) {
-    const FilterConfig & cfg = *cfg_;
-    const bool full_sentence = c.type == "sentence" && c.end == input_now_.size();
-    // 整句候选上限：不分字数，按显示顺序只留前 sentence_keep 条
-    if (full_sentence && cfg.sentence_keep > 0 && ++sentence_seen_ > cfg.sentence_keep) return false;
-    if (cfg.long_sentence_keep <= 0) return true;
-    if (!(full_sentence && std::max(0, utf8_len(c.text)) >= cfg.long_sentence_chars))
-        return true;
-    long_seen_++;
-    return long_seen_ <= cfg.long_sentence_keep;
-}
-
 bool RerankFilter::keep_tail(const Cand & c) {
-    if (tail_glyph_ && shared().glyph.bad(c.text)) return false;
-    return keep_tail_long(c);
+    return !impl_ || impl_->keep(c);
 }
 
 }  // namespace suzu::logic

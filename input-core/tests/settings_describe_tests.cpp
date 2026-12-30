@@ -39,13 +39,13 @@ void test_settings_describe_and_read() {
     CHECK(d.front() == '[' && d.back() == ']');
     size_t n = 0;
     for (size_t p = d.find("\"key\":"); p != std::string::npos; p = d.find("\"key\":", p + 1)) n++;
-    CHECK_EQ(n, (size_t)46);
+    CHECK_EQ(n, (size_t)47);
     // 只在一端有的字段：快捷键、崩溃保护、中英混输只在桌面端，选错修正提示与九键拼音只在 Android；其余三端共用
     {
         const std::string a = settings::describe_json({}, settings::kAndroid);
         size_t na = 0;
         for (size_t p = a.find("\"key\":"); p != std::string::npos; p = a.find("\"key\":", p + 1)) na++;
-        CHECK_EQ(na, (size_t)35);
+        CHECK_EQ(na, (size_t)36);
         CHECK(a.find("llm_rerank/mixed_") == std::string::npos && a.find("key_binder/") == std::string::npos);
         CHECK(a.find("suzu_ai/crash_breaker") == std::string::npos && a.find(settings::kHwAccelPath) == std::string::npos);
         CHECK(a.find(R"("key":"suzu_fix/hint","group":"输入编辑","type":"bool")") != std::string::npos);
@@ -54,7 +54,7 @@ void test_settings_describe_and_read() {
         CHECK(d.find("suzu_fix/predict") == std::string::npos);   // 联想只在 Android，是实验功能
         CHECK(a.find(R"(点按即可上屏。","default":true,"experimental":true,"safe":true})") != std::string::npos);
         for (const char * k : {"llm_rerank/generate", "suzu_personal/recent", "suzu_personal/pairs", "suzu_personal/corr",
-                               "llm_rerank/unified/top_gate"}) {
+                               "llm_rerank/unified/top_gate", "llm_rerank/fuzzy_keep"}) {
             const std::string key = std::string("\"key\":\"") + k + "\"";
             CHECK(a.find(key) != std::string::npos);
             CHECK(d.find(key) != std::string::npos);
@@ -109,6 +109,7 @@ void test_settings_describe_and_read() {
     std::string j = read_settings(dir);
     CHECK(j.find(R"("llm_rerank/unified/top_gate":1.5)") != std::string::npos);
     CHECK(j.find(R"("llm_rerank/stage2":true)") != std::string::npos);
+    CHECK(j.find(R"("llm_rerank/fuzzy_keep":2)") != std::string::npos);
     CHECK(j.find(R"("recent_boost_filter/window_hours":72)") != std::string::npos);
     CHECK(j.find(R"("llm_rerank/unified/short_gate":2.5)") != std::string::npos);
     CHECK(j.find(R"("llm_rerank/unified/pg":1.5)") != std::string::npos);

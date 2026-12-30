@@ -1,0 +1,87 @@
+{
+  "test": [
+    "test-general",
+    "test-general-ui",
+    "test-pg100",
+    "test-old",
+    "test-ui",
+    "test-toggle",
+    "test-prior",
+    "test-five",
+    "test-qa",
+    "test-qa5",
+    "test-high",
+    "test-strict",
+    "test-base0",
+    "test-base1",
+    "test-fb-nowx0",
+    "test-fb-wx0",
+    "test-fb-simple",
+    "test-fb-c20h10",
+    "test-ui-noai",
+    "test-ui-neither",
+    "test-c20-noai"
+  ],
+  "ext2": [
+    "ext2-fb-simple",
+    "ext2-base0",
+    "ext2-base1"
+  ],
+  "ext5": [
+    "ext5-fb-simple",
+    "ext5-base0",
+    "ext5-base1"
+  ],
+  "initials": [
+    "initials-fb-simple"
+  ],
+  "XL": [
+    "XL-fb-simple"
+  ],
+  "test-typo": [
+    "test-typo-fb-simple"
+  ],
+  "pair-empty": [
+    "pair-empty-fb-simple"
+  ],
+  "pair-mid": [
+    "pair-mid-fb-simple"
+  ],
+  "pair-last": [
+    "pair-last-fb-simple"
+  ],
+  "pair-letters": [
+    "pair-letters-fb-simple"
+  ],
+  "partial": [
+    "test-general",
+    "test-general-ui",
+    "test-pg100",
+    "test-old",
+    "test-ui",
+    "test-toggle",
+    "test-prior",
+    "test-five",
+    "test-qa",
+    "test-qa5",
+    "test-high",
+    "test-strict",
+    "test-base0",
+    "test-base1",
+    "test-fb-nowx0",
+    "test-fb-wx0",
+    "test-fb-simple",
+    "test-fb-c20h10",
+    "test-ui-noai",
+    "test-ui-neither",
+    "test-c20-noai",
+    "partial-c20",
+    "partial-c20-toggle",
+    "partial-c20-five",
+    "partial-c20-qa5",
+    "partial-c20-high",
+    "partial-c20-strict",
+    "partial-c20-prior",
+    "partial-c20-prioroff"
+  ]
+}

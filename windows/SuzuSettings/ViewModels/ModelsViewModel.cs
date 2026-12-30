@@ -76,7 +76,7 @@ public sealed partial class ModelItemViewModel : ObservableObject
     /// <summary>右侧主按钮：已在本机显示“使用”，没下载显示“下载”。正在使用时不显示按钮。</summary>
     public bool ShowUseButton => CanActivate && !IsDownloading;
 
-    public bool ShowDownloadButton => !Item.Installed && CanDownload;
+    public bool ShowDownloadButton => !Reserved && !Item.Installed && CanDownload;
 
     /// <summary>“⋯”菜单里的“重新下载”，只给已在本机的模型。</summary>
     public bool ShowRedownload => Item.Installed && HasRepo;
@@ -85,10 +85,18 @@ public sealed partial class ModelItemViewModel : ObservableObject
     /// “模型管理”里的删除：已在本机、不是服务端选中的模型才能删。模型库接管推理时，选中的下载模型
     /// 虽然没在推理，但切回单模型时要用它，也不给删。
     /// </summary>
-    public bool ShowDeleteButton => Item.Installed && !Item.Active && !IsDownloading;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowDeleteButton))]
+    [NotifyPropertyChangedFor(nameof(ShowSelectedBadge))]
+    [NotifyPropertyChangedFor(nameof(ShowDownloadButton))]
+    private bool _reserved;
+
+    partial void OnReservedChanged(bool value) => DeleteCommand.NotifyCanExecuteChanged();
+
+    public bool ShowDeleteButton => Item.Installed && !Item.Active && !IsDownloading && !Reserved;
 
     /// <summary>选中的下载模型被模型库接管时，“模型管理”里既不显示“正在使用”也不给删，标成“已选中”。</summary>
-    public bool ShowSelectedBadge => Item.Active && Overridden;
+    public bool ShowSelectedBadge => (Item.Active && Overridden) || Reserved;
 
     public string DeleteConfirmText => $"删除 {Title}？再次使用时需要重新下载。";
 
@@ -174,6 +182,7 @@ public sealed partial class ModelsViewModel : PageViewModelBase
     [NotifyPropertyChangedFor(nameof(GrammarDetail))]
     [NotifyPropertyChangedFor(nameof(ShowGrammarDownloadButton))]
     [NotifyPropertyChangedFor(nameof(ShowGrammarSwitch))]
+    [NotifyPropertyChangedFor(nameof(MissingAccuracyFiles))]
     private bool _grammarInstalled;
 
     [ObservableProperty]
@@ -186,6 +195,7 @@ public sealed partial class ModelsViewModel : PageViewModelBase
     [NotifyPropertyChangedFor(nameof(ShowGrammarSwitch))]
     [NotifyCanExecuteChangedFor(nameof(DownloadGrammarCommand))]
     [NotifyCanExecuteChangedFor(nameof(ImportGrammarCommand))]
+    [NotifyPropertyChangedFor(nameof(CanToggleAccuracy))]
     private bool _isGrammarDownloading;
 
     [ObservableProperty]
@@ -217,7 +227,7 @@ public sealed partial class ModelsViewModel : PageViewModelBase
         get => _grammarEnabled;
         set
         {
-            if (_grammarEnabled == value) return;
+            if (_grammarEnabled == value || (!_suppressGrammarSwitch && !ManualModelsEnabled)) return;
             _grammarEnabled = value;
             OnPropertyChanged();
             OnPropertyChanged(nameof(GrammarDetail));
@@ -273,6 +283,7 @@ public sealed partial class ModelsViewModel : PageViewModelBase
         RefreshAiEnabled();
         await RefreshPleromaAsync(full: true);
         await RefreshModelCatalogAsync(cancellationToken);
+        OnPropertyChanged(nameof(CanToggleAccuracy));
     }
 
     private async Task RefreshModelCatalogAsync(CancellationToken cancellationToken)
@@ -322,6 +333,7 @@ public sealed partial class ModelsViewModel : PageViewModelBase
     internal Task DownloadAndInstallAsync(ModelItemViewModel card) =>
         GuardedAsync(async () =>
         {
+            if (AccuracyBusy || card.Reserved) return;
             if (_downloader == null)
             {
                 Feedback.Show(FeedbackSeverity.Warning, "不支持在线下载，请从文件导入", "");
@@ -330,6 +342,7 @@ public sealed partial class ModelsViewModel : PageViewModelBase
 
             if (!HardenedAccess.RequestModelDownload(_confirmInternet)) return;
             card.IsDownloading = true;
+            OnPropertyChanged(nameof(CanToggleAccuracy));
             card.DownloadProgress = card.PartialProgress;
             using var cts = new CancellationTokenSource();
             card.Cts = cts;
@@ -368,14 +381,16 @@ public sealed partial class ModelsViewModel : PageViewModelBase
                 card.Cts = null;
                 card.IsDownloading = false;
                 card.PartialProgress = _downloader.PartialProgress(card.Item);
+                OnPropertyChanged(nameof(CanToggleAccuracy));
             }
         });
 
     internal Task InstallFromFileAsync(ModelCatalogItem item) =>
         GuardedAsync(async () =>
         {
+            if (!ManualModelsEnabled) return;
             string? path = await _pickers.PickModelFileAsync();
-            if (path == null) return;
+            if (path == null || !ManualModelsEnabled) return;
 
             using (Busy.Begin())
             {
@@ -395,6 +410,7 @@ public sealed partial class ModelsViewModel : PageViewModelBase
     internal Task ActivateAsync(ModelCatalogItem item) =>
         BusyAsync(async () =>
         {
+            if (!ManualModelsEnabled) return;
             // 改用下载的模型：模型库这边停用，记住单模型模式（同 Mac 的 yieldToCatalog）
             if (!await YieldToCatalogAsync()) return;
             if (item.Active)
@@ -418,12 +434,13 @@ public sealed partial class ModelsViewModel : PageViewModelBase
             }
         });
 
-    private bool CanOperateGrammar() => !IsGrammarDownloading;
+    private bool CanOperateGrammar() => !IsGrammarDownloading && ManualModelsEnabled;
 
     [RelayCommand(CanExecute = nameof(CanOperateGrammar))]
     private Task DownloadGrammarAsync() =>
         GuardedAsync(async () =>
         {
+            if (!CanOperateGrammar()) return;
             if (_downloader == null)
             {
                 Feedback.Show(FeedbackSeverity.Warning, "不支持在线下载，请从文件导入", "");
@@ -464,6 +481,7 @@ public sealed partial class ModelsViewModel : PageViewModelBase
     private Task ImportGrammarAsync() =>
         GuardedAsync(async () =>
         {
+            if (!CanOperateGrammar()) return;
             if (_downloader == null)
             {
                 Feedback.Show(FeedbackSeverity.Warning, "无法导入", "这个版本不支持导入语法模型。");
@@ -471,7 +489,7 @@ public sealed partial class ModelsViewModel : PageViewModelBase
             }
 
             string? path = await _pickers.PickGrammarFileAsync();
-            if (path == null) return;
+            if (path == null || !CanOperateGrammar()) return;
 
             // 导入期间和下载一样锁住两个按钮，免得两边同时写同一个模型文件；
             // 也不绑定页面切换 token，切到别的页面时导入继续完成。

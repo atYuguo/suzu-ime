@@ -17,8 +17,31 @@ public abstract partial class SettingFieldViewModel : ObservableObject
     public SettingFieldMeta Meta { get; }
     public string Path => Meta.Path;
     public string Label => Meta.Label;
-    public string Help => Meta.Help;
-    public bool HasHelp => !string.IsNullOrEmpty(Meta.Help);
+    public string Help => ManagedByAccuracy ? "由“模型”中的“中文优先”管理。" : Meta.Help;
+    public bool HasHelp => !string.IsNullOrEmpty(Help);
+    protected JsonElement? AccuracyValue { get; private set; }
+    public bool ManagedByAccuracy => AccuracyValue.HasValue;
+
+    // 只替换控件显示值。快照、已保存的偏好和编辑中的草稿都不写入预设值。
+    internal void ShowAccuracy(IReadOnlyDictionary<string, JsonElement>? values)
+    {
+        JsonElement? next = values != null && values.TryGetValue(Path, out var v) ? v : null;
+        if (next == null && !ManagedByAccuracy) return;
+        AccuracyValue = next;
+        OnPropertyChanged(nameof(ManagedByAccuracy));
+        OnPropertyChanged(nameof(Help));
+        OnPropertyChanged(nameof(HasHelp));
+        OnPropertyChanged(nameof(HasError));
+        if (this is BoolFieldViewModel)
+        {
+            OnPropertyChanged(nameof(BoolFieldViewModel.CanEdit));
+            OnPropertyChanged(nameof(BoolFieldViewModel.ShownOn));
+        }
+        else if (this is NumberFieldViewModel)
+        {
+            OnPropertyChanged(nameof(NumberFieldViewModel.ShownNumber));
+        }
+    }
 
     /// <summary>设备不满足要求（核心 describe 里 available 为 false）：控件置灰，说明已换成原因。</summary>
     public bool IsAvailable => Meta.Available;
@@ -34,7 +57,7 @@ public abstract partial class SettingFieldViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(HasError))]
     private string _errorMessage = "";
 
-    public bool HasError => ErrorMessage.Length > 0;
+    public bool HasError => !ManagedByAccuracy && ErrorMessage.Length > 0;
 
     /// <summary>卡片是否显示。只对某些选项有意义的字段（如“双拼显示按键字母”）不适用时隐藏。</summary>
     [ObservableProperty]
@@ -122,10 +145,10 @@ public sealed partial class BoolFieldViewModel : SettingFieldViewModel
     /// <summary>开关上显示的状态：置灰（依赖不满足）时显示为关，保存的 <see cref="IsOn"/> 不变，条件满足后恢复。</summary>
     public bool ShownOn
     {
-        get => IsOn && DependencyMet;
+        get => ManagedByAccuracy ? AccuracyValue?.ValueKind == JsonValueKind.True : IsOn && DependencyMet;
         set
         {
-            if (DependencyMet) IsOn = value;
+            if (CanEdit) IsOn = value;
             else OnPropertyChanged();   // 置灰时控件被拨动也退回显示为关
         }
     }
@@ -136,7 +159,7 @@ public sealed partial class BoolFieldViewModel : SettingFieldViewModel
     [NotifyPropertyChangedFor(nameof(ShownOn))]
     private bool _dependencyMet = true;
 
-    public bool CanEdit => IsAvailable && DependencyMet;
+    public bool CanEdit => IsAvailable && DependencyMet && !ManagedByAccuracy;
 
     /// <summary>并进本卡片、以一行复选框显示的同组开关（如模糊音的各组声母）。它们仍是页面里独立保存的字段。</summary>
     public IReadOnlyList<BoolFieldViewModel> InlineOptions { get; internal set; } = Array.Empty<BoolFieldViewModel>();
@@ -338,7 +361,14 @@ public sealed partial class NumberFieldViewModel : SettingFieldViewModel
 
     /// <summary>数值框内容，用户清空时为 NaN。</summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShownNumber))]
     private double _number;
+
+    public double ShownNumber
+    {
+        get => AccuracyValue?.GetDouble() ?? Number;
+        set { if (!ManagedByAccuracy) Number = value; }
+    }
 
     partial void OnNumberChanged(double value) => RaiseValueChanged();
 

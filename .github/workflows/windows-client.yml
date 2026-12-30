@@ -3,6 +3,11 @@ name: Windows Client
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      macos_checks_in_caller:
+        description: The release workflow runs the macOS protocol and input core tests with the apps
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -13,6 +18,7 @@ concurrency:
 
 jobs:
   macos-protocol-and-core:
+    if: ${{ !inputs.macos_checks_in_caller }}
     name: Mac 协议与共享核心真依赖测试
     runs-on: macos-15
     timeout-minutes: 60
@@ -283,6 +289,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($file in @("rime_ice.schema.yaml", "rime_ice.dict.yaml", "dict_pack.lock", "cn_dicts")) {
             if (-not (Test-Path "tmp/stage-win/share/$file")) { throw "Missing Rime resource: $file" }
+          }
+          $schema = Get-Content -Raw -Encoding UTF8 "tmp/stage-win/share/rime_ice.schema.yaml"
+          if ($schema -notmatch '(?m)^  - suzu_grammar:/patch\?\r?\n  - suzu_accuracy:/patch\?\r?$') {
+            throw "Windows schema must load the Chinese priority preset after the grammar switch"
           }
 
       - name: 检查正式包 SuzuServer 拒绝 --stall-ping（退出码==2）
