@@ -210,7 +210,13 @@ if(SUZU_INPUT_CORE_WITH_AI)
   target_link_libraries(suzu_input_core PRIVATE suzu_runtime suzu_logic)
   target_compile_definitions(suzu_input_core PRIVATE SUZU_HAS_AI=1)
 else()
-  target_sources(suzu_input_core PRIVATE "${SUZU_REPO_ROOT}/core/logic/runtime_overrides.cpp")
+  # The settings C API also validates formula YAML in a standalone, AI-free build.
+  target_sources(suzu_input_core PRIVATE
+    "${SUZU_REPO_ROOT}/core/logic/runtime_overrides.cpp"
+    "${SUZU_REPO_ROOT}/core/logic/formula_variants.cpp"
+    "${SUZU_REPO_ROOT}/core/logic/utf8.cpp"
+    "${SUZU_REPO_ROOT}/core/logic/json.cpp"
+    "${SUZU_REPO_ROOT}/core/logic/clock.cpp")
 endif()
 
 # ---------------------------------------------------------------- 测试
