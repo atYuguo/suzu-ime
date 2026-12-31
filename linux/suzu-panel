@@ -20,9 +20,28 @@ os.umask(0o077)
 SCALE_UNIT = 120
 
 
-def connect_shell():
+def attach(bus, owner):
     from gi.repository import Gio, GLib
-    address = os.environ.pop("DBUS_SESSION_BUS_ADDRESS")
+    channel, peer = socket.socketpair()
+    try:
+        with peer:
+            fds = Gio.UnixFDList.new()
+            index = fds.append(peer.fileno())
+            reply, _ = bus.call_with_unix_fd_list_sync(
+                owner, "/org/gnome/Shell/Extensions/SuzuPanel", "org.suzu.Panel2", "Attach",
+                GLib.Variant("(h)", (index,)), GLib.VariantType.new("(i)"),
+                Gio.DBusCallFlags.NO_AUTO_START, 1200, fds, None)
+            scale, = reply.unpack()
+        channel.settimeout(.75)
+        return channel, min(3, max(1, scale / SCALE_UNIT))
+    except Exception:
+        channel.close()
+        raise
+
+
+def connect_shell(parent):
+    from gi.repository import Gio, GLib
+    address = os.environ.pop("DBUS_SESSION_BUS_ADDRESS", "")
     if not address.startswith("unix:") or ";" in address:
         raise ValueError
     flags = Gio.DBusConnectionFlags
@@ -39,17 +58,46 @@ def connect_shell():
         pid = query("GetConnectionUnixProcessID", owner)
         if not Path(f"/proc/{pid}/exe").samefile("/usr/bin/gnome-shell"):
             raise PermissionError
-        channel, peer = socket.socketpair()
-        with peer:
-            fds = Gio.UnixFDList.new()
-            index = fds.append(peer.fileno())
-            reply, _ = bus.call_with_unix_fd_list_sync(
-                owner, "/org/gnome/Shell/Extensions/SuzuPanel", "org.suzu.Panel2", "Attach",
-                GLib.Variant("(h)", (index,)), GLib.VariantType.new("(i)"),
-                Gio.DBusCallFlags.NO_AUTO_START, 1200, fds, None)
-            scale, = reply.unpack()
-        channel.settimeout(.2)
-        return channel, min(3, max(1, scale / SCALE_UNIT))
+
+        # GNOME removes the extension's object while locked. Subscribe before
+        # Attach so that a concurrent unlock cannot get lost. While waiting,
+        # Fcitx uses its own panel and sends this process no input whatsoever.
+        loop = GLib.MainLoop()
+
+        def changed(connection, sender, path, interface, signal, params):
+            if params.unpack()[1].get("state") == 1:
+                loop.quit()
+
+        def wake(*_):
+            loop.quit()
+            return GLib.SOURCE_CONTINUE
+
+        subscription = bus.signal_subscribe(
+            owner, "org.gnome.Shell.Extensions", "ExtensionStateChanged", "/org/gnome/Shell",
+            "suzu-panel@local.suzu-ime", Gio.DBusSignalFlags.NONE, changed)
+        try:
+            while True:
+                try:
+                    return attach(bus, owner)
+                except GLib.Error as error:
+                    if Gio.DBusError.get_remote_error(error) not in (
+                            "org.freedesktop.DBus.Error.UnknownMethod",
+                            "org.freedesktop.DBus.Error.UnknownObject"):
+                        raise
+                parent.sendall(b"W")
+                # Bound the wait even on shells that miss a state signal.
+                timeout = GLib.timeout_add_seconds(20, wake)
+                watch = GLib.io_add_watch(parent.fileno(), GLib.PRIORITY_DEFAULT,
+                                          GLib.IO_HUP | GLib.IO_ERR | GLib.IO_IN, wake)
+                try:
+                    loop.run()
+                finally:
+                    GLib.source_remove(watch)
+                    GLib.source_remove(timeout)
+                if select.select([parent], [], [], 0)[0]:
+                    raise ConnectionAbortedError
+        finally:
+            bus.signal_unsubscribe(subscription)
     finally:
         bus.close_sync(None)
 
@@ -205,8 +253,15 @@ def serve(parent, shell, scene):
 
 
 def main():
-    parent = socket.socket(fileno=0)
-    shell, scale = connect_shell()
+    from gi.repository import GLib
+    try:
+        parent = socket.socket(fileno=0)
+        if parent.family != socket.AF_UNIX or parent.type != socket.SOCK_SEQPACKET:
+            return 2
+        shell, scale = connect_shell(parent)
+    except (OSError, GLib.Error, ValueError):
+        # No Fcitx socket (e.g. a standalone launch) or no compatible Shell.
+        return 2
     isolate()
     base = Path(os.getenv("XDG_DATA_HOME", ""))
     data = (base if base.is_absolute() else Path.home() / ".local/share") / "suzu-fcitx5"
@@ -217,8 +272,12 @@ def main():
     scene = Scene(data, scale)
     scene.draw(dict(preedit="", candidates=[], caret=0, horizontal=True,
                     highlighted=-1, previous=False, next=False, ai=""), 0)
-    serve(parent, shell, scene)
+    try:
+        serve(parent, shell, scene)
+    except OSError:
+        # The session or the extension may disappear mid-frame.
+        return 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

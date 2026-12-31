@@ -7,10 +7,10 @@
 在仓库根目录运行以下命令。安装包不含下载脚本。此命令禁止 APT 下载，首次安装时须先准备好系统依赖。
 
 ```sh
-sudo apt install --no-download ./tmp/linux-build/fcitx5-suzu_2.3.0.5+local13_amd64.deb
+sudo apt install --no-download ./tmp/linux-build/fcitx5-suzu_2.3.0.5+local14_amd64.deb
 ```
 
-1. 安装或升级到 local13 后，请重启 Fcitx 5 或重新登录，以加载新版插件和推理进程。首次安装时，在「Fcitx 5 配置」里添加 **Suzu 拼音（Hardened）**。已添加的用户无需重复操作。
+1. 安装或升级到 local14 后，请重启 Fcitx 5 或重新登录，以加载新版插件和推理进程。首次安装时，在「Fcitx 5 配置」里添加 **Suzu 拼音（Hardened）**。已添加的用户无需重复操作。
 2. 切换到 Suzu，等「正在部署词库」提示消失。部署期间按键交给应用。输入 `nihao`，空格选首项，数字或鼠标选其他项，Page Up / Page Down 翻页。退格逐字母删除，Esc 取消组字，主键盘和小键盘回车直接上屏原始英文。
 3. 在 GNOME 搜索 **Suzu 设置**，或执行 `suzu-settings`。左上角可按功能或参数名筛选页面。
 
@@ -39,7 +39,9 @@ sudo apt install --no-download ./tmp/linux-build/fcitx5-suzu_2.3.0.5+local13_amd
 - **背景、挂件、边框** 支持背景对齐、重复、滚动、蒙版，GIF / APNG 挂件、翻转、去背景、像素还原，整图九宫格及边角分片。打开「个性装饰」后可编辑这些选项，关闭后保留素材，两种模式分别记忆基础样式。
 - **方寸画廊** 支持搜索、筛选、收藏、排序、重命名、覆盖、保存当前、批量选择或拖放 ZIP、导出和更新。删除画廊条目不影响正在使用的副本。自制或修改后导出的包无官方签名，在另一台设备上导入需要单独授权。旧版仅导入过配色的主题可以继续使用，恢复原始素材需重新导入 ZIP。
 
-重启后扩展未启用、没有有效的光标位置、桌面不兼容或自绘进程没有及时响应时，Suzu 使用 Fcitx 候选窗。关闭「Suzu 自绘候选窗」也能立即恢复 Fcitx 显示。只有单独确认「应用配色」才会改变 Fcitx 经典界面及其他使用该界面的输入法。字体回退、系统阴影和桌面缩放由 Linux 实现，与 Windows/macOS 有细微区别。
+扩展暂时不可用、光标位置缺失、桌面不兼容或绘制超时时，Suzu 使用 Fcitx 候选窗。从 local14 起，扩展恢复或光标位置重新有效时，仍在原输入框内的候选页会自动恢复自绘，无需再次按键或切换开关。失焦、取消组字、进入敏感输入框或关闭自绘后，会丢弃待恢复的页面。锁屏期间扩展保持停用。
+
+关闭「Suzu 自绘候选窗」可以切回 Fcitx 显示。只有单独确认「应用配色」才会改变 Fcitx 经典界面及其他使用该界面的输入法。字体回退、系统阴影和桌面缩放由 Linux 实现，与 Windows/macOS 有细微区别。
 
 ## 使用模型
 
@@ -66,6 +68,8 @@ sudo apt install --no-download ./tmp/linux-build/fcitx5-suzu_2.3.0.5+local13_amd
 输入拼音后立即按普通空格，首屏未翻页、未移动高亮和光标、未部分选词时，会尝试使用当前这一键已算好的结果。双模型打分或生成尚未完成时最多额外等 12 毫秒，命中后只读缓存重排。未赶上就选原首项。空格不会等待延迟纠错，按数字或鼠标选词仍按看到的候选上屏。
 
 补刷通知仅在原有匿名本机套接字上传递一个数字令牌。引擎只在最后一次编辑后 400 毫秒内补刷仍在输入的首屏，最多三次。选词、翻页、取消或切换输入框会让旧令牌失效。诊断中的 `deferred` 统计转到后台的等待次数，不记录输入内容。卡死检测和 Fcitx 通信超时仍然生效。
+
+按键与选词请求收到回复后立即返回，最长等待 600 毫秒。超时后按键交给应用，Suzu 清除当前组字，在后台等待推理进程清理会话。迟到的回复会被丢弃，按键不会重放。若进程再过 2 秒仍无响应，Suzu 会终止该进程并在重新激活时启动新进程。若进程在两次按键之间意外退出，Suzu 会清空过期的候选页，在原输入框仍有焦点且允许输入时尝试自动重启一次。Fcitx 日志可区分面板断线、请求超时、进程退出码和终止信号。这些消息不包含按键、候选或输入内容。
 
 原命令行导入入口仍可用于 PG200 或 PG100。请使用普通用户执行，并把示例路径换为实际文件。
 
@@ -125,8 +129,8 @@ cmake -G Ninja -S linux -B tmp/linux-build -DCMAKE_BUILD_TYPE=Release \
 cmake --build tmp/linux-build --parallel 3
 ctest --test-dir tmp/linux-build --output-on-failure
 (cd tmp/linux-build && cpack -G DEB)
-python3 -I linux/tests/package.py tmp/linux-build/fcitx5-suzu_2.3.0.5+local13_amd64.deb
-python3 -I linux/tests/shell.py tmp/linux-build/fcitx5-suzu_2.3.0.5+local13_amd64.deb
+python3 -I linux/tests/package.py tmp/linux-build/fcitx5-suzu_2.3.0.5+local14_amd64.deb
+python3 -I linux/tests/shell.py tmp/linux-build/fcitx5-suzu_2.3.0.5+local14_amd64.deb
 DESTDIR="$PWD/tmp/linux-stage" cmake --install tmp/linux-build
 python3 -I linux/tests/lan.py tmp/linux-stage/usr/lib/x86_64-linux-gnu/fcitx5/suzu
 ```
@@ -138,4 +142,4 @@ python3 -I -B linux/tests/qa5.py tmp/linux-stage/usr/lib/x86_64-linux-gnu/fcitx5
   "${XDG_DATA_HOME:-$HOME/.local/share}/suzu-fcitx5"
 ```
 
-构建核对 llama.cpp 提交、方案提交和词库摘要。CTest 包含离线渲染、匿名通道、动态素材、主题包、画廊授权、离线下载模拟、签名、备份、单模型、双模型长句输入与异步补刷、快速空格选词、回读、光标换词、敏感输入、旧索引升级和多整句候选测试。安装包测试在临时 HOME 和独立 D-Bus 中启动系统 Fcitx 5。安装了 gtk4-broadwayd 时也检查 GTK 各页。可选的 `shell.py` 要求 GNOME Shell 50，在独立的无头 Wayland 和临时 HOME 验证扩展、鼠标、滚轮、动态主题、敏感框与回退，不操作当前桌面。局域网测试单独运行，只在 127.0.0.1 使用两个临时端口。
+构建核对 llama.cpp 提交、方案提交和词库摘要。CTest 包含离线渲染、匿名通道、动态素材、主题包、画廊授权、离线下载模拟、签名、备份、单模型、双模型长句输入与异步补刷、推理超时和退出恢复、快速空格选词、回读、光标换词、敏感输入、旧索引升级和多整句候选测试。安装包测试在临时 HOME 和独立 D-Bus 中启动系统 Fcitx 5。安装了 gtk4-broadwayd 时也检查 GTK 各页。可选的 `shell.py` 要求 GNOME Shell 50，在独立的无头 Wayland 和临时 HOME 验证扩展、鼠标、滚轮、动态主题、敏感框、延迟绘制、光标丢失与扩展重连，不操作当前桌面。局域网测试单独运行，只在 127.0.0.1 使用两个临时端口。

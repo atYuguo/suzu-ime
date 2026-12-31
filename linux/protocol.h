@@ -15,6 +15,8 @@ enum class Op : int32_t { Activate, Clear, Key, Select, Previous, Next, Refresh 
 struct RefreshNotice { int32_t token; };
 // Activate.value is a bit mask. Existing 0/1 clients only enable local AI.
 inline constexpr int32_t localAI = 1, readContext = 2, cursorSwap = 4;
+// One-shot Activate hint for the first key after an unexpected worker exit.
+inline constexpr int32_t waitForStartup = 8;
 struct Request {
     Op op;
     int32_t value = 0;

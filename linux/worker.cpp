@@ -199,7 +199,7 @@ struct Worker {
             suzu_snapshot_release(s);
             if (status != SUZU_OK) return false;
         }
-        permissions = q.value;
+        permissions = q.value & (localAI | readContext | cursorSwap);
         return true;
     }
 
@@ -242,8 +242,16 @@ struct Worker {
             composing = false;
             if (q.op == Op::Clear) return Status::Ready;
         }
-        if (suzu_core_is_maintaining(core) || suzu_core_deploy_state(core) == SUZU_DEPLOY_RUNNING)
-            return Status::Deploying;
+        auto deploying = [this] {
+            return suzu_core_is_maintaining(core) || suzu_core_deploy_state(core) == SUZU_DEPLOY_RUNNING;
+        };
+        // A replacement worker checks the existing dictionaries in the
+        // background. Give that check a short grace period only if a key
+        // arrives during restart, within the client's activation deadline.
+        if (q.op == Op::Activate && (q.value & waitForStartup)) {
+            for (int i = 0; i < 70 && deploying(); ++i) usleep(5000);
+        }
+        if (deploying()) return Status::Deploying;
         if (q.op == Op::Activate && fs::remove(".deploy")) {
             if (suzu_core_deploy(core, true) != SUZU_OK) return Status::Failed;
             return Status::Deploying;

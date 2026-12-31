@@ -120,7 +120,21 @@ public:
             auto *ic = current_.get();
             if (ready_ && composing_ && ic && ic->hasFocus() && !restricted(ic->capabilityFlags()) && sessionAI_)
                 perform(ic, {Op::Refresh, token});
-        }, [this](const SwapReply &reply) { swap_.receive(reply); }),
+        }, [this](const SwapReply &reply) { swap_.receive(reply); }, [this] {
+            auto *ic = current_.get();
+            if (!ic) return;
+            // Start loading before the next key. A child that fails again
+            // before processing any keys must not cause a respawn loop.
+            const bool restart = ready_ && canRestart_ && ic->hasFocus() && !restricted(ic->capabilityFlags());
+            fresh_.unwatch();
+            ready_ = false;
+            forget(ic, !restart);
+            if (restart) {
+                canRestart_ = false;
+                firstKeyAfterExit_ = true;
+                ensure(ic);
+            }
+        }),
         swap_(instance.eventLoop(), [this](const SwapRequest &request) { return client_.sendSwap(request); },
             [this]() -> std::optional<SwapContext> {
                 auto *ic = current_.get();
@@ -145,9 +159,14 @@ public:
             auto *ic = current_.get();
             if (!pending_ || generation_ != serial || !ic || !ic->hasFocus() ||
                 restricted(ic->capabilityFlags())) return;
-            if (action == PanelClient::Fallback) {
-                auto last = std::move(pending_);
-                native(ic, *last);
+            if (action == PanelClient::Fallback || action == PanelClient::Resume) {
+                // Repaint only this focus's latest page. A new frame must also
+                // invalidate clicks queued against the previous presentation.
+                ic->inputPanel().reset();
+                if (action == PanelClient::Resume) {
+                    ++generation_;
+                    display(ic, *pending_);
+                } else native(ic, *pending_);
                 show(ic);
             } else if (action == -1 && pending_->previous) perform(ic, {Op::Previous});
             else if (action == -2 && pending_->next) perform(ic, {Op::Next});
@@ -155,13 +174,13 @@ public:
         }) {
         readAsIni(config_, configPath);
         applyConfig();
-        deployTimer_ = instance.eventLoop().addTimeEvent(CLOCK_MONOTONIC, 0, 10000,
+        activationTimer_ = instance.eventLoop().addTimeEvent(CLOCK_MONOTONIC, 0, 10000,
             [this](EventSourceTime *, uint64_t) {
                 auto *ic = current_.get();
                 if (ic && ic->hasFocus() && !restricted(ic->capabilityFlags())) ensure(ic);
                 return true;
             });
-        deployTimer_->setEnabled(false);
+        activationTimer_->setEnabled(false);
         cursor_ = instance.watchEvent(EventType::InputContextCursorRectChanged,
             EventWatcherPhase::PostInputMethod, [this](Event &event) {
                 auto *ic = static_cast<InputContextEvent &>(event).inputContext();
@@ -241,7 +260,7 @@ public:
         if (states.test(KeyState::Super)) mods |= 1 << 26;
         if (event.isRelease()) mods |= 1 << 30;
         const auto sym = key.sym() == FcitxKey_KP_Enter ? FcitxKey_Return : key.sym();
-        if (!ensure(ic) || swap_.key(event)) return;
+        if (!ensure(ic, std::exchange(firstKeyAfterExit_, false)) || swap_.key(event)) return;
         if (perform(ic, {Op::Key, static_cast<int32_t>(sym), mods}))
             event.filterAndAccept();
     }
@@ -290,8 +309,9 @@ private:
 
     void forget(InputContext *ic, bool repaint = true) {
         if (!ic || current_.get() != ic) return;
-        deployTimer_->setEnabled(false);
+        activationTimer_->setEnabled(false);
         swap_.cancel();
+        firstKeyAfterExit_ = false;
         host_ = {};
         sessionAI_ = composing_ = reportedPreedit_ = replacing_ = false;
         hideCustom();
@@ -308,7 +328,7 @@ private:
         }
     }
 
-    bool ensure(InputContext *ic) {
+    bool ensure(InputContext *ic, bool waitForRestart = false) {
         if (current_.get() == ic && ready_) return true;
         // Expired input contexts must also invalidate callbacks held by the UI.
         ++generation_;
@@ -318,6 +338,7 @@ private:
         current_ = ic->watch();
         Response r{};
         int permissions = *config_.ai ? localAI : 0;
+        if (waitForRestart) permissions |= waitForStartup;
         if (*config_.ai && *config_.context) {
             permissions |= readContext;
             if (*config_.swap) permissions |= cursorSwap;
@@ -327,16 +348,18 @@ private:
         ready_ = status == Status::Ready;
         sessionAI_ = *config_.ai;
         if (canRead(ic)) observe(ic);
-        if (status == Status::Deploying) {
-            deployTimer_->setNextInterval(150000);
-            deployTimer_->setOneShot();
+        if (status == Status::Deploying || client_.recovering()) {
+            activationTimer_->setNextInterval(150000);
+            activationTimer_->setOneShot();
         } else {
-            deployTimer_->setEnabled(false);
+            activationTimer_->setEnabled(false);
         }
         ic->inputPanel().reset();
         if (!ready_) {
-            ic->inputPanel().setAuxUp(Text(status == Status::Deploying ?
-                "Suzu 正在部署词库，暂时直通按键" : "Suzu 服务不可用，暂时直通按键"));
+            const char *message = "Suzu 服务不可用，暂时直通按键";
+            if (status == Status::Deploying) message = "Suzu 正在部署词库，暂时直通按键";
+            if (client_.recovering()) message = "Suzu 正在恢复，暂时直通按键";
+            ic->inputPanel().setAuxUp(Text(message));
         }
         show(ic);
         return ready_;
@@ -346,9 +369,13 @@ private:
         Response r{};
         if (client_.call(request, r) != Status::Ready) {
             ready_ = false;
-            forget(ic);
+            fresh_.unwatch();
+            const bool retry = client_.recovering() && ic->hasFocus() && !restricted(ic->capabilityFlags());
+            forget(ic, !retry);
+            if (retry) ensure(ic);
             return false;
         }
+        if (request.op == Op::Key) canRestart_ = true;
         // The core vetoes late updates after edits, paging or a new session.
         // A refresh is only allowed to replace an untouched candidate page.
         if (request.op == Op::Refresh && (!r.handled || *r.commit || !*r.preedit)) return false;
@@ -375,18 +402,27 @@ private:
         if (version != generation_ || current_.get() != ic) return r.handled;
         ic->inputPanel().reset();
         pending_.reset();
-        const bool inlineCode = *config_.clientPreedit && ic->capabilityFlags().test(CapabilityFlag::Preedit);
-        if ((r.count || (*r.preedit && !inlineCode)) && *config_.customPanel && ic->hasFocus() &&
-            !restricted(ic->capabilityFlags()) && custom_.present(*ic, version, serialize(r, inlineCode))) {
+        if ((r.count || (*r.preedit && !inlinePreedit(ic))) && *config_.customPanel && ic->hasFocus() &&
+            !restricted(ic->capabilityFlags())) {
+            // Keep display data during native fallback, never a pending commit.
             std::memset(r.commit, 0, sizeof r.commit);
             pending_ = std::make_unique<Response>(r);
-            preedit(ic, r, true);
+            display(ic, r);
         } else {
             custom_.hide();
             native(ic, r);
         }
         show(ic);
         return r.handled;
+    }
+
+    bool inlinePreedit(InputContext *ic) const {
+        return *config_.clientPreedit && ic->capabilityFlags().test(CapabilityFlag::Preedit);
+    }
+
+    void display(InputContext *ic, const Response &r) {
+        if (custom_.present(*ic, generation_, serialize(r, inlinePreedit(ic)))) preedit(ic, r, true);
+        else native(ic, r);
     }
 
     const char *badge(const Response &r) const {
@@ -418,7 +454,7 @@ private:
         if (!*r.preedit) return;
         Text text(r.preedit, {TextFormatFlag::Underline, TextFormatFlag::DontCommit});
         text.setCursor(byteCursor(r.preedit, r.caret));
-        if (*config_.clientPreedit && ic->capabilityFlags().test(CapabilityFlag::Preedit))
+        if (inlinePreedit(ic))
             ic->inputPanel().setClientPreedit(text);
         else if (!custom) ic->inputPanel().setPreedit(text);
     }
@@ -444,10 +480,11 @@ private:
     std::unique_ptr<HandlerTableEntry<EventHandler>> cursor_;
     std::vector<std::unique_ptr<HandlerTableEntry<EventHandler>>> focus_;
     TrackableObjectReference<InputContext> current_, fresh_;
-    bool ready_ = false, composing_ = false, reportedPreedit_ = false, sessionAI_ = false;
+    bool ready_ = false, canRestart_ = true, firstKeyAfterExit_ = false;
+    bool composing_ = false, reportedPreedit_ = false, sessionAI_ = false;
     bool replacing_ = false, replacementEcho_ = false;
     uint64_t generation_ = 0;
-    std::unique_ptr<EventSourceTime> deployTimer_;
+    std::unique_ptr<EventSourceTime> activationTimer_;
     std::unique_ptr<HandlerTableEntry<EventHandler>> monitor_, surrounding_;
 };
 

@@ -5,14 +5,26 @@ from pathlib import Path
 import runpy
 import socket
 import struct
+import subprocess
 import tempfile
 import unittest
 
-PANEL = runpy.run_path(str(Path(__file__).resolve().parents[1] / "suzu-panel"))
+SCRIPT = Path(__file__).resolve().parents[1] / "suzu-panel"
+PANEL = runpy.run_path(str(SCRIPT))
 STATE = "20 60 1 24 1 1000 1 2 0 0 1 1\0ni\0\0" + "1\0你\0nǐ"
 
 
 class PanelTests(unittest.TestCase):
+    def test_unavailable_session(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = {"HOME": home, "LANG": "C.UTF-8", "DBUS_SESSION_BUS_ADDRESS": "unix:path=" + home + "/missing"}
+            parent, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
+            with parent, child:
+                for stdin in (subprocess.DEVNULL, child):
+                    proc = subprocess.run([SCRIPT], env=env, stdin=stdin, capture_output=True, timeout=5)
+                    self.assertEqual(proc.returncode, 2, proc.stderr)
+                    self.assertEqual((proc.stdout, proc.stderr), (b"", b""))
+
     def test_wire_format(self):
         seq, rect, state = PANEL["decode"](("S 16 " + STATE).encode())
         self.assertEqual((seq, rect), (16, [20, 60, 1, 24, 1, 1000]))

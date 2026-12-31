@@ -54,6 +54,16 @@ def run(package):
             subprocess.run(["dpkg-deb", "-x", package, root], check=True)
         extension = home / "usr/share/gnome-shell/extensions" / UUID / "extension.js"
         script = "let testPointer;\n" + extension.read_text()
+        script = script.replace("            const updated = ", """
+            const delay = GLib.get_home_dir() + '/delay';
+            if (GLib.file_test(delay, GLib.FileTest.EXISTS)) {
+                GLib.unlink(delay);
+                await new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, 420, () => {
+                    resolve();
+                    return GLib.SOURCE_REMOVE;
+                }));
+            }
+            const updated = """)
         script = script.replace("        this.seq = null;", """
         GLib.file_set_contents(GLib.get_home_dir() + '/probe', '[]');
         this.seq = null;""").replace("            actor.show();\n        }",
@@ -167,7 +177,11 @@ def session(home):
         commits = []
         bus.signal_subscribe(name, iface, "CommitString", ic, None, 0,
                              lambda *args: commits.append(args[5].unpack()[0]))
-        invoke("SetCapability", "(t)", ((1 << 24) | 2,))
+        native = []
+        bus.signal_subscribe(name, iface, "UpdateClientSideUI", ic, None, 0,
+                             lambda *args: native.append(len(args[5].unpack()[4])))
+        capabilities = (1 << 24) | (1 << 39) | 2
+        invoke("SetCapability", "(t)", (capabilities,))
         invoke("FocusIn")
         invoke("SetCursorRect", "(iiii)", (40, 30, 1, 20))
         subprocess.run(["fcitx5-remote", "-s", "suzu"], check=True)
@@ -180,6 +194,14 @@ def session(home):
         assert before[5:7] == [120, 1]
         invoke("SetCursorRect", "(iiii)", (80, 60, 1, 20))
         wait(lambda: probe() and probe()[1:3] == [before[1] + 40, before[2] + 30])
+        # Missing geometry temporarily uses the native list. The old page
+        # must reappear with a fresh serial without another key event.
+        invoke("SetCursorRect", "(iiii)", (0, 0, 0, 0))
+        wait(lambda: not probe() and native and native[-1] > 0)
+        invoke("SetCursorRect", "(iiii)", (80, 60, 1, 20))
+        wait(lambda: probe() and not native[-1])
+        assert probe()[0] != before[0] and probe()[-1] == before[-1]
+        before = probe()
 
         # Only the disposable compositor can own this display. Change its
         # scale temporarily while the same static composition is visible.
@@ -238,23 +260,48 @@ def session(home):
         invoke("SetCapability", "(t)", (2 | (1 << 36),))
         wait(lambda: not probe())
         assert not key("a")
-        invoke("SetCapability", "(t)", (2,))
+        invoke("SetCapability", "(t)", (capabilities,))
         assert key("a")
         wait(probe)
         assert key(0xff1b)
         wait(lambda: not probe())
+        native.clear()
+        (home / "delay").touch()
+        slow = time.monotonic()
         assert key("n")
         wait(probe)
+        assert time.monotonic() - slow >= .4 and not any(native)
         assert shell_extension("DisableExtension")
         wait(lambda: shell_extension()["state"] != 1)
+        wait(lambda: not probe() and native and native[-1] > 0)
         assert key("i") and key("h") and key("a") and key("o") and key(" ")
         wait(lambda: commits == ["你好", "你好"])
+        for letter in "nihao":
+            assert key(letter)
+        wait(lambda: native[-1] > 0)
+        time.sleep(1)  # let the helper attempt Attach while the object is absent
+        assert not probe()
+        started = time.monotonic()
+        assert shell_extension("EnableExtension")
+        wait(lambda: probe() and not native[-1], 3)
+        print("Restored without a key in %.2fs" % (time.monotonic() - started), flush=True)
+        assert owner(name, fcitx) and -2 in probe()[-1]
+        assert key(" ")
+        wait(lambda: commits == ["你好"] * 3 and not probe())
+        # Losing focus while the panel is hidden must discard the page.
+        assert key("n")
+        wait(probe)
+        invoke("SetCursorRect", "(iiii)", (0, 0, 0, 0))
+        wait(lambda: not probe() and native[-1] > 0)
         invoke("FocusOut")
+        invoke("SetCursorRect", "(iiii)", (80, 60, 1, 20))
+        time.sleep(.2)
+        assert not probe() and commits == ["你好"] * 3
         invoke("DestroyIC")
         subprocess.run(["fcitx5-remote", "-e"], check=True)
         fcitx.wait(timeout=5)
         window.destroy()
-        print("GNOME Shell passed: display, cursor movement, paging, mouse, wheel, animation, focus, sensitive, fallback")
+        print("GNOME Shell passed: display, cursor, paging, mouse, wheel, animation, focus, sensitive, delay, reconnect")
     finally:
         for proc in (fcitx, shell):
             if proc and proc.poll() is None:
