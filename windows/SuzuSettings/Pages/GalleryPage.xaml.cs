@@ -395,7 +395,7 @@ public sealed partial class GalleryPage : Page
         corner.Children.Add(favBtn);
         corner.Children.Add(MakePill(sourceLabel));
 
-        var body = new StackPanel { Spacing = 10 };
+        var body = new StackPanel { Spacing = 10, Padding = new Thickness(0, 0, 0, CardSlack) };
         body.Children.Add(previewHost);
         body.Children.Add(MakeCardRow(MakeNameLine(item.Meta.Name, author, isOfficial), corner, 22));
         body.Children.Add(MakeCardRow(leftActions, moreBtn, 24));
@@ -403,7 +403,7 @@ public sealed partial class GalleryPage : Page
         var card = new Border
         {
             CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(12),
+            Padding = new Thickness(12, 12, 12, 12 - CardSlack),
             BorderThickness = new Thickness(isActive ? 1.5 : 1),
             BorderBrush = CardBorderBrush(isActive, false),
             Background = CardFillBrush(false),
@@ -515,7 +515,7 @@ public sealed partial class GalleryPage : Page
                 break;
         }
 
-        var body = new StackPanel { Spacing = 10 };
+        var body = new StackPanel { Spacing = 10, Padding = new Thickness(0, 0, 0, CardSlack) };
         body.Children.Add(previewHost);
         body.Children.Add(MakeCardRow(MakeNameLine(theme.Name, theme.Author, official), MakePill("在线"), 22));
         body.Children.Add(MakeCardRow(actions, new TextBlock
@@ -529,7 +529,7 @@ public sealed partial class GalleryPage : Page
         var card = new Border
         {
             CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(12),
+            Padding = new Thickness(12, 12, 12, 12 - CardSlack),
             BorderThickness = new Thickness(1),
             BorderBrush = CardBorderBrush(false, false),
             Background = CardFillBrush(false),
@@ -555,6 +555,12 @@ public sealed partial class GalleryPage : Page
     }
 
     // ---------------------------------------------------------------- UI 辅助
+
+    /// <summary>
+    /// 卡片内容底部的余量。网格里每张卡片都用第一张的高度，当前主题的边框粗一些，缩放取整也会差一两个像素，
+    /// 放不下的部分从底部截掉：截在余量里，不截到按钮的下边框。
+    /// </summary>
+    private const double CardSlack = 4;
 
     /// <summary>卡片里的小按钮：对应 Mac 的 controlSize(.small)，字 12、高 24、圆角 6。</summary>
     private static T SmallButton<T>(T b) where T : Control
