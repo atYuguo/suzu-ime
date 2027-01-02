@@ -24,7 +24,8 @@ public:
 
     // 检查覆盖文件是否有变化，返回单调递增的版本号。
     // 无通知且距上次检查不足轮询间隔时直接返回缓存版本号，零磁盘 I/O。
-    uint64_t refresh(const std::string & user_dir, bool force = false);
+    // poll 还会在每次实际检查后递增。文件内容没变时，关联的模型文件仍可能刚刚安装好。
+    uint64_t refresh(const std::string & user_dir, bool force = false, uint64_t * poll = nullptr);
 
     // 取当前覆盖快照（线程安全拷贝）
     Snapshot snapshot() const;
@@ -52,7 +53,7 @@ private:
 
     mutable std::mutex mu_;
     std::string user_dir_;
-    uint64_t version_ = 0;
+    uint64_t version_ = 0, poll_ = 0;
     uint64_t seen_notify_ = 0;
     int64_t last_check_ms_ = 0;
     bool has_checked_ = false;

@@ -223,7 +223,6 @@ SYNC_JNI(jlong, nativeCreate)(JNIEnv* env, jobject self, jbyteArray user, jbyteA
     h->emit = [p = host.get()](const std::string& e, const std::string& d) { p->emit(e, d); };
     h->host = std::move(host);
     h->service = std::make_unique<sy::Service>(h->user_dir, sy::HelloInfo{h->name, "android"}, *h->host, h->emit, h->gate);
-    h->service->accept_offers(true);
     return reinterpret_cast<jlong>(h.release());
   } catch (...) {
     return 0;
@@ -259,10 +258,6 @@ SYNC_JNI(jboolean, nativeSyncNow)(JNIEnv* env, jobject, jlong h, jbyteArray peer
   return h && H(h)->service->sync_now(bytes(env, peer), &err) ? JNI_TRUE : JNI_FALSE;
 }
 
-SYNC_JNI(jboolean, nativeSendOffer)(JNIEnv* env, jobject, jlong h, jbyteArray peer, jbyteArray text) {
-  std::string err;
-  return h && H(h)->service->send_offer(bytes(env, peer), bytes(env, text), &err) ? JNI_TRUE : JNI_FALSE;
-}
 
 SYNC_JNI(jboolean, nativeSetPeer)(JNIEnv* env, jobject, jlong h, jbyteArray peer, jbyteArray prefs) {
   std::string err;

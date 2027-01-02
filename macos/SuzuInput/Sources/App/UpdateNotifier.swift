@@ -86,13 +86,11 @@ final class UpdateNotifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private func checkIfDue(interval: TimeInterval = AppUpdater.checkInterval) {
-        guard let dir = userDataDir else { return }
+        guard NetworkAccess.current.internet, let dir = userDataDir else { return }
         let state = UpdateState.load(from: dir)
         let now = Date()
         guard AppUpdater.shouldAutoCheck(state: state, now: now, interval: interval) else { return }
 
-        // 重载磁盘上的线路偏好，用户在设置里改完线路后无需重登即可生效
-        NetworkRoutes.shared.bind(userDataDir: dir)
         let current = AppUpdater.currentVersion
         Task.detached(priority: .utility) { [weak self] in
             do {

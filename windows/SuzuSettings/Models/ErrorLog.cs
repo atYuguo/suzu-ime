@@ -1,8 +1,7 @@
 namespace SuzuSettings.Models;
 
 /// <summary>
-/// 把界面层捕获的异常完整写入 %LOCALAPPDATA%\Suzu\logs\settings-errors.log，
-/// 反馈条只显示一句话，排查时看这里的堆栈。写日志失败不影响界面。
+/// 只写异常类型和错误码。异常文本、调用栈和参数可能包含输入内容。
 /// </summary>
 public static class ErrorLog
 {
@@ -18,7 +17,7 @@ public static class ErrorLog
         {
             lock (Gate)
             {
-                if (!Repeat.Allow($"{source} {ex.HResult:X8} {ex.GetType()} {FirstLine(ex.Message)}", Environment.TickCount64, out string more)) return;
+                if (!Repeat.Allow($"{ex.HResult:X8} {ex.GetType()}", Environment.TickCount64, out string more)) return;
                 Directory.CreateDirectory(System.IO.Path.GetDirectoryName(PathOnDisk)!);
                 var info = new FileInfo(PathOnDisk);
                 if (info.Exists && info.Length > MaxBytes)
@@ -26,7 +25,7 @@ public static class ErrorLog
                     File.Delete(PathOnDisk);
                 }
                 File.AppendAllText(PathOnDisk,
-                    $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {source} HRESULT=0x{ex.HResult:X8}{more}{Environment.NewLine}{ex}{Environment.NewLine}{Environment.NewLine}");
+                    $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {ex.GetType().Name} HRESULT=0x{ex.HResult:X8}{more}{Environment.NewLine}");
             }
         }
         catch

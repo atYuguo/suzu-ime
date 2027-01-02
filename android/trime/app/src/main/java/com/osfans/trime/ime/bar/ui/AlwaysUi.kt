@@ -42,7 +42,6 @@ class AlwaysUi(
 
     enum class State {
         Toolbar,
-        Clipboard,
         InlineSuggestion,
         FixSuggestion,
     }
@@ -72,14 +71,13 @@ class AlwaysUi(
 
     val buttonsUi = ButtonsBarUi(ctx, scope, onButtonClick)
 
-    val clipboardUi = ClipboardSuggestionUi(ctx, scope)
 
     val inlineSuggestionsUi = InlineSuggestionsUi(ctx) {
         runCatching { scope.color("candidate_background") }.getOrElse { scope.colors.backColor }
     }
 
     // 选错修正建议“A → B”（SuzuFix）
-    val fixUi = ClipboardSuggestionUi(ctx, scope, R.drawable.ic_baseline_edit_24)
+    val fixUi = FixSuggestionUi(ctx, scope, R.drawable.ic_baseline_edit_24)
 
     val hideKeyboardButton = ToolButton(ctx, R.drawable.ic_baseline_arrow_drop_down_24, scope)
     private val rightMostButton =
@@ -105,7 +103,6 @@ class AlwaysUi(
     private val animator =
         ViewAnimator(ctx).apply {
             add(buttonsUi.root, lParams(matchParent, matchParent))
-            add(clipboardUi.root, lParams(matchParent, matchParent))
             add(inlineSuggestionsUi.root, lParams(matchParent, matchParent))
             add(fixUi.root, lParams(matchParent, matchParent))
         }
@@ -174,7 +171,6 @@ class AlwaysUi(
         leftMostButton.refreshColors()
         hideKeyboardButton.refreshColors()
         buttonsUi.refreshColors()
-        clipboardUi.refreshColors()
         fixUi.refreshColors()
         inlineSuggestionsUi.refreshColors()
     }

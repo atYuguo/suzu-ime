@@ -1,4 +1,5 @@
 #include "sync/habits_sync.h"
+#include "logic/privacy_limits.h"
 
 #include <algorithm>
 #include <chrono>
@@ -246,6 +247,7 @@ struct RecentRow {
 
 std::vector<RecentRow> parse_recent(const std::string & text) {
     std::vector<RecentRow> rows;
+    const int64_t now = now_ms() / 1000;
     std::istringstream in(text);
     std::string line;
     while (std::getline(in, line)) {
@@ -254,6 +256,7 @@ std::vector<RecentRow> parse_recent(const std::string & text) {
         while (i < line.size() && line[i] >= '0' && line[i] <= '9') i++;
         if (i == 0 || i >= line.size() || line[i] != '\t' || i + 1 >= line.size()) continue;
         const int64_t ts = std::strtoll(line.substr(0, i).c_str(), nullptr, 10);
+        if (!privacy::recent(ts, now)) continue;
         std::string word = line.substr(i + 1);
         if (word.find('\t') != std::string::npos) continue;
         rows.push_back(RecentRow{ts, std::move(word)});
@@ -269,12 +272,9 @@ std::string serialize_rows(const std::vector<RecentRow> & rows) {
 }
 
 // 导出：按时间升序取最新 kMaxRecentRecords 行（同一分钟用了几次同一个词就有几行，不去重）
-std::string serialize_recent(std::vector<RecentRow> & rows) {
-    std::stable_sort(rows.begin(), rows.end());
-    if (rows.size() > kMaxRecentRecords) {
-        rows.erase(rows.begin(), rows.end() - static_cast<std::ptrdiff_t>(kMaxRecentRecords));
-    }
-    return serialize_rows(rows);
+std::string serialize_recent(const std::vector<RecentRow> & rows) {
+    if (rows.size() <= kMaxRecentRecords) return serialize_rows(rows);
+    return serialize_rows({rows.end() - static_cast<std::ptrdiff_t>(kMaxRecentRecords), rows.end()});
 }
 
 // 合并：时间戳取整到分钟，同一 (时间, 词) 可以有几行，表示那一分钟用了几次。
@@ -358,8 +358,8 @@ bool exchange_recent_words(const std::string & user_dir, const std::string * rem
     auto rows = read_file_text(path, &text) ? parse_recent(text) : std::vector<RecentRow>{};
     std::stable_sort(rows.begin(), rows.end());
     if (before) {
-        auto copy = rows;
-        *before = serialize_recent(copy);
+        // 已按时间排好序，无需为导出再次排序。
+        *before = serialize_recent(rows);
     }
     if (remote) {
         auto merged = merge_rows(rows, parse_recent(*remote));

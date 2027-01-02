@@ -1,5 +1,7 @@
 package com.osfans.trime.suzu.migration
 
+import com.osfans.trime.suzu.LocalDocuments
+
 import com.osfans.trime.suzu.ShizukuAccess
 import com.osfans.trime.suzu.dict.ProgressDialog
 import android.content.Context
@@ -30,7 +32,7 @@ internal class LegacyPackageMigration(
     private val prefs get() = PreferenceManager.getDefaultSharedPreferences(activity)
 
     // 选文件期间系统可能回收并重建界面，用户选的“覆盖”要存下来，否则回来后会悄悄变成不覆盖
-    private val backupPicker = activity.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    private val backupPicker = activity.registerForActivityResult(LocalDocuments.Open()) { uri ->
         replaceExisting = prefs.getBoolean(PICKER_REPLACE, replaceExisting)
         prefs.edit { remove(PICKER_REPLACE) }
         if (uri == null) show(replaceExisting) else migrate { LegacyRimeFiles.fromZip(activity, uri, replaceExisting) }

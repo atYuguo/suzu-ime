@@ -24,7 +24,6 @@ import kotlin.math.roundToInt
  *   改完热重载。旧版存在 SharedPreferences，启动时搬一次，见 [migrateLegacy]。
  * - 选错修正提示和光标换词在 Kotlin 里，[SuzuFix] 经 [RankSettings.cached] 读。
  * - AI 重排本身不存偏好：开关状态以守护进程为准（ai_status.json），见 [aiState]。
- * - 诊断记录用用户目录里的 .enabled 文件，原生管线在部署时读取，见 [Diag]。
  */
 object SuzuFeatures {
     enum class Feature(
@@ -158,33 +157,5 @@ object SuzuFeatures {
     /** 守护进程启动时读这个文件决定开关；没有这个文件时默认开 */
     fun saveAiChoice(on: Boolean) {
         runCatching { DataManager.userDataDir.resolve("ai_enabled.state").writeText(if (on) "1" else "0") }
-    }
-
-    // ---- 诊断记录 ----
-
-    enum class Diag(
-        val file: String,
-        @StringRes private val titleRes: Int,
-        @StringRes private val summaryRes: Int,
-    ) {
-        SelectStats("select_stats.enabled", R.string.suzu_d_stats, R.string.suzu_d_stats_summary),
-        SelectCorpus("select_corpus.enabled", R.string.suzu_d_corpus, R.string.suzu_d_corpus_summary),
-        InputLog("input_log.enabled", R.string.suzu_d_inputlog, R.string.suzu_d_inputlog_summary),
-        ;
-
-        val title: String get() = appContext.getString(titleRes)
-        val summary: String get() = appContext.getString(summaryRes)
-    }
-
-    fun isOn(d: Diag) = DataManager.userDataDir.resolve(d.file).isFile
-
-    /** 返回是否改成功 */
-    fun set(
-        d: Diag,
-        on: Boolean,
-    ): Boolean {
-        val f = DataManager.userDataDir.resolve(d.file)
-        runCatching { if (on) f.createNewFile() else f.delete() }
-        return f.isFile == on
     }
 }

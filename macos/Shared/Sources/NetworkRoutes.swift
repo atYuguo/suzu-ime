@@ -35,16 +35,16 @@ enum RouteEndpoint: String, CaseIterable, Codable, Identifiable, Sendable {
     /// 轻量探测地址（HEAD，不拉正文，不消耗 GitHub API 限额）
     var probeURL: URL {
         switch self {
-        case .github: return URL(string: "https://github.com/1zumiii/suzu-ime/releases/latest")!
-        case .cloudflare: return URL(string: "https://download.suzu-ime.com/latest.json")!
-        case .edgeone: return URL(string: "https://mirror.suzu-ime.com/latest.json")!
+        case .github: return URL(string: "https://github.com/atYuguo/suzu-ime")!
+        case .cloudflare: return URL(string: "https://download.suzu-ime.com/")!
+        case .edgeone: return URL(string: "https://mirror.suzu-ime.com/")!
         case .huggingface: return URL(string: "https://huggingface.co/")!
         case .hfMirror: return URL(string: "https://hf-mirror.com/")!
         }
     }
 }
 
-/// 资源与更新线路偏好（软件更新、词库、语法模型、在线画廊等）
+/// 资源与更新线路偏好（词库、语法模型、在线画廊等）
 enum ResourceRoutePreference: String, CaseIterable, Codable, Identifiable, Sendable {
     case auto
     case github
@@ -370,6 +370,7 @@ final class NetworkRoutes: @unchecked Sendable {
 
     /// 若本次启动尚未探测（或距上次探测超过 10 分钟），并发探测全部 5 个站点；已有进行中的探测则直接复用
     func probeIfNeeded(maxAge: TimeInterval = 600) async {
+        guard NetworkAccess.current.internet else { return }
         let existing: Task<Void, Never>? = lock.withLock {
             if let task = probeTask { return task }
             if let last = _snapshot.lastProbedAt, Date().timeIntervalSince(last) < maxAge {
@@ -393,6 +394,7 @@ final class NetworkRoutes: @unchecked Sendable {
 
     /// 强制重新并发探测全部 5 个站点；每完成一个节点立即广播更新
     func probeAll(timeout: TimeInterval = 3.5) async {
+        guard NetworkAccess.current.internet else { return }
         let task: Task<Void, Never> = lock.withLock {
             if let existing = probeTask { return existing }
             _snapshot.isProbing = true
@@ -411,18 +413,10 @@ final class NetworkRoutes: @unchecked Sendable {
     }
 
     private func runProbes(timeout: TimeInterval) async {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = timeout
-        config.timeoutIntervalForResource = timeout
-        config.waitsForConnectivity = false
-        let delegate = NoRedirectDelegate()
-        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
-
         await withTaskGroup(of: (RouteEndpoint, RouteProbeStatus).self) { group in
             for endpoint in RouteEndpoint.allCases {
                 group.addTask {
-                    let result = await Self.probe(endpoint, session: session, timeout: timeout)
+                    let result = await Self.probe(endpoint, timeout: timeout)
                     return (endpoint, result)
                 }
             }
@@ -442,7 +436,7 @@ final class NetworkRoutes: @unchecked Sendable {
         postChanged()
     }
 
-    private static func probe(_ endpoint: RouteEndpoint, session: URLSession, timeout: TimeInterval) async -> RouteProbeStatus {
+    private static func probe(_ endpoint: RouteEndpoint, timeout: TimeInterval) async -> RouteProbeStatus {
         var req = URLRequest(url: endpoint.probeURL)
         req.httpMethod = "HEAD"
         req.cachePolicy = .reloadIgnoringLocalCacheData
@@ -450,7 +444,7 @@ final class NetworkRoutes: @unchecked Sendable {
         req.setValue("Suzu-macOS/\(AppUpdater.currentVersion.description)", forHTTPHeaderField: "User-Agent")
         let start = CFAbsoluteTimeGetCurrent()
         do {
-            let (_, response) = try await session.data(for: req)
+            let (_, response) = try await ReadOnlyHTTP.data(for: req, purpose: .probe)
             guard let http = response as? HTTPURLResponse, (200..<400).contains(http.statusCode) else {
                 return .unreachable
             }
@@ -465,14 +459,4 @@ final class NetworkRoutes: @unchecked Sendable {
         NotificationCenter.default.post(name: Self.changedNotification, object: nil)
     }
 
-    private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-        func urlSession(
-            _ session: URLSession,
-            task: URLSessionTask,
-            willPerformHTTPRedirection response: HTTPURLResponse,
-            newRequest request: URLRequest
-        ) async -> URLRequest? {
-            nil
-        }
-    }
 }

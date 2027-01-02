@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using SuzuSettings.Models;
+using SuzuSettings.Services;
 using SuzuSettings.ViewModels;
 using SuzuSettings.Views;
 
@@ -126,7 +127,7 @@ public sealed partial class AppearanceFrameCard : UserControl
     private static UIElement PieceContent(FramePieceCell cell)
     {
         // TODO(windows): 像素画缩略图在 Image 里会被平滑缩放。
-        if (cell.HasImage && File.Exists(cell.ImagePath))
+        if (cell.HasImage && NetworkPolicy.LocalPath(cell.ImagePath) && File.Exists(cell.ImagePath))
         {
             return new Image
             {

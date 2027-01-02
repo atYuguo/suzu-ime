@@ -4,14 +4,13 @@ import SwiftUI
 struct OfflineSetupSheet: View {
     enum Mode: Equatable {
         case create, join, edit
-        case offered(OfflineStore.Received)  // 另一台设备经蓝牙发来的
     }
 
     @ObservedObject var store: OfflineStore
     @State var mode: Mode
     @Environment(\.dismiss) private var dismiss
     @State private var draft = OfflineDraft()
-    @State private var pasted = ""
+    @State private var entered = ""
     @State private var problem: String?
     @State private var note: String?
     @State private var working = false
@@ -22,9 +21,8 @@ struct OfflineSetupSheet: View {
 
     private var adapter: RemoteAdapter? { RemoteAdapter.all.first { $0.id == draft.service } }
     private var preset: String { adapter?.field("url")?.preset ?? "" }
-    private var invite: OfflineInvite? { OfflineInvite.parse(pasted) }
+    private var invite: OfflineInvite? { OfflineInvite.parse(entered) }
     private var code: String {
-        if case .offered(let v) = mode { return v.offer.code }
         return invite?.code ?? ""
     }
     private var hasPassword: Bool { store.actions.hasPassword(for: draft, saved: store.service) && !store.needsPassword }
@@ -35,13 +33,13 @@ struct OfflineSetupSheet: View {
             Form {
                 if mode == .join {
                     Section {
-                        TextField("加入信息", text: $pasted, prompt: Text("粘贴加入信息或同步码"))
-                            .onChange(of: pasted) { fill() }
+                        SecureField("同步码", text: $entered, prompt: Text("手动输入同步码"))
+                            .onChange(of: entered) { fill() }
                     } footer: {
-                        if !pasted.isEmpty, invite == nil {
-                            Text("没有认出来，请检查是否复制完整").foregroundStyle(.orange)
+                        if !entered.isEmpty, invite == nil {
+                            Text("没有认出来，请检查是否输入完整").foregroundStyle(.orange)
                         } else {
-                            Text("在已开启的设备上点“复制加入信息”")
+                            Text("在已开启的设备上查看同步码")
                         }
                     }
                 }
@@ -82,7 +80,7 @@ struct OfflineSetupSheet: View {
             Button("仍然新建") { submit(evenIfFound: true) }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("加入时要粘贴另一台设备上的加入信息。仍然新建的话，两边的内容不会互相同步。")
+            Text("加入时要输入另一台设备上的同步码。仍然新建的话，两边的内容不会互相同步。")
         }
     }
 
@@ -121,23 +119,15 @@ struct OfflineSetupSheet: View {
             if preset.isEmpty || draft.address != preset {   // 地址固定的服务不必显示
                 address
             }
-            if draft.offersHTTP {
-                Toggle(isOn: $draft.allowsHTTP) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("允许不加密的连接")
-                        Text("同一网络里的人可能看到 WebDAV 密码，词库内容仍是加密的").font(.pageCaption).foregroundStyle(.secondary)
-                    }
-                }
-            }
             TextField(label("account", String(localized: "账号")), text: $draft.account)
             SecureField(label("password", String(localized: "密码")), text: $draft.password,
                         prompt: hasPassword ? Text("不修改时留空") : nil)
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
                 if let root = draft.remote.root, let shown = root.absoluteString.removingPercentEncoding {
-                    Text("文件会存在 \(shown)").textSelection(.enabled)
+                    Text("文件会存在 \(shown)").textSelection(.disabled)
                 }
-                if let help = adapter?.field("password")?.help_url, let url = URL(string: help), !help.isEmpty {
+                if let help = adapter?.field("password")?.help_url, let url = URL(string: help), NetworkAccess.current.permitsLink(url) {
                     Link("如何获取应用密码", destination: url)
                 }
             }
@@ -153,7 +143,7 @@ struct OfflineSetupSheet: View {
                     .onChange(of: draft.server) { old, now in
                         let clean = RemoteAddress.clean(now)
                         if clean != now { draft.server = clean }
-                        else if now.count > old.count + 1 { splitPort() }   // 粘贴的整段网址。手打时等离开这一栏再拆
+                        else if now.count > old.count + 1 { splitPort() }   // 完整网址。手打时等离开这一栏再拆
                     }
                     .onChange(of: editsServer) { if !editsServer { splitPort() } }
                 Text(verbatim: ":").foregroundStyle(.secondary)
@@ -182,14 +172,14 @@ struct OfflineSetupSheet: View {
         case .create: String(localized: "开启 WebDAV 同步")
         case .join: String(localized: "加入 WebDAV 同步")
         case .edit: String(localized: "修改设置")
-        case .offered(let v): String(localized: "使用“\(v.from)”的 WebDAV 同步")
+
         }
     }
 
     private var action: String {
         switch mode {
         case .create: String(localized: "开启")
-        case .join, .offered: String(localized: "加入")
+        case .join: String(localized: "加入")
         case .edit: String(localized: "保存")
         }
     }
@@ -200,10 +190,8 @@ struct OfflineSetupSheet: View {
 
     /// 已有设置时先填上；重新加入时密码不用再填
     private func load() {
-        if case .offered(let v) = mode {
-            draft = v.offer.draft
-        } else if let s = store.service {
-            draft = OfflineDraft(service: s.service, address: s.address, account: s.account, allowsHTTP: s.allowsHTTP)
+        if let s = store.service {
+            draft = OfflineDraft(service: s.service, address: s.address, account: s.account)
         } else {
             draft.service = RemoteAdapter.all.first?.id ?? ""
             draft.address = preset
@@ -214,7 +202,6 @@ struct OfflineSetupSheet: View {
     private func fill() {
         problem = nil
         guard let v = invite, !v.address.isEmpty else { return }
-        if draft.address != v.address { draft.allowsHTTP = false }   // 每台设备各自确认
         if RemoteAdapter.all.contains(where: { $0.id == v.service }) { draft.service = v.service }
         draft.address = v.address
         draft.account = v.account
@@ -223,7 +210,7 @@ struct OfflineSetupSheet: View {
 
     private func submit(evenIfFound: Bool = false, testing: Bool = false) {
         note = nil
-        problem = draft.problem(hasPassword: hasPassword, beforeFinding: true)
+        problem = draft.problem(hasPassword: hasPassword)
         guard problem == nil else { return }
         working = true
         job = Task {
@@ -246,7 +233,7 @@ struct OfflineSetupSheet: View {
             }
             let kind: OfflineActions.Setup = switch mode {
             case .create: .create(evenIfFound: evenIfFound)
-            case .join, .offered: .join(code: code)
+            case .join: .join(code: code)
             case .edit: .edit
             }
             switch await store.set(up: draft, kind) {

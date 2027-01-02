@@ -1,6 +1,9 @@
 import Foundation
 
-/// 测试用的 HTTP 服务，只监听 127.0.0.1 的随机端口。每个连接只答一次
+import os
+
+/// HTTPS requests to this reserved domain stay entirely in memory. No HTTP exception,
+/// certificate override or DNS lookup is needed to exercise the real sync adapter.
 final class TestServer: @unchecked Sendable {
     struct Request {
         var method = "", target = ""
@@ -20,88 +23,67 @@ final class TestServer: @unchecked Sendable {
         static func status(_ s: Int, _ headers: [String: String] = [:]) -> Reply { Reply(status: s, headers: headers) }
     }
 
-    private let fd: Int32
+    private static let servers = OSAllocatedUnfairLock(initialState: [Int: TestServer]())
     let port: Int
     private let lock = NSLock()
     private var seen: [Request] = []
     private var answer: @Sendable (Request) -> Reply
-    private var held: [Int32] = []
 
     init(_ answer: @escaping @Sendable (Request) -> Reply) {
-        signal(SIGPIPE, SIG_IGN)
         self.answer = answer
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        self.fd = fd
-        var addr = sockaddr_in()
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
-        var size = socklen_t(MemoryLayout<sockaddr_in>.size)
-        withUnsafeMutablePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                precondition(bind(fd, $0, size) == 0 && listen(fd, 16) == 0 && getsockname(fd, $0, &size) == 0)
-            }
-        }
-        port = Int(UInt16(bigEndian: addr.sin_port))
-        Thread.detachNewThread { [weak self] in
-            while true {
-                let c = accept(fd, nil, nil)
-                guard c >= 0, let server = self else { return }
-                Thread.detachNewThread { server.serve(c) }
-            }
-        }
+        port = Self.servers.withLock { 12000 + $0.count }
+        Self.servers.withLock { $0[port] = self }
     }
 
-    deinit {
-        close(fd)
-        held.forEach { close($0) }
+    final class Fixture: URLProtocol, @unchecked Sendable {
+        override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "fixture.invalid" }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        private let stopped = OSAllocatedUnfairLock(initialState: false)
+        override func stopLoading() { stopped.withLock { $0 = true } }
+
+        override func startLoading() {
+            guard let url = request.url, url.scheme == "https", let port = url.port,
+                  let server = TestServer.servers.withLock({ $0[port] }) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
+                return
+            }
+            var input = Request(method: request.httpMethod ?? "", target: url.path(percentEncoded: true))
+            for (k,v) in request.allHTTPHeaderFields ?? [:] { input.headers[k.lowercased()] = v }
+            if let body = request.httpBody { input.body = body }
+            else if let stream = request.httpBodyStream {
+                stream.open()
+                defer { stream.close() }
+                var bytes = [UInt8](repeating: 0, count: 4096)
+                while true {
+                    let count = stream.read(&bytes, maxLength: bytes.count)
+                    if count <= 0 { break }
+                    input.body.append(contentsOf: bytes.prefix(count))
+                }
+            }
+            let reply = server.lock.withLock { server.seen.append(input); return server.answer }(input)
+            if reply.stall {
+                DispatchQueue.global().asyncAfter(deadline: .now() + request.timeoutInterval) { [self] in
+                    if !stopped.withLock({ $0 }) { client?.urlProtocol(self, didFailWithError: URLError(.timedOut)) }
+                }
+                return
+            }
+            guard !reply.hangUp && (reply.length == nil || reply.length == reply.body.count) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+                return
+            }
+            var headers = reply.headers
+            if !reply.noLength { headers["Content-Length"] = String(reply.body.count) }
+            let response = HTTPURLResponse(url: url, statusCode: reply.status, httpVersion: "HTTP/1.1", headerFields: headers)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: reply.body)
+            client?.urlProtocolDidFinishLoading(self)
+        }
     }
 
     var requests: [Request] { lock.withLock { seen } }
     func forget() { lock.withLock { seen = [] } }
     func respond(_ answer: @escaping @Sendable (Request) -> Reply) { lock.withLock { self.answer = answer } }
-    func url(_ path: String) -> URL { URL(string: "http://127.0.0.1:\(port)\(path)")! }
-
-    private func serve(_ c: Int32) {
-        var data = Data(), chunk = [UInt8](repeating: 0, count: 65536)
-        let end = Data("\r\n\r\n".utf8)
-        var r = Request(), need: Int?
-        while true {
-            if need == nil, let cut = data.range(of: end) {
-                let lines = String(decoding: data[..<cut.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")
-                let first = lines[0].split(separator: " ")
-                guard first.count == 3 else { close(c); return }
-                r.method = String(first[0])
-                r.target = String(first[1])
-                for l in lines.dropFirst() {
-                    guard let colon = l.firstIndex(of: ":") else { continue }
-                    r.headers[l[..<colon].lowercased()] = l[l.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-                }
-                need = Int(r.headers["content-length"] ?? "0") ?? 0
-                data = Data(data[cut.upperBound...])
-            }
-            if let need, data.count >= need { break }
-            let n = read(c, &chunk, chunk.count)
-            guard n > 0 else { close(c); return }
-            data.append(chunk, count: n)
-        }
-        r.body = data
-        let reply = lock.withLock { seen.append(r); return answer }(r)
-        if reply.stall { lock.withLock { held.append(c) }; return }
-        defer { close(c) }
-        guard !reply.hangUp else { return }
-        var head = "HTTP/1.1 \(reply.status) Test\r\nConnection: close\r\n"
-        if !reply.noLength { head += "Content-Length: \(reply.length ?? reply.body.count)\r\n" }
-        for (k, v) in reply.headers { head += "\(k): \(v)\r\n" }
-        let out = Data((head + "\r\n").utf8) + reply.body
-        out.withUnsafeBytes { raw in
-            var at = 0
-            while at < raw.count {
-                let n = write(c, raw.baseAddress! + at, raw.count - at)
-                if n <= 0 { return }
-                at += n
-            }
-        }
-    }
+    func url(_ path: String) -> URL { URL(string: "https://fixture.invalid:\(port)\(path)")! }
 }
 
 /// 内存里的 WebDAV 目录，要登录。上级目录不存在时 PUT 返回 409

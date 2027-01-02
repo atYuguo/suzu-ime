@@ -38,7 +38,7 @@ struct Env {
 
 class PipelineSession {
 public:
-    // state 由同一进程的会话共用，与现有核心相同
+    // 每个输入框独享 state，生命周期覆盖本对象。
     PipelineSession(input::Core & core, logic::SessionState & state, Env env);
     ~PipelineSession();
 
@@ -53,6 +53,7 @@ public:
     input::Output blur(input::Blur how = input::Blur::CommitRaw);
     input::Output refresh(uint64_t query_id);                         // 模型结果回来后重排
     input::Output view() const;
+    void expire_context();     // 清除前文和过期的撤销记录，保留进行中的组字。
     void receipt(uint64_t commit_id, bool ok);                        // 宿主回执。成功才学习用户词与“最近使用”
 
     bool option(const std::string & name) const;

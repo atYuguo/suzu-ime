@@ -85,10 +85,10 @@ bool ensure_installation(const std::string & user_dir, const std::string & name,
         set("installation_id", new_id());
         set("install_time", now_text());
         lines.push_back("backup_config_files: true");
-        set("sync_dir", sync::sync_dir(user_dir));
     } else {
         set("update_time", now_text());
     }
+    set("sync_dir", sync::sync_dir(user_dir));
     set("distribution_name", name);
     set("distribution_code_name", code_name);
     set("distribution_version", version);
@@ -115,14 +115,17 @@ void backup_config_files(const std::string & user_dir) {
     if (id.empty() || sync::installation_value(user_dir, "backup_config_files") == "false") return;
     std::error_code ec;
     const fs::path to = fs::u8path(sync::sync_dir(user_dir)) / fs::u8path(id);
+    if (!sync::local_item(to.parent_path()) || !sync::local_item(to)) return;
     fs::create_directories(to, ec);
     for (fs::directory_iterator it(fs::u8path(user_dir), ec), end; !ec && it != end; it.increment(ec)) {
         std::error_code e;
         const fs::path from = it->path();
         const std::string name = from.filename().u8string(), ext = from.extension().u8string();
-        if (!it->is_regular_file(e) || (ext != ".yaml" && ext != ".txt")) continue;
+        if (!sync::local_item(from) || !it->is_regular_file(e) || (ext != ".yaml" && ext != ".txt")) continue;
+        if (ext == ".txt" && name != "custom_phrase.txt" && name != "emoji_custom.txt") continue;
         const std::string text = read_file(from);
         const fs::path copy = to / from.filename();
+        if (!sync::local_item(copy)) continue;
         if (fs::exists(copy, e) && read_file(copy) == text) continue;
         // 带 customization 的是 Rime 早年生成的方案副本，不是用户写的
         const bool custom = name.size() > 12 && name.compare(name.size() - 12, 12, ".custom.yaml") == 0;

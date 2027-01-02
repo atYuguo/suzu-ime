@@ -41,7 +41,7 @@ struct PersonalSwitches {
 
 class RecentWords {
 public:
-    // path 为 recent_words.tsv 的完整路径；读记录并在超量时归档截断
+    // path 为 recent_words.tsv 的完整路径；只保留近 72 小时内的有限记录
     void init(const std::string & path, const RecentConfig & cfg, PersonalPairs * pp);
 
     // 运行时热更新配置；若时间窗口变大则重读记录以补全窗口内词条

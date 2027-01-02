@@ -5,6 +5,9 @@
 
 package com.osfans.trime.suzu.kbd.android.view.panel
 
+import com.osfans.trime.suzu.kbd.EditorSpec
+import com.osfans.trime.suzu.kbd.android.from
+
 import android.annotation.SuppressLint
 import android.content.Context
 import android.icu.lang.UCharacter
@@ -40,6 +43,7 @@ internal class SymbolPanel(
     private val context: Context,
     private val scope: ThemeScope,
     private val actions: () -> KeyboardActions,
+    private val host: PanelHost,
 ) : KeyboardPanel {
     override val showTitle = false
     override val animated = false
@@ -206,6 +210,7 @@ internal class SymbolPanel(
         }
         val symbol = cell.symbol ?: return
         actions().onKey(KeyCommand.Commit(symbol.text, symbol.after))
+        if (host.getCurrentInputEditorInfo()?.let { EditorSpec.from(it).isRestricted } != false) return
         history(group).apply {
             insert(symbol.text)
             save()

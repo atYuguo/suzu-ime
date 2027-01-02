@@ -15,8 +15,6 @@ if(NOT TARGET suzu_logic)
     recent_words.cpp
     select_info.cpp
     context_text.cpp
-    context_carry.cpp
-    input_log.cpp
     ai_backend.cpp
     shared.cpp
     runtime_overrides.cpp

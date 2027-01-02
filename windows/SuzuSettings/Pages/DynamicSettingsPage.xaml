@@ -19,7 +19,7 @@
                     FontFamily="Consolas"
                     FontSize="12"
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                    IsTextSelectionEnabled="True" />
+                    IsTextSelectionEnabled="False" />
             </Border>
         </DataTemplate>
 

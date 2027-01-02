@@ -1,4 +1,4 @@
-using System.Net;
+using SuzuSettings.Services;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -16,7 +16,7 @@ public sealed class OfflineRuleTests
     [InlineData(" HTTPS://Dav.Example.com/dav ", "https://dav.example.com/dav/")]
     [InlineData("nas:5006/a b", "https://nas:5006/a%20b/")]
     [InlineData("https://dav.example.com:443/", "https://dav.example.com/")]
-    [InlineData("http://192.168.1.2:5244/dav", "http://192.168.1.2:5244/dav/")]
+    [InlineData("http://192.168.1.2:5244/dav", null)]
     [InlineData("[fd00::1]:80", "https://[fd00::1]:80/")]
     [InlineData("", null)]
     [InlineData("https://", null)]
@@ -75,45 +75,14 @@ public sealed class OfflineRuleTests
         }) Assert.True(inside == RemoteAddress.IsInside(new Uri(u), root), u);
     }
 
-    [Theory]
-    [InlineData("127.0.0.1 10.0.0.8 172.16.0.1 172.31.255.1 192.168.1.2 169.254.3.4 [::1] [fd12::1] [fe80::1] [::ffff:192.168.1.2] localhost NAS.local", true)]
-    [InlineData("172.32.0.1 172.15.0.1 192.169.1.1 8.8.8.8 100.64.0.1 [2001:db8::1] [::ffff:8.8.8.8] nas local nas.local.example.com 192.168.1.2.example.com notlocal 3232235778", false)]
-    public void PlainHttpOnlyOnLocalHosts(string hosts, bool ok)
-    {
-        foreach (string h in hosts.Split(' ')) Assert.True(ok == RemoteAddress.MayUseHttp(h), h);
-    }
-
     [Fact]
     public void FindsOnlyWhenNeeded()
     {
         foreach (var (typed, needed) in new[]
         {
-            ("dav.example.com", true), ("https://dav.example.com:5244", true), ("192.168.1.2:5244/dav", true), ("https://dav.example.com/dav/", false),
+            ("dav.example.com", true), ("https://dav.example.com:5244", true), ("192.168.1.2:5244/dav", false), ("https://dav.example.com/dav/", false),
             ("dav.example.com/dav", false), ("http://192.168.1.2/dav", false),
         }) Assert.True(needed == RemoteFinder.Needed(typed), typed);
-    }
-
-    [Fact]
-    public void Redirects()
-    {
-        var names = new Dictionary<string, string[]> { ["public.example"] = ["93.184.216.34"], ["inner.example"] = ["10.0.0.9"], ["mixed.example"] = ["93.184.216.34", "10.0.0.9"] };
-        string Go(string to, string from = "https://dav.example.com/dav/Suzu/a", string method = "GET", int status = 302, bool own = true, string root = "https://dav.example.com/dav/Suzu/")
-        {
-            var r = RemoteHttp.Redirect(to, new Uri(from), method, status, own, new Uri(root), h => names.GetValueOrDefault(h, []).Select(IPAddress.Parse).ToArray());
-            return r is { } v ? v.Own ? "带账号" : "不带" : "拒绝";
-        }
-        const string lan = "http://192.168.1.2/dav/Suzu/";
-        foreach (var (what, got, want) in new[]
-        {
-            ("自己目录里", Go("/dav/Suzu/b"), "带账号"), ("同一来源的目录外", Go("/files/b"), "不带"), ("别的主机", Go("https://public.example/x"), "不带"),
-            ("别的端口", Go("https://dav.example.com:8443/dav/Suzu/b"), "不带"), ("跳回来", Go("https://dav.example.com/dav/Suzu/b", "https://public.example/x", own: false), "不带"),
-            ("降到 http", Go("http://dav.example.com/dav/Suzu/a"), "拒绝"), ("公网到内网 IP", Go("https://192.168.1.1/x"), "拒绝"), ("公网到本机", Go("https://127.0.0.1/x"), "拒绝"),
-            ("公网到 .local", Go("https://nas.local/x"), "拒绝"), ("公网到解析为内网的域名", Go("https://inner.example/x"), "拒绝"), ("只有一个地址在内网", Go("https://mixed.example/x"), "拒绝"),
-            ("内网到内网", Go("http://192.168.1.3/x", lan + "a", root: lan), "不带"), ("内网到公网", Go("https://public.example/x", lan + "a", root: lan), "不带"),
-            ("PUT 301", Go("/dav/Suzu/b", method: "PUT", status: 301), "拒绝"), ("PUT 307", Go("/dav/Suzu/b", method: "PUT", status: 307), "带账号"),
-            ("PUT 308 到目录外", Go("/files/b", method: "PUT", status: 308), "拒绝"), ("PROPFIND 307 到别的主机", Go("https://public.example/x", method: "PROPFIND", status: 307), "拒绝"),
-            ("夹着账号", Go("https://a:b@public.example/x"), "拒绝"), ("别的协议", Go("file:///etc/hosts"), "拒绝"), ("目录外的 ..", Go("https://dav.example.com/dav/Suzu/%2e%2e/b"), "不带"),
-        }) Assert.True(got == want, $"{what}：{got}");
     }
 
     [Fact]
@@ -121,22 +90,6 @@ public sealed class OfflineRuleTests
     {
         Assert.Equal("webdav", Assert.Single(RemoteAdapter.All).Id);
         foreach (string bad in new[] { "", "hello", "K7M2Q-9XPTD-4HWRA-B6N3E" }) Assert.Null(OfflineInvite.Parse(bad));
-    }
-
-    [Fact]
-    public void OffersReadBackAsSent()
-    {
-        var offer = new OfflineOffer("webdav", "http://192.168.1.20:5244/dav/", "alice", "p\"w\\d 密", "K7M2Q-9XPTD-4HWRA-B6N3E-Y8CFJ", true);
-        Assert.Equal(offer, OfflineOffer.Parse(offer.Text));
-        // 其他平台写出的，多出来的项不影响
-        Assert.Equal(new OfflineOffer("webdav", "https://dav.example.com/", "a", "b", "c"),
-            OfflineOffer.Parse("""{"v":1,"service":"webdav","address":"https://dav.example.com/","account":"a","password":"b","code":"c","allows_http":false}"""));
-        Assert.Null(offer.Draft.Problem(hasPassword: false));   // 收到后不用再填
-        Assert.Equal(offer.Address, offer.Draft.Remote.Address);
-        foreach (string bad in new[] { "", "{}", "null", "[]", offer.Text.Replace("\"code\"", "\"x\""), offer.Text.Replace("\"password\"", "\"x\"") }) Assert.Null(OfflineOffer.Parse(bad));
-        Assert.DoesNotContain("K7M2Q", $"{offer}");
-        foreach (var (address, own) in new[] { ("http://127.0.0.1:18080/", true), ("http://LOCALHOST/", true), ("http://[::1]/", true), ("http://192.168.1.20/", false), ("https://dav.example.com/", false) })
-            Assert.True(own == RemoteAddress.IsLoopback(new Uri(address)), address);
     }
 
     [Fact]
@@ -154,13 +107,8 @@ public sealed class OfflineRuleTests
         d = d with { Password = "" };
         Assert.True(d.Problem(false) != null && d.Problem(true) == null);
         d = d with { Address = "http://192.168.1.2/dav" };
-        Assert.True(d.OffersHttp && d.Problem(true) == null && d.Remote.AllowsHttp);
-        d = d with { AllowsHttp = false };
-        Assert.True(d.Problem(true) != null && d.Problem(true, beforeFinding: true) == null);
-        d = d with { Address = "http://dav.example.com/dav", AllowsHttp = true };
-        Assert.True(!d.OffersHttp && d.Problem(true) != null);
-        Assert.True((d with { Address = "127.0.0.1:18080" }) is { OffersHttp: true, UsesHttp: false });
-        Assert.False((d with { Address = "dav.example.com" }).OffersHttp);
+        Assert.NotNull(d.Problem(true));
+        Assert.NotNull((d with { AllowsHttp = false }).Problem(true, beforeFinding: true));
     }
 
     [Fact]
@@ -202,8 +150,35 @@ public sealed class OfflineRuleTests
     }
 }
 
-public sealed class OfflineHttpTests
+internal static class DavFixture
 {
+    private static readonly X509Certificate2 Certificate = CreateCertificate();
+    public static string Pin => Convert.ToBase64String(Certificate.RawData);
+    public static TestServer Serve(Func<TestServer.Request, TestServer.Reply> answer) => new(answer, Certificate);
+
+    private static X509Certificate2 CreateCertificate()
+    {
+        using RSA key = RSA.Create(2048);
+        var ask = new CertificateRequest("CN=127.0.0.1", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using X509Certificate2 made = ask.CreateSelfSigned(DateTimeOffset.Now.AddDays(-1), DateTimeOffset.Now.AddDays(1));
+        return X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pfx), null);
+    }
+}
+
+public sealed class OfflineHttpTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+    public OfflineHttpTests()
+    {
+        NetworkPolicy.TestState.Value = _dir;
+        NetworkPolicy.Set(NetworkAccess.WebDav, true);
+    }
+    public void Dispose()
+    {
+        NetworkPolicy.TestState.Value = null;
+        Directory.Delete(_dir, recursive: true);
+    }
+
     private const string Login = "Basic YWxpY2U6cEBzcyDlr4bnoIE=";   // alice:p@ss 密码
     private static readonly byte[] X = "x"u8.ToArray();
 
@@ -212,7 +187,7 @@ public sealed class OfflineHttpTests
         IdleTimeout = TimeSpan.FromSeconds(1),
         FileLimit = 100_000,
         ListLimit = 1000,
-        Resolve = h => h == "nas.local" ? [IPAddress.Loopback] : h == "odd.local" ? [IPAddress.Loopback, IPAddress.Parse("8.8.8.8")] : [],
+        LoopbackCertificate = DavFixture.Pin,
     };
 
     private static RemoteHttp Make(Uri root, bool allows = true, RemoteHttpOptions? options = null) => new(root, "alice", "p@ss 密码", allows, options ?? Options);
@@ -221,7 +196,7 @@ public sealed class OfflineHttpTests
     [Fact]
     public void SendsAsGivenAndAddsLogin()
     {
-        using var server = new TestServer(r => new(200, r.Body) { Headers = [("Set-Cookie", "sid=1; Path=/"), ("ETag", "\"v1\"")] });
+        using var server = DavFixture.Serve(r => new(200, r.Body) { Headers = [("Set-Cookie", "sid=1; Path=/"), ("ETag", "\"v1\"")] });
         using RemoteHttp http = Make(server.Url("/dav/Suzu/"));
         byte[] bytes = Enumerable.Range(0, 256).Select(i => (byte)i).Concat("\r\n\0"u8.ToArray()).ToArray();
         RemoteResponse r = http.Send(new("PUT", ["a b.bin"], Headers: [("Depth", "1"), ("Authorization", "Bearer x"), ("Cookie", "c=1")], Body: bytes));
@@ -237,7 +212,7 @@ public sealed class OfflineHttpTests
     [Fact]
     public void AsksOnlyOnceWhenRefused()
     {
-        using var server = new TestServer(_ => new());
+        using var server = DavFixture.Serve(_ => new());
         using RemoteHttp http = Make(server.Url("/dav/Suzu/"));
         foreach (string way in new[] { "Basic realm=\"x\"", "Digest realm=\"x\", nonce=\"y\"", "Negotiate", "" })
         {
@@ -251,62 +226,33 @@ public sealed class OfflineHttpTests
     }
 
     [Fact]
-    public void LoginStaysInsideTheFolder()
+    public void DoesNotReplayRedirectsOrSendWithoutPermission()
     {
-        using var server = new TestServer(_ => new());
-        using var other = new TestServer(_ => new(200, "elsewhere"u8.ToArray()));
-        Uri root = server.Url("/dav/Suzu/");
-        using RemoteHttp http = Make(root);
-        string away = other.Url("/blob?sig=1").AbsoluteUri;
-        TestServer.Reply Jump(TestServer.Request r, int status, string to) => r.Target == "/dav/Suzu/a" ? TestServer.Reply.With(status, ("Location", to)) : new(200, "b"u8.ToArray());
-
-        server.Reset(q => Jump(q, 302, "/dav/Suzu/b"));
-        Assert.Equal("b"u8.ToArray(), http.Send(Get()).Body);
-        Assert.All(server.Requests, q => Assert.Equal(Login, q.Header("authorization")));
-
-        server.Reset(q => Jump(q, 302, away));
-        Assert.Equal("elsewhere"u8.ToArray(), http.Send(Get()).Body);
-        Assert.Null(Assert.Single(other.Requests).Header("authorization"));
-
-        other.Reset(_ => TestServer.Reply.With(302, ("Location", root.AbsoluteUri + "b")));
-        Assert.Equal("b"u8.ToArray(), http.Send(Get()).Body);
-        Assert.Null(server.Requests[^1].Header("authorization"));   // 跳回来也不再带账号
-
-        other.Reset(_ => new());
-        server.Reset(q => Jump(q, 307, away));
-        Assert.Equal("untrusted", http.Send(new("PUT", ["a"], Body: X)).Error);
-        Assert.Empty(other.Requests);
-
-        server.Reset(q => Jump(q, 307, "/dav/Suzu/c"));
-        Assert.Equal(200, http.Send(new("PUT", ["a"], Body: X)).Status);
-        Assert.True(server.Requests[^1].Method == "PUT" && server.Requests[^1].Body.SequenceEqual(X));
-
-        server.Reset(_ => TestServer.Reply.With(302, ("Location", "/dav/Suzu/a")));
-        Assert.Equal("untrusted", http.Send(Get()).Error);
-        Assert.Equal(6, server.Requests.Length);
-    }
-
-    [Fact]
-    public void PlainHttpNeedsPermissionAndLocalAddress()
-    {
-        using var server = new TestServer(_ => new());
-        string Error(string root, bool allows = true)
+        using var server = DavFixture.Serve(_ => new());
+        using var other = DavFixture.Serve(_ => new());
+        using RemoteHttp http = Make(server.Url("/dav/Suzu/"));
+        foreach (int status in new[] { 301, 302, 303, 307, 308 })
+        foreach (string target in new[] { "/dav/Suzu/b", other.Url("/dav/Suzu/b").AbsoluteUri })
+        foreach (RemoteRequest request in new[] { Get(), new RemoteRequest("PUT", ["a"], Body: X) })
         {
-            using RemoteHttp http = Make(new Uri(root), allows);
-            return http.Send(new("GET", [])).Error;
+            server.Reset(_ => TestServer.Reply.With(status, ("Location", target)));
+            Assert.Equal("untrusted", http.Send(request).Error);
+            Assert.Single(server.Requests);
+            Assert.Empty(other.Requests);
         }
-        Assert.Equal("untrusted", Error(server.Url("/").AbsoluteUri, allows: false));
-        Assert.Equal("untrusted", Error($"http://odd.local:{server.Port}/"));
-        Assert.Equal("untrusted", Error($"http://dav.example.com:{server.Port}/"));
+        server.Reset(_ => new());
+        using RemoteHttp plain = Make(new Uri($"http://127.0.0.1:{server.Port}/dav/Suzu/"));
+        Assert.Equal("untrusted", plain.Send(Get()).Error);
+        Assert.Equal("untrusted", http.Send(new RemoteRequest("POST", ["a"])).Error);
+        NetworkPolicy.Set(NetworkAccess.WebDav, false);
+        Assert.Equal("untrusted", http.Send(Get()).Error);
         Assert.Empty(server.Requests);
-        Assert.Equal("", Error($"http://nas.local:{server.Port}/"));
-        Assert.Equal($"nas.local:{server.Port}", server.Requests[0].Header("host"));
     }
 
     [Fact]
     public void LimitsTimeoutsAndCancel()
     {
-        using var server = new TestServer(_ => new());
+        using var server = DavFixture.Serve(_ => new());
         Uri root = server.Url("/dav/Suzu/");
         using RemoteHttp http = Make(root);
         foreach (bool noLength in new[] { false, true })
@@ -340,21 +286,6 @@ public sealed class OfflineHttpTests
     }
 
     [Fact]
-    public void ProxyOnlyForHttps()
-    {
-        using var server = new TestServer(_ => new());
-        using var proxy = new TestServer(_ => new(502));
-        RemoteHttpOptions proxied = Options with { Proxy = new WebProxy("127.0.0.1", proxy.Port) };
-        using RemoteHttp plain = Make(server.Url("/"), options: proxied);
-        Assert.Equal(200, plain.Send(Get()).Status);
-        Assert.Empty(proxy.Requests);
-        using RemoteHttp secure = Make(new Uri("https://dav.example.com/Suzu/"), options: proxied);
-        Assert.Equal("network", secure.Send(Get()).Error);
-        Assert.Equal(("CONNECT", "dav.example.com:443"), (proxy.Requests[0].Method, proxy.Requests[0].Target));
-        Assert.All(proxy.Requests, q => Assert.Null(q.Header("authorization")));
-    }
-
-    [Fact]
     public void SelfSignedCertificateIsUntrusted()
     {
         using RSA key = RSA.Create(2048);
@@ -362,7 +293,7 @@ public sealed class OfflineHttpTests
         using X509Certificate2 made = ask.CreateSelfSigned(DateTimeOffset.Now.AddDays(-1), DateTimeOffset.Now.AddDays(1));
         using X509Certificate2 usable = X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pfx), null);
         using var server = new TestServer(_ => new(), usable);
-        using RemoteHttp http = Make(server.Url("/"), options: Options with { IdleTimeout = TimeSpan.FromSeconds(10) });
+        using RemoteHttp http = Make(server.Url("/"), options: Options with { LoopbackCertificate = null, IdleTimeout = TimeSpan.FromSeconds(10) });
         Assert.Equal("untrusted", http.Send(Get()).Error);
         Assert.Empty(server.Requests);
     }
@@ -370,14 +301,14 @@ public sealed class OfflineHttpTests
     [Fact]
     public void FindsTheAddress()
     {
-        using var server = new TestServer(r => new(r.Target == "/dav/" ? 401 : 200));
+        using var server = DavFixture.Serve(r => new(r.Target == "/dav/" ? 401 : 200));
         string host = $"127.0.0.1:{server.Port}";
-        Assert.Equal($"http://{host}/dav/", RemoteFinder.Find("http://" + host).Url?.AbsoluteUri);
+        Assert.Equal("bad_address", RemoteFinder.Find("http://" + host, Options).Error);
+        Assert.Empty(server.Requests);
+        Assert.Equal($"https://{host}/dav/", RemoteFinder.Find(host, Options).Url?.AbsoluteUri);
         Assert.All(server.Requests, q => Assert.True(q.Method == "PROPFIND" && q.Header("authorization") == null));
         server.Reset(_ => new(404));
-        Assert.Equal("bad_address", RemoteFinder.Find("http://" + host).Error);
-        server.Reset(r => new(r.Target == "/dav/" ? 207 : 405));
-        Assert.Equal($"http://{host}/dav/", RemoteFinder.Find(host, Options).Url?.AbsoluteUri);   // 没写协议，https 不通时试 http
+        Assert.Equal("bad_address", RemoteFinder.Find("https://" + host, Options).Error);
     }
 }
 
@@ -405,13 +336,16 @@ public sealed class OfflineActionTests : IDisposable
     public OfflineActionTests()
     {
         Directory.CreateDirectory(_dir);
-        _server = new TestServer(_dav.Answer);
-        _actions = new OfflineActions(_dir, new OfflineCore(Core), _secrets, new RemoteHttpOptions { IdleTimeout = TimeSpan.FromSeconds(5) });
-        _draft = new("webdav", $"http://127.0.0.1:{_server.Port}/dav/", "alice", "pw", true);
+        NetworkPolicy.TestState.Value = Path.Combine(_dir, "state");
+        NetworkPolicy.Set(NetworkAccess.WebDav, true);
+        _server = DavFixture.Serve(_dav.Answer);
+        _actions = new OfflineActions(_dir, new OfflineCore(Core), _secrets, new RemoteHttpOptions { LoopbackCertificate = DavFixture.Pin, IdleTimeout = TimeSpan.FromSeconds(5) });
+        _draft = new("webdav", $"https://127.0.0.1:{_server.Port}/dav/", "alice", "pw", false);
     }
 
     public void Dispose()
     {
+        NetworkPolicy.TestState.Value = null;
         _server.Dispose();
         Directory.Delete(_dir, recursive: true);
     }
@@ -437,6 +371,18 @@ public sealed class OfflineActionTests : IDisposable
     private void SetUp() => Assert.Equal(new OfflineSetupResult(), _actions.SetUp(_draft, OfflineSetupKind.Create));
 
     [Fact]
+    public void SavedEndpointDoesNotAuthorizeManualOrAutomaticSync()
+    {
+        SetUp();
+        _server.Reset(_dav.Answer);
+        NetworkPolicy.Set(NetworkAccess.WebDav, false);
+        Assert.NotNull(_actions.Test(_draft));
+        Assert.Null(_actions.Perform(new OfflineTask(OfflineKind.Sync)));
+        Assert.Equal(OfflineBackground.Skipped, _actions.Background());
+        Assert.Empty(_server.Requests);
+    }
+
+    [Fact]
     public void SavesOnlyAfterTheCheckPasses()
     {
         bool Nothing() => !_joined && _secrets.Values.Count == 0 && RemoteService.Load(_dir) == null;
@@ -444,6 +390,7 @@ public sealed class OfflineActionTests : IDisposable
         Assert.Single(_server.Requests);
         Assert.True(Nothing());
         Assert.Null(_actions.Test(_draft));
+        Assert.All(_server.Requests, q => Assert.True(q.Method is "GET" or "PROPFIND"));
         Assert.Equal("账号或密码不对", _actions.Test(_draft with { Password = "wrong" }));
         Assert.True(Nothing() && _dav.Names.Length == 0);
         _secrets.Refuses = true;
@@ -460,26 +407,6 @@ public sealed class OfflineActionTests : IDisposable
         Assert.Null(_actions.SetUp(_draft with { Password = "" }, OfflineSetupKind.Edit).Problem);   // 密码沿用
         _actions.Leave();
         Assert.True(Nothing());
-    }
-
-    [Fact]
-    public void OffersOnlyWhatOthersCanUse()
-    {
-        Assert.Equal("本机没有存 WebDAV 的地址或密码", _actions.MakeOffer().Problem);
-        SetUp();
-        Assert.Contains("只有本机能用", _actions.MakeOffer().Problem);
-        RemoteService lan = _draft.Remote with { Address = "http://192.168.1.20:5244/dav/" };
-        lan.Save(_dir);
-        _secrets.Write(lan.SecretKey, "pw");
-        OfflineOffer offer = _actions.MakeOffer().Offer!;
-        Assert.Equal(new OfflineOffer("webdav", lan.Address, "alice", "pw", "AAAAA", true), offer);
-
-        Assert.False(_actions.Conflicts(offer));   // 同一个同步，只更新服务设置
-        Assert.True(_actions.Conflicts(offer with { Code = "BBBBB" }));
-        _moved = true;
-        Assert.False(_actions.Conflicts(offer with { Code = "BBBBB" }));
-        (_joined, _moved) = (false, false);
-        Assert.False(_actions.Conflicts(offer with { Code = "BBBBB" }));
     }
 
     [Fact]

@@ -48,7 +48,6 @@ final class SyncStore: ObservableObject {
     func progressText(_ id: String) -> String {
         switch progress[id] {
         case "connect": "正在连接…"
-        case "offer": "正在发送…"
         case "prepare": "正在准备数据…"
         case "transfer": "正在传输…"
         case "merge": "正在合并数据…"
@@ -65,7 +64,6 @@ final class SyncStore: ObservableObject {
     private var timer: Timer?
     private var lastSeq = -1
     private var inFlight = false
-    private var taking = false
 
     init(userDataDir: URL) {
         self.userDataDir = userDataDir
@@ -86,15 +84,12 @@ final class SyncStore: ObservableObject {
     func disappear() {
         timer?.invalidate()
         timer = nil
+        prompt = nil
+        nearby = []
         send(.init(action: "sync.leave"))
     }
 
     func refresh() { send(.init(action: "sync.state")) }
-    func setNearby(_ on: Bool) {
-        nearbyOn = on
-        send(.init(action: "sync.nearby", accept: on))
-    }
-    /// asHost：本机做主机（本机的配置同步给对方），否则对方做主机
     func pair(_ n: SyncNearby, asHost: Bool) { send(.init(action: "sync.pair", peer: n.id, accept: asHost)) }
     func confirm(_ accept: Bool) {
         guard let p = prompt else { return }
@@ -107,30 +102,6 @@ final class SyncStore: ObservableObject {
         timer?.fireDate = Date(timeIntervalSinceNow: 0.2)
         send(.init(action: "sync.now", peer: p.id))
     }
-    /// 把本机的 WebDAV 设置发给这台设备，由它确认后加入
-    func sendOffer(_ p: SyncPeer, _ v: OfflineOffer) {
-        busy.insert(p.id)
-        progress[p.id] = "offer"
-        timer?.fireDate = Date(timeIntervalSinceNow: 0.2)
-        send(.init(action: "sync.send_offer", peer: p.id, body: v.text))
-    }
-
-    /// 取走对方发来的 WebDAV 设置。输入法那边交出后就不再留着
-    private func takeOffer() {
-        guard !taking else { return }
-        taking = true
-        let dir = userDataDir
-        Task.detached(priority: .userInitiated) {
-            let r = UserDictControlIPC.send(request: .init(action: "sync.take_offer"), userDataDir: dir, timeoutSec: 5)
-            await MainActor.run {
-                self.taking = false
-                guard case .success(let v) = r, v.status == 0,
-                      let o = (try? JSONSerialization.jsonObject(with: Data(v.json.utf8))) as? [String: Any], let text = o["text"] as? String else { return }
-                OfflineStore.shared(dir).receive(text, from: o["name"] as? String ?? "")
-            }
-        }
-    }
-
     func setUserdb(_ p: SyncPeer, _ on: Bool) { setPeer(p, ["userdb": on]) }
     func setCold(_ p: SyncPeer, _ on: Bool) { setPeer(p, ["cold": on]) }
     func setRecent(_ p: SyncPeer, _ on: Bool) { setPeer(p, ["recent": on]) }
@@ -144,6 +115,7 @@ final class SyncStore: ObservableObject {
     }
 
     private func send(_ req: UserDictControlIPC.Request) {
+        guard req.action == "sync.leave" || NetworkAccess.current.bluetooth else { return }
         // 状态轮询不排队：上一次还没回来就跳过；操作总是发出
         if req.action == "sync.state" {
             if inFlight { return }
@@ -205,7 +177,6 @@ final class SyncStore: ObservableObject {
         } else {
             prompt = nil
         }
-        if o["offer"] != nil { takeOffer() }
         let notices = o["notices"] as? [[String: Any]] ?? []
         let newest = notices.compactMap { ($0["seq"] as? NSNumber)?.intValue }.max() ?? 0
         if lastSeq < 0 {
@@ -214,9 +185,7 @@ final class SyncStore: ObservableObject {
             lastSeq = newest
             let ok = n["ok"] as? Bool ?? false
             let text = n["text"] as? String ?? ""
-            if n["offer"] as? Bool ?? false {
-                AppToast.shared.show(ok ? String(localized: "已发送，请在对方设备上确认") : String(localized: "没有发送：\(text)"), ok ? .success : .error)
-            } else if n["pair"] as? Bool ?? false {
+            if n["pair"] as? Bool ?? false {
                 AppToast.shared.show(String(localized: "配对没有完成：\(text)"), .error)
             } else if ok {
                 AppToast.shared.show(text.isEmpty ? String(localized: "同步完成") : text, .success)
@@ -231,6 +200,7 @@ final class SyncStore: ObservableObject {
 
 struct SyncView: View {
     @ObservedObject var settings: SettingsStore
+    @ObservedObject private var access = NetworkPermissions.shared
     @StateObject private var store: SyncStore
     @ObservedObject private var offline: OfflineStore
     @State private var forgetting: SyncPeer?
@@ -245,79 +215,22 @@ struct SyncView: View {
 
     var body: some View {
         SettingsForm {
-            if !store.available {
-                Section {
-                    Text(store.error ?? String(localized: "未连接到 Suzu 输入法进程，请先切换到 Suzu 输入法后再试。"))
-                        .foregroundStyle(.secondary)
-                }
-            } else {
-                Section("本机") {
-                    LabeledContent("设备名称") {
-                        Text(store.myName).foregroundStyle(.secondary)
-                    }
-                }
-
-                if store.peers.isEmpty {
-                    Section("已配对的设备") {
-                        Text("暂无已配对的设备")
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .padding(.vertical, 12)
-                    }
-                } else {
-                    ForEach(Array(store.peers.enumerated()), id: \.element.id) { i, p in
-                        peerSection(p, first: i == 0)
-                    }
-                }
-
-                Section {
-                    Toggle(isOn: Binding(get: { store.nearbyOn }, set: { store.setNearby($0) })) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("发现附近的设备")
-                            Text("通过蓝牙连接，不需要网络。关闭后本机不会被发现").font(.pageCaption).foregroundStyle(.secondary)
-                        }
-                    }
-                    if store.nearbyOn {
-                        let paired = Set(store.peers.map(\.id))
-                        ForEach(store.nearby.filter { !paired.contains($0.id) }) { n in
-                            HStack(spacing: 12) {
-                                Label(n.name, systemImage: icon(n.platform))
-                                Spacer()
-                                Picker("本机角色", selection: Binding(
-                                    get: { nearbyAsHost[n.id] ?? true },
-                                    set: { nearbyAsHost[n.id] = $0 }
-                                )) {
-                                    Text("主机").tag(true)
-                                    Text("连接方").tag(false)
-                                }
-                                .pickerStyle(.radioGroup)
-                                .horizontalRadioGroupLayout()
-                                .labelsHidden()
-                                // 单选项也按行内容样式排，不还原就会被拉满整行，圆点落到文字右边
-                                .labeledContentStyle(.automatic)
-                                .disabled(store.pairing)
-                                Button(store.pairing ? String(localized: "正在连接…") : String(localized: "配对")) {
-                                    store.pair(n, asHost: nearbyAsHost[n.id] ?? true)
-                                }
-                                .disabled(store.pairing)
-                            }
-                        }
-                        radioRow(waiting: !store.nearby.contains { !paired.contains($0.id) })
-                    }
-                } header: {
-                    Text("附近的设备")
-                } footer: {
-                    if store.nearbyOn { Text("两台设备都要使用 3.0 或更高版本，并打开同步页面，离开后会断开。") }
-                }
-
-                if !RemoteAdapter.all.isEmpty { OfflineSection(store: offline) }
+            SyncPermissionsSection()
+            if access.policy.bluetooth {
+                bluetoothSections
             }
-
+            if access.policy.webDAV && !RemoteAdapter.all.isEmpty {
+                OfflineSection(store: offline)
+            }
             MigrationSections(store: settings)
         }
-        .onAppear { store.appear() }
-        .onDisappear { store.disappear() }
-        .sheet(isPresented: Binding(get: { store.prompt != nil }, set: { if !$0 { store.confirm(false) } })) {
+        .onAppear { if access.policy.bluetooth { store.appear() } }
+        .onChange(of: access.policy.bluetooth) { _, on in
+            if on { store.appear() } else { store.disappear() }
+        }
+        .onChange(of: access.policy.webDAV) { _, on in if !on { offline.cancel() } }
+        .onDisappear { if access.policy.bluetooth { store.disappear() } }
+        .sheet(isPresented: Binding(get: { store.prompt != nil && access.policy.bluetooth }, set: { if !$0 { store.confirm(false) } })) {
             if let p = store.prompt {
                 PairSheet(code: p.code, peerName: p.name, peerIcon: icon(p.platform), host: p.host) { store.confirm($0) }
             }
@@ -327,6 +240,70 @@ struct SyncView: View {
             Button("解除配对", role: .destructive) { store.forget(p) }
         } message: { p in
             Text("之后与“\(p.name)”不再同步，要同步得重新配对。")
+        }
+    }
+
+    @ViewBuilder
+    private var bluetoothSections: some View {
+        if !store.available {
+            Section {
+                Text(store.error ?? String(localized: "未连接到 Suzu 输入法进程，请先切换到 Suzu 输入法后再试。"))
+                    .foregroundStyle(.secondary)
+            }
+        } else {
+            Section("本机") {
+                LabeledContent("设备名称") {
+                    Text(store.myName).foregroundStyle(.secondary)
+                }
+            }
+
+            if store.peers.isEmpty {
+                Section("已配对的设备") {
+                    Text("暂无已配对的设备")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 12)
+                }
+            } else {
+                ForEach(Array(store.peers.enumerated()), id: \.element.id) { i, p in
+                    peerSection(p, first: i == 0)
+                }
+            }
+
+            Section {
+                if store.nearbyOn {
+                    let paired = Set(store.peers.map(\.id))
+                    ForEach(store.nearby.filter { !paired.contains($0.id) }) { n in
+                        HStack(spacing: 12) {
+                            Label(n.name, systemImage: icon(n.platform))
+                            Spacer()
+                            Picker("本机角色", selection: Binding(
+                                get: { nearbyAsHost[n.id] ?? true },
+                                set: { nearbyAsHost[n.id] = $0 }
+                            )) {
+                                Text("主机").tag(true)
+                                Text("连接方").tag(false)
+                            }
+                            .pickerStyle(.radioGroup)
+                            .horizontalRadioGroupLayout()
+                            .labelsHidden()
+                            // 单选项也按行内容样式排，不还原就会被拉满整行，圆点落到文字右边
+                            .labeledContentStyle(.automatic)
+                            .disabled(store.pairing)
+                            Button(store.pairing ? String(localized: "正在连接…") : String(localized: "配对")) {
+                                store.pair(n, asHost: nearbyAsHost[n.id] ?? true)
+                            }
+                            .disabled(store.pairing)
+                        }
+                    }
+                    radioRow(waiting: !store.nearby.contains { !paired.contains($0.id) })
+                }
+            } header: {
+                Text("附近的设备")
+            } footer: {
+                if store.nearbyOn { Text("两台设备都要使用 3.0 或更高版本，并打开同步页面，离开后会断开。") }
+            }
+
         }
     }
 
@@ -450,27 +427,10 @@ struct SyncView: View {
                 Button("解除配对", role: .destructive) { forgetting = p }
                     .foregroundStyle(.red)
                 Spacer()
-                if offline.canOffer { peerMenu(p) }
             }
         } header: {
             if first { Text("已配对的设备") }
         }
-    }
-
-    private func peerMenu(_ p: SyncPeer) -> some View {
-        Menu {
-            // 对方确认后就能加入 WebDAV 同步，不用再填
-            Button("发送 WebDAV 设置") {
-                Task { if let v = await offline.makeOffer() { store.sendOffer(p, v) } }
-            }
-            .disabled(!store.isNear(p) || store.busy.contains(p.id))
-        } label: {
-            Image(systemName: "ellipsis.circle")
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .accessibilityLabel(Text("更多"))
     }
 
     private func peerOptionsSummary(_ p: SyncPeer) -> String {

@@ -30,7 +30,7 @@ internal fun Context.showDiscreteSliderSheet(
                 gravity = Gravity.CENTER
             }
         } else {
-            EditText(this).apply {
+            PrivateEditText(this).apply {
                 setText(formatProgress(progress))
                 gravity = Gravity.CENTER
                 inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL

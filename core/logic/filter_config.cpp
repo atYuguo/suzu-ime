@@ -74,7 +74,6 @@ FilterConfig FilterConfig::load(const ConfigReader & sc) {
     if (auto v = sc.get_int("llm_rerank/mixed_ctx_mode")) c.mixed_opts.ctx_mode = *v;
     for (const auto & f : UnifiedParams::fields())
         if (auto v = sc.get_double(std::string("llm_rerank/unified/") + f.name); v && !std::isnan(*v)) c.uni.*f.at = *v;
-    if (auto v = sc.get_bool("llm_rerank/debug_latency")) c.debug_latency = *v;
     return c;
 }
 

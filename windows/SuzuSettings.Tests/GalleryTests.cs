@@ -421,7 +421,7 @@ public sealed class GalleryTests : IDisposable
         var h = new FakeHandler();
         h.Files["/gallery/catalog.json"] = JsonSerializer.SerializeToUtf8Bytes(new { schemaVersion = 1, themes = Array.Empty<object>() });
         var online = new OnlineGallery(new HttpClient(h), null, Path.Combine(_dir, "custom-state"));
-        online.SetSource(Catalog);
+        online.SetSource(new Uri("https://raw.githubusercontent.com/atYuguo/suzu-gallery/main/catalog.json"));
         await Assert.ThrowsAsync<OnlineGalleryException>(() => online.LoadAsync());
         Assert.DoesNotContain("/gallery/catalog.json", h.Requests);
     }
@@ -528,7 +528,9 @@ public sealed class GalleryTests : IDisposable
         string state = Path.Combine(_dir, "state");
         var g = new OnlineGallery(new HttpClient(new FakeHandler()), null, state);
         Assert.False(g.IsCustomSource);
-        g.SetSource(new Uri("http://127.0.0.1:8765/catalog.json"));
+        Assert.Throws<OnlineGalleryException>(() => g.SetSource(new Uri("http://127.0.0.1:8765/catalog.json")));
+        Assert.Throws<OnlineGalleryException>(() => g.SetSource(new Uri("https://other.example/catalog.json")));
+        g.SetSource(OnlineGallery.MirrorCatalogUrl);
         Assert.True(new OnlineGallery(new HttpClient(new FakeHandler()), null, state).IsCustomSource);
         g.SetSource(null);
         Assert.False(new OnlineGallery(new HttpClient(new FakeHandler()), null, state).IsCustomSource);

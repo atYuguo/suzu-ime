@@ -304,7 +304,7 @@ public sealed class DictService : IDictService
 
     private static HttpClient CreateHttpClient()
     {
-        var client = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+        var client = NetworkPolicy.Client(TimeSpan.FromMinutes(10));
         client.DefaultRequestHeaders.UserAgent.ParseAdd("SuzuSettings/0.1");
         return client;
     }
@@ -514,6 +514,8 @@ public sealed class DictService : IDictService
 
     private static async Task CopyToFileAsync(Uri uri, string path, CancellationToken cancellationToken)
     {
+        using var transfer = new NetworkPolicy.Transfer(cancellationToken, DownloadKind.Resource);
+        cancellationToken = transfer.Token;
         using HttpResponseMessage resp = await Http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         resp.EnsureSuccessStatusCode();
         await using Stream src = await resp.Content.ReadAsStreamAsync(cancellationToken);

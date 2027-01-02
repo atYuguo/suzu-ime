@@ -36,7 +36,6 @@ import com.google.android.flexbox.FlexboxLayoutManager
 import com.osfans.trime.R
 import com.osfans.trime.core.CandidateProto
 import com.osfans.trime.core.CompositionProto
-import com.osfans.trime.data.db.ClipboardHelper
 import com.osfans.trime.data.prefs.AppPrefs
 import com.osfans.trime.data.theme.BuiltinTheme
 import com.osfans.trime.data.theme.KeyboardImage
@@ -66,7 +65,6 @@ import com.osfans.trime.suzu.kbd.HostColors
 import com.osfans.trime.suzu.kbd.KeyboardActions
 import com.osfans.trime.suzu.kbd.Panel
 import com.osfans.trime.suzu.kbd.ThemeSelector
-import com.osfans.trime.suzu.kbd.android.view.panel.ClipboardPanel
 import com.osfans.trime.suzu.kbd.android.view.panel.EditorPanel
 import com.osfans.trime.suzu.kbd.android.view.panel.KeyboardPanel
 import com.osfans.trime.suzu.kbd.android.view.panel.PanelHost
@@ -74,13 +72,10 @@ import com.osfans.trime.suzu.kbd.android.view.panel.SegmentsPanel
 import com.osfans.trime.suzu.kbd.android.view.panel.SwitchPanel
 import com.osfans.trime.suzu.kbd.android.view.panel.SymbolPanel
 import com.osfans.trime.suzu.kbd.android.view.panel.UnrolledCandidatesPanel
-import com.osfans.trime.ui.main.ClipEditActivity
-import com.osfans.trime.util.AppUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import splitties.dimensions.dp
@@ -139,30 +134,15 @@ class SuzuInputView(
 
     private var hasInputCandidates = false
     private var hasFixSuggestion = false
-    private var hasClipboardSuggestion = false
     private var hasInlineSuggestions = false
-    private var clipboardTimeoutJob: Job? = null
     private var inlineSuggestionsJob: Job? = null
-
-    private val clipboardListener = ClipboardHelper.OnClipboardUpdateListener { bean ->
-        scope.launch {
-            if (!isAttachedToWindow || !prefs.clipboard.clipboardSuggestion.getValue()) return@launch
-            val text = bean.text
-            if (text.isNullOrEmpty()) {
-                dismissClipboardSuggestion()
-            } else {
-                alwaysUi.clipboardUi.text.text = text.take(CLIPBOARD_PREVIEW_LENGTH)
-                hasClipboardSuggestion = true
-                startClipboardTimeout()
-                updateToolbar()
-            }
-        }
-    }
 
     private val fixSuggestionListener: (SuzuFix.Suggestion?) -> Unit = { suggestion ->
         hasFixSuggestion = suggestion != null
         if (suggestion != null) {
             alwaysUi.fixUi.text.text = "${suggestion.pick.word} → ${suggestion.best}"
+        } else {
+            alwaysUi.fixUi.text.text = ""
         }
         updateToolbar()
     }
@@ -290,15 +270,6 @@ class SuzuInputView(
     }.apply {
         hideKeyboardButton.setOnClickListener { actions().onKey(KeyCommand.Hide) }
         onSetAiEnabled = { enabled -> actions().setAiRerankEnabled(enabled) }
-        clipboardUi.suggestionView.setOnClickListener {
-            ClipboardHelper.lastBean?.text?.let { actions().commitText(it) }
-            dismissClipboardSuggestion()
-        }
-        clipboardUi.suggestionView.setOnLongClickListener {
-            ClipboardHelper.lastBean?.let { AppUtils.launchClipEdit(themedContext, it.id, ClipEditActivity.FROM_CLIPBOARD) }
-            true
-        }
-        clipboardUi.dismiss.setOnClickListener { dismissClipboardSuggestion() }
         fixUi.suggestionView.setOnClickListener {
             SuzuFix.accept { n, text -> actions().replaceBeforeCursor(n, text) }
         }
@@ -556,19 +527,14 @@ class SuzuInputView(
             previous.show(panel.group)
             return
         }
-        if (panel is Panel.Clipboard && previous is ClipboardPanel) {
-            previous.showTab(panel.tab)
-            return
-        }
         dismissPreviews()
         dismissCandidateActionMenu()
         if (panel != Panel.None) voiceBar.close()
         val next = when (panel) {
             Panel.None -> null
-            is Panel.Symbols -> (symbolPanel ?: SymbolPanel(themedContext, themeScope, actions).also { symbolPanel = it }).apply {
+            is Panel.Symbols -> (symbolPanel ?: SymbolPanel(themedContext, themeScope, actions, panelHost).also { symbolPanel = it }).apply {
                 show(panel.group)
             }
-            is Panel.Clipboard -> ClipboardPanel(themedContext, themeScope, actions, panelHost, panel.tab)
             is Panel.Segments -> SegmentsPanel(themedContext, themeScope, actions, panelHost, panel.text)
             Panel.Switches -> SwitchPanel(themedContext, themeScope, panelHost, actions, keyStateProvider(), currentOptions, editorPackage)
             Panel.Editor -> EditorPanel(themedContext, themeScope, actions)
@@ -692,44 +658,18 @@ class SuzuInputView(
     private fun updateToolbar() {
         val state = when {
             hasFixSuggestion -> AlwaysUi.State.FixSuggestion
-            hasClipboardSuggestion -> AlwaysUi.State.Clipboard
             hasInlineSuggestions -> AlwaysUi.State.InlineSuggestion
             else -> AlwaysUi.State.Toolbar
         }
         if (state != alwaysUi.currentState) alwaysUi.updateState(state)
     }
 
-    private fun startClipboardTimeout() {
-        clipboardTimeoutJob?.cancel()
-        val timeout = prefs.clipboard.clipboardSuggestionTimeout.getValue() * 1000L
-        clipboardTimeoutJob = if (timeout >= 0L) {
-            scope.launch {
-                delay(timeout)
-                hasClipboardSuggestion = false
-                updateToolbar()
-            }
-        } else {
-            null
-        }
-    }
-
-    private fun dismissClipboardSuggestion() {
-        clipboardTimeoutJob?.cancel()
-        clipboardTimeoutJob = null
-        hasClipboardSuggestion = false
-        updateToolbar()
-    }
-
-    /**
-     * 切换输入框时系统先结束旧输入框（会调 [scheduleClearInlineSuggestions]），再发新建议。
-     * 旧建议先留着，新卡片填充好后原地替换，顶栏不经过工具栏状态，避免闪一下。
-     */
     @RequiresApi(Build.VERSION_CODES.R)
     fun handleInlineSuggestions(response: InlineSuggestionsResponse): Boolean {
         // 固定项通常是服务商的应用图标，和列表里的“打开 xxx”重复，不显示
         val scrollable = response.inlineSuggestions.filterNot { it.info.isPinned }
         if (scrollable.isEmpty()) {
-            scheduleClearInlineSuggestions()
+            clearInlineSuggestions()
             return true
         }
         inlineSuggestionsJob?.cancel()
@@ -746,16 +686,6 @@ class SuzuInputView(
             updateToolbar()
         }
         return true
-    }
-
-    /** 稍后清空建议；期间收到新建议就取消，用于切换输入框时不闪 */
-    fun scheduleClearInlineSuggestions() {
-        inlineSuggestionsJob?.cancel()
-        if (!hasInlineSuggestions) return
-        inlineSuggestionsJob = scope.launch {
-            delay(INLINE_CLEAR_DELAY_MS)
-            clearInlineSuggestions()
-        }
     }
 
     @RequiresApi(Build.VERSION_CODES.R)
@@ -879,7 +809,6 @@ class SuzuInputView(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        ClipboardHelper.addOnUpdateListener(clipboardListener)
         SuzuFix.listener = fixSuggestionListener
         fixSuggestionListener(SuzuFix.current)
         choiceBars.attach()
@@ -889,10 +818,8 @@ class SuzuInputView(
     override fun onDetachedFromWindow() {
         showPanel(Panel.None, animate = false)
         dismissCandidateActionMenu()
-        ClipboardHelper.removeOnUpdateListener(clipboardListener)
         if (SuzuFix.listener === fixSuggestionListener) SuzuFix.listener = null
         choiceBars.detach()
-        dismissClipboardSuggestion()
         clearInlineSuggestions()
         keyPreview.dismissAll()
         runCatching { touchEventReceiverWindow.dismiss() }
@@ -961,7 +888,6 @@ class SuzuInputView(
     }
 
     companion object {
-        private const val INLINE_CLEAR_DELAY_MS = 300L
         const val BAR_INDEX_TOOLBAR = 0
         const val BAR_INDEX_CANDIDATES = 1
         private const val BAR_INDEX_TABS = 2
@@ -969,7 +895,6 @@ class SuzuInputView(
         private const val BAR_INDEX_FIX_CHOICES = 3
         private const val BAR_INDEX_PREDICT = 4
         private const val BAR_INDEX_VOICE = 5
-        private const val CLIPBOARD_PREVIEW_LENGTH = 42
         private const val FALLBACK_NAVBAR_HEIGHT = 16
         const val PREF_KEYBOARD_HEIGHT = "keyboard_height"
         const val PREF_KEY_VERTICAL_GAP = "key_vertical_gap"

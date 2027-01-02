@@ -1,8 +1,6 @@
 // 原 ai_rerank_processor.lua（原项目 zhanghaozhecn/rime-llm-rerank，署名许可）与 ai_rerank_app_ctx.lua。
 // 处理器：维护本会话上屏的词作为上文；每次按键后异步预解码；编辑键后清上文；把方案的 llm_rerank 配置下发给核心。
-// 纠错记忆默认开启（recent_choices.tsv）。选词统计、训练语料、回放数据与输入事件流默认关闭，
-// 用户目录里有对应的 .enabled 文件才写，全部只留本机：
-//   select_stats.tsv（纯数字）、select_corpus.tsv 与 select_replay.jsonl（明文，难例全记、锚点按 select_anchor_rate 抽样）。
+// NV-Hardened 忽略旧的输入事件、选词语料和回放开关，避免把宿主上文写入诊断文件。
 // 与 Lua 版的差别：上文历史按会话各存一份（Lua 里所有输入框共用一份）。
 #include "logic/rerank_processor.h"
 
@@ -30,6 +28,7 @@ std::optional<std::string> g_applied_schema;
 std::optional<std::string> g_applied_selection;
 bool g_applied_selection_set = false;
 std::string g_applied_active;   // 下发时设置程序里选中的模型（模型|词表），切换模型后据此重新下发
+uint64_t g_model_poll = 0;
 std::string g_applied_pleroma;  // 下发时的组合推理设置（见 read_pleroma），改了模型或权重后据此重新下发
 
 // 组合推理（Pleroma）：设置程序写在用户目录的 suzu_pleroma.yaml，经覆盖层热更新（不用重新部署）。
@@ -105,7 +104,7 @@ PleromaCfg read_pleroma(const std::string & ud, RuntimeOverrides::Snapshot * sel
             std::snprintf(b, sizeof b, "|%.4f|%d", p.weight_a, p.schedule);
             p.sig = p.model_a + "|" + p.vocab_a + "|" + p.model_b + "|" + p.vocab_b + b;
             p.refiner = get("pleroma/refiner");
-            if (!file_exists(p.refiner)) p.refiner.clear();
+            if (!p.refiner.empty() && !file_exists(p.refiner)) p.refiner.clear();
             if (!p.refiner.empty()) {
                 const std::string r = get("pleroma/refine_weight");
                 if (!r.empty()) p.refine_weight = std::min(1.0, std::max(0.0, std::atof(r.c_str())));
@@ -168,19 +167,6 @@ bool read_active_model(const std::string & ud, std::string * model, std::string 
     return true;
 }
 
-std::string date_now(const char * fmt) {
-    std::time_t t = static_cast<std::time_t>(now_sec());
-    std::tm tm{};
-#ifdef _WIN32
-    localtime_s(&tm, &t);
-#else
-    localtime_r(&t, &tm);
-#endif
-    char buf[32];
-    std::strftime(buf, sizeof buf, fmt, &tm);
-    return buf;
-}
-
 bool is_w_dash(const std::string & s) {   // ^[%w_%-]+$
     if (s.empty()) return false;
     for (char c : s) if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-')) return false;
@@ -228,12 +214,12 @@ size_t find_overlap(const std::vector<std::string> & prev, const std::vector<std
 }  // namespace
 
 void RerankProcessor::reset_globals() {
-    shared().carry.clear();
     g_applied_schema.reset();
     g_applied_selection.reset();
     g_applied_selection_set = false;
     g_applied_active.clear();
     g_applied_pleroma.clear();
+    g_model_poll = 0;
 }
 
 void set_pleroma_check(PleromaCheck check) {
@@ -244,6 +230,7 @@ void set_pleroma_check(PleromaCheck check) {
 void set_pleroma_refine_default(PleromaRefineDefault find) {
     std::lock_guard<std::recursive_mutex> lk(shared().mu);
     pleroma_refine_default() = std::move(find);
+    g_model_poll = 0;
 }
 
 RerankProcessor::RerankProcessor(SessionHost & host, SessionState & st, AiBackend * ai)
@@ -257,22 +244,13 @@ std::string RerankProcessor::history_text() const {
     return s;
 }
 
-void RerankProcessor::diag_line(const std::string & msg) {
-    const std::string ud = host_.user_dir();
-    if (ud.empty()) return;
-    const std::string path = ud + "/select_stats_diag.txt";
-    long long size = -1;
-    if (!append_text(path, date_now("%m-%d %H:%M:%S ") + msg + "\n", &size)) return;
-    if (size > 20 * 1024) replace_file(path, path + ".old");
-}
-
 void RerankProcessor::reset_history() {
     st_.history.clear();
     st_.prev_hist.clear();
     st_.hist_carried = 0;
     st_.est_deletes = 0;
     st_.hist_trust = CtxTrust::Empty;
-    shared().pairs.reset();   // 编辑位置变了，个人词对的「前一个词」也作废
+    if (!shared().active || shared().active == &st_) shared().pairs.reset();
 }
 
 namespace {
@@ -522,9 +500,8 @@ void RerankProcessor::load_llm() {
             g_applied_active = active;
             g_applied_pleroma = pleroma;
             g_applied_hw_accel = hw_accel;
-        } catch (const std::exception & e) {
+        } catch (const std::exception &) {
             g_applied_schema.reset();
-            diag_line(std::string("apply_config error: ") + e.what());
         }
     }
     wire_session();
@@ -533,36 +510,29 @@ void RerankProcessor::load_llm() {
 void RerankProcessor::init() {
     load_llm();
     shared().pairs.init(host_.user_dir() + (host_.is_weasel() ? "\\" : "/") + "recent_pairs.tsv");
-    // 选词统计
-    const std::string ud = host_.user_dir();
-    if (!ud.empty()) {
-        stats_on_ = file_exists(ud + "/select_stats.enabled");
-        corpus_on_ = file_exists(ud + "/select_corpus.enabled");
-        shared().select_stats_on = stats_on_ || corpus_on_;   // 与 Lua 一致：以最近初始化的会话为准
-        if (stats_on_ || corpus_on_) {
-            spath_ = ud + "/select_stats.tsv";
-            cpath_ = ud + "/select_corpus.tsv";
-            rpath_ = ud + "/select_replay.jsonl";
-            anchor_rate_ = host_.config().get_double("llm_rerank/select_anchor_rate").value_or(0.1);
-            prev_commit_t_ = now_sec();
-            diag_line(std::string("init stats_on=") + (stats_on_ ? "true" : "false") +
-                      " corpus_on=" + (corpus_on_ ? "true" : "false"));
-        }
-        int days = host_.config().get_int("llm_rerank/input_log_days").value_or(30);
-        input_log_ = InputLog::attach(ud, days, host_.commit_history(), host_.get_option("ai_no_log"));
-        if (input_log_) shared().select_stats_on = true;
-    }
 }
 
-void RerankProcessor::fini() { input_log_.reset(); }
+void RerankProcessor::fini() { clear_context(); }
 
-std::string RerankProcessor::model_kind() {
-    const int64_t now = now_sec();
-    if (now - model_ts_ > 60) {
-        model_ts_ = now;
-        if (ai_) model_cache_ = ai_->status().find("\"student\":true") != std::string::npos ? "s" : "-";
-    }
-    return model_cache_;
+// 仅保留当前输入框的上文。清掉全部派生缓存，避免回到相同输入时命中旧的前文。
+void RerankProcessor::clear_context() {
+    reset_history();
+    st_.commit_base.clear();
+    st_.formula_ctx.clear();
+    st_.caret_known = false;
+    st_.last_prep_ctx.clear();
+    st_.app_last_prep.reset();
+    st_.app_last_prep_t = 0;
+    st_.select_info.reset();
+    st_.typo_key.clear();
+    st_.typo_val.reset();
+    st_.rank_hints = {};
+    if (!st_.in_filter) st_.rerank.reset();
+    learned_ = {};
+    if (shared().active && shared().active != &st_) return;
+    shared().filter_cache.reset();
+    shared().freq.clear();
+    if (ai_) ai_->forget_memo();
 }
 
 void RerankProcessor::on_option(const std::string & name) {
@@ -581,25 +551,13 @@ void RerankProcessor::on_option(const std::string & name) {
         }
         if (!done) ai_->set_enabled(v);
     }
-    if (name == "ai_rerank" && !host_.get_option(name)) {
-        shared().carry.clear();
-        if (ai_) ai_->forget_memo();
-    }
-    if (name == "ai_no_log" && host_.get_option(name)) {
-        // 进入受限输入框时切断学习，不与上一个输入框连起来
-        st_.formula_ctx.clear();
-        shared().pairs.reset();
-        learned_ = {};
-    }
+    if ((name == "ai_rerank" && !host_.get_option(name)) || name == "ai_no_log")
+        clear_context();
     if (name == "ai_ctx_reset" && host_.get_option(name)) {
         host_.set_option(name, false);
-        if (input_log_) input_log_->note_reset(host_.get_option("ai_no_log"), st_);   // 清空前记，带上清掉了什么
-        st_.formula_ctx.clear();
-        reset_history();
+        clear_context();
         st_.hist_trust = CtxTrust::Dirty;
-        st_.caret_known = false;
         st_.commit_base = host_.commit_history();
-        shared().filter_cache.reset();
     }
     if (name == "suzu_fix_lookup" && ai_ && ai_->has_lookup()) fix_lookup_option();
 }
@@ -610,21 +568,13 @@ void RerankProcessor::on_select(const SelectQuery & q) {
         return;
     }
     choice_memory(q);
-    if (stats_on_ || corpus_on_) select_stats(q);
     if (ai_ && ai_->has_fix_note()) fix_note(q);
-    if (input_log_) {
-        auto s = resolve_selection(q, st_.select_info, "log");
-        input_log_->on_select(host_.commit_history(), s, host_.get_option("ai_rerank"), host_.get_option("ai_no_log"));
-    }
 }
 
 void RerankProcessor::on_commit() {
     // 上屏后光标在刚上屏的文字之后，选区已收拢
     st_.caret_known = true;
     st_.est_deletes = 0;
-    if (stats_on_ || corpus_on_) prev_commit_t_ = now_sec();
-    const auto & h = host_.commit_history();
-    if (input_log_) input_log_->on_commit(h, host_.get_option("ai_no_log"));
 }
 
 int64_t RerankProcessor::undo_seconds() const {
@@ -636,7 +586,6 @@ RerankProcessor::Learned RerankProcessor::take_learned() { return std::exchange(
 
 void RerankProcessor::revise(const Learned & l) {
     shared().pairs.revert(l.selection);
-    if (corpus_on_ && !l.corpus_id.empty()) append_text(cpath_, "revise\t" + l.corpus_id + "\n");
 }
 
 void RerankProcessor::choice_memory(const SelectQuery & q) {
@@ -646,114 +595,6 @@ void RerankProcessor::choice_memory(const SelectQuery & q) {
     // 整段上屏时上屏已先发生，要用过滤器在上屏前记下的“前一个词”
     std::optional<std::string> prev = s->filled ? s->info->prev : shared().pairs.prev();
     learned_.selection = shared().pairs.record_selection(prev, s->input, s->text, s->sel > 1 ? 2.0 : 0.5, s->info ? s->info->raw_top : "");
-}
-
-void RerankProcessor::select_stats(const SelectQuery & q) {
-    fired_++;
-    if (fired_ <= 3) diag_line("select_notifier fired #" + std::to_string(fired_));
-    try {
-        if (host_.get_option("ai_no_log")) return;
-        auto s = resolve_selection(q, st_.select_info, "stats");
-        if (!s) return;
-        const std::string & text = s->text;
-        const std::string & input = s->input;
-        const int64_t now = now_sec();
-        const std::string key = input + "\x01" + text;
-        if (key == last_key_ && now - last_t_ <= 1) return;
-        last_key_ = key;
-        last_t_ = now;
-        const int sel = s->sel;
-        const int ai = host_.get_option("ai_rerank") ? 1 : 0;
-        const auto & info = s->info;
-        const bool fresh = info != nullptr;
-        int o = sel, f = sel, n = 0, gated = 0, mtop = 0;
-        std::string s1 = "-", mg10 = "-", iv = "-", cb = "-";
-        if (ai == 1 && fresh) {
-            auto oi = info->o.find(text);
-            o = oi != info->o.end() ? oi->second : 0;
-            auto fi = info->f.find(text);
-            f = fi != info->f.end() ? fi->second : sel;
-            n = info->n;
-            s1 = info->s1;
-            if (info->mg) {
-                const double v = std::max(-99.0, std::min(99.0, std::floor(*info->mg * 10 + 0.5)));
-                mg10 = std::to_string(static_cast<long long>(v));
-            }
-            gated = info->gated;
-            mtop = info->mtop;
-            if (!info->bt.empty()) {
-                iv = info->ft != info->bt ? "1" : "0";   // AI 改了首位
-                cb = text == info->bt ? "1" : "0";        // 选中的是不用模型时的首位
-            }
-        }
-        const std::string ctx_all = history_text();
-        const int clen = std::max(0, utf8_len(ctx_all));
-        const int bucket = clen == 0 ? 0 : clen <= 2 ? 1 : clen <= 9 ? 2 : 3;
-        auto append = [&](const std::string & path, const std::string & line, long long limit) {
-            long long size = -1;
-            if (!append_text(path, line, &size)) return;
-            if (size > limit) {
-                if (path == cpath_ || path == rpath_) archive_rotate(path);
-                else replace_file(path, path + ".old");
-            }
-        };
-        if (stats_on_) {
-            std::string sid = host_.schema_id();
-            if (sid.empty()) sid = "-";
-            std::string pack = host_.config().get_string("llm_rerank/lexicon_dir").value_or("");
-            if (pack.empty()) pack = "-";
-            const int tl = utf8_len(text);
-            char b[512];
-            std::snprintf(b, sizeof b, "%lld\t%d\t%s\t%zu\t%d\t%d\t%d\t%d\t%d\t%s\t%s\t%s\t%d\t%d\t%s\t%s\t%s\t%s\n",
-                          static_cast<long long>(now), ai, model_kind().c_str(), input.size(), n, o, f, bucket,
-                          tl < 0 ? 0 : tl, s->type.c_str(), s1.c_str(), mg10.c_str(), gated, mtop, sid.c_str(),
-                          pack.c_str(), iv.c_str(), cb.c_str());
-            append(spath_, b, 2 * 1024 * 1024);
-        }
-        const int tl = utf8_len(text);
-        if (corpus_on_ && has_cjk3(text) && (tl < 0 ? 99 : tl) <= 12) {
-            const char * kind = nullptr;
-            if (sel > 1) kind = "hard";
-            else if (random_unit() < anchor_rate_) kind = "anchor";
-            if (kind) {
-                seq_++;
-                const std::string id = std::to_string(now) + "-" + std::to_string(seq_);
-                const std::string ft = fresh ? info->ft : text;
-                const std::string of = fresh ? info->of : text;
-                const long long dt = std::min<long long>(now - prev_commit_t_, 9999);
-                char rate[32];
-                std::snprintf(rate, sizeof rate, "%g", anchor_rate_);
-                const std::string line = id + "\t" + std::to_string(now - now % 60) + "\t" +
-                                         std::to_string(input.size()) + "\t" + utf8_last(ctx_all, 6) + "\t" + text +
-                                         "\t" + ft + "\t" + of + "\t" + kind + "\t" + std::to_string(dt) + "\t" +
-                                         model_kind() + "\t" + rate + "\n";
-                append(cpath_, line, 2 * 1024 * 1024);
-                learned_.corpus_id = id;
-                if (fresh && info->rp && info->has_nat) {
-                    JValue j = JValue::object();
-                    j.set("v", JValue::integer(1));
-                    j.set("id", JValue::str(id));
-                    j.set("ts", JValue::integer(now - now % 60));
-                    j.set("kind", JValue::str(kind));
-                    j.set("model", JValue::str(model_kind()));
-                    j.set("ar", JValue::number(anchor_rate_));
-                    j.set("input", JValue::str(input));
-                    j.set("sel", JValue::integer(sel));
-                    j.set("chosen", JValue::str(text));
-                    j.set("ft", JValue::str(info->ft));
-                    j.set("of", JValue::str(info->of));
-                    j.set("s1", JValue::str(info->s1));
-                    j.set("gated", JValue::integer(info->gated));
-                    j.set("post_head", JValue::integer(static_cast<int>(info->post_head)));
-                    j.set("dt", JValue::integer(dt));
-                    j.set("rp", *info->rp);
-                    append(rpath_, j.encode() + "\n", 2 * 1024 * 1024);
-                }
-            }
-        }
-    } catch (const std::exception & e) {
-        diag_line(std::string("callback error: ") + e.what());
-    }
 }
 
 void RerankProcessor::fix_note(const SelectQuery & q) {
@@ -886,12 +727,18 @@ KeyResult RerankProcessor::process_key(const KeyInfo & key) {
         }
     }
     if (key.release) return KeyResult::Noop;
-    if (input_log_)
-        input_log_->on_key(host_.commit_history(), host_.input(), key.repr, host_.get_option("ascii_mode"),
-                           host_.get_option("ai_no_log"));
-
+    if (host_.get_option("ai_no_log")) return KeyResult::Noop;
     if (!wired_ || !g_applied_schema || *g_applied_schema != host_.schema_id()) load_llm();
-    else if (ai_ && !ai_->is_daemon() && read_pleroma(host_.user_dir()).sig != g_applied_pleroma) load_llm();   // 组合设置热更新
+    else if (ai_ && !ai_->is_daemon()) {
+        // 只在覆盖文件重新检查或收到设置通知后拷贝配置、探测精排文件。
+        const auto dir = host_.user_dir();
+        uint64_t poll;
+        shared().overrides.refresh(dir, false, &poll);
+        if (poll != g_model_poll) {
+            g_model_poll = poll;
+            if (read_pleroma(dir).sig != g_applied_pleroma || read_hw_accel(host_) != g_applied_hw_accel) load_llm();
+        }
+    }
 
     // 与 AI 开关无关：编辑键让个人词对的“前一个词”作废。学过的要不要撤回由会话的总账决定
     if (host_.input().empty() && processor_edit_key(key.repr)) {
@@ -924,11 +771,10 @@ AppContext::AppContext(SessionHost & host, SessionState & st, AiBackend * ai) : 
 void AppContext::init() {
     st_.app_ctx = true;
     st_.history_mode = host_.config().get_string("llm_rerank/context_source").value_or("") == "history";
-    st_.carry_on = host_.config().get_int("llm_rerank/context_carry").value_or(1) != 0;
 }
 
 std::optional<std::string> AppContext::app_context_text(const std::string & extra) {
-    if (st_.history_mode || !ai_ || !ai_->has_host_context()) return std::nullopt;
+    if (host_.get_option("ai_no_log") || st_.history_mode || !ai_ || !ai_->has_host_context()) return std::nullopt;
     auto t = ai_->llm_context();
     if (t && t->size() + extra.size() > 0) {
         std::string merged = strip_spaces(append_commit_once(*t, extra));
@@ -939,6 +785,7 @@ std::optional<std::string> AppContext::app_context_text(const std::string & extr
 }
 
 void AppContext::prepare_text(const std::string & c0, const std::string & extra) {
+    if (host_.get_option("ai_no_log")) return;
     const std::string c = strip_spaces(c0);
     const int64_t now = now_sec();
     if (ai_ && (!st_.app_last_prep || c != *st_.app_last_prep || now - st_.app_last_prep_t >= kPrepTtl)) {
@@ -968,13 +815,11 @@ void AppContext::on_edit() {
 }
 
 void AppContext::on_commit() {
-    if (!ai_ || !host_.get_option("ai_rerank")) return;
+    if (host_.get_option("ai_no_log") || !ai_ || !host_.get_option("ai_rerank")) return;
     // 上屏这一刻就预解码下一段上文（光标前文 + 刚上屏的字）；要在 kick 之前取快照
     if (!host_.get_option("ascii_mode")) {
         auto txt = host_.commit_text();
         if (txt && !txt->empty()) {
-            if (st_.carry_on && !host_.get_option("ai_no_log"))
-                shared().carry.note(strip_spaces(visible_context(host_, st_, ai_, *txt)), now_sec());
             prepare_text(session_context(host_, st_, ai_, *txt), *txt);
         }
     }
@@ -982,6 +827,7 @@ void AppContext::on_commit() {
 }
 
 KeyResult AppContext::process_key(const KeyInfo & key) {
+    if (host_.get_option("ai_no_log")) return KeyResult::Noop;
     if (key.release) return KeyResult::Noop;
     if (!ai_ || !host_.get_option("ai_rerank")) return KeyResult::Noop;
     // 点击：光标可能移动，上屏历史不再代表光标前的内容

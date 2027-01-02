@@ -115,11 +115,11 @@ Function ModelsPage
   ${If} $0 == error
     Abort
   ${EndIf}
-  ${NSD_CreateLabel} 0 0 100% 28u "Suzu 用本地模型给候选排序。勾选后会在安装完成后下载，下载失败不影响安装。"
+  ${NSD_CreateLabel} 0 0 100% 28u "模型在本机运行。勾选后会另行询问是否允许本次联网下载，不会开启长期联网权限。"
   Pop $0
   ${NSD_CreateCheckbox} 0 34u 100% 12u "${AI_PRESET_TEXT}"
   Pop $ModelBox
-  ${NSD_Check} $ModelBox
+  ${NSD_Uncheck} $ModelBox
   ${NSD_CreateLabel} 0 56u 100% 24u "不勾选也可以以后在 Suzu 设置的“模型与推理”页下载。"
   Pop $0
   GetDlgItem $0 $HWNDPARENT 1
@@ -206,6 +206,10 @@ Function DownloadModels
     ${If} $3 == "run|"
       ${WordFind} "$2" "|" "-1" $4
       !insertmacro ShowDownloadText "$4"
+    ${ElseIf} $3 == "skip"
+      !insertmacro ShowDownloadText "已跳过本次模型下载。"
+      Delete "${DOWNLOAD_PROGRESS}"
+      Return
     ${ElseIf} $3 == "done"
       !insertmacro ShowDownloadText "模型已下载"
       Delete "${DOWNLOAD_PROGRESS}"
@@ -318,7 +322,7 @@ Section "Install"
   WriteRegStr HKLM "${UNINST_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKLM "${UNINST_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegStr HKLM "${UNINST_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
-  WriteRegStr HKLM "${UNINST_KEY}" "URLInfoAbout" "https://github.com/1zumiii/suzu-ime"
+  WriteRegStr HKLM "${UNINST_KEY}" "URLInfoAbout" "https://github.com/atYuguo/suzu-ime"
   WriteRegDWORD HKLM "${UNINST_KEY}" "NoModify" 1
   WriteRegDWORD HKLM "${UNINST_KEY}" "NoRepair" 1
   ${GetSize} "$INSTDIR" "/S=0K" $1 $2 $3

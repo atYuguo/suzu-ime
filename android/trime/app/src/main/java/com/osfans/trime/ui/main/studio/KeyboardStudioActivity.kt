@@ -4,6 +4,8 @@
 
 package com.osfans.trime.ui.main.studio
 
+import com.osfans.trime.suzu.LocalDocuments
+
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -103,9 +105,8 @@ class KeyboardStudioActivity : AppCompatActivity() {
 
     private val draft get() = history.current
 
-    private val picker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val uri = result.data?.data
-        if (result.resultCode == RESULT_OK && uri != null) load(uri)
+    private val picker = registerForActivityResult(LocalDocuments.Open()) { uri ->
+        if (uri != null) load(uri)
     }
 
     private val onBack = object : OnBackPressedCallback(true) {
@@ -594,15 +595,8 @@ class KeyboardStudioActivity : AppCompatActivity() {
         }
     }
 
-    /** 打开相册，点一张就返回；没有相册应用时用系统的文件选择器 */
     private fun pickImage() {
-        val gallery = Intent(Intent.ACTION_PICK).setDataAndType(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image/*")
-        val files = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
-        try {
-            picker.launch(gallery)
-        } catch (_: ActivityNotFoundException) {
-            runCatching { picker.launch(files) }
-        }
+        picker.launch(arrayOf("image/*"))
     }
 
     private fun load(uri: Uri) {

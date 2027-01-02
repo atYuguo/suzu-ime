@@ -11,7 +11,6 @@
 #include "logic/ai_backend.h"
 #include "logic/context_text.h"
 #include "logic/host.h"
-#include "logic/input_log.h"
 #include "logic/shared.h"
 
 namespace suzu::logic {
@@ -43,6 +42,7 @@ public:
 
     void init();
     void fini();
+    void clear_context();
     KeyResult process_key(const KeyInfo & key);
     void on_option(const std::string & name);
     void on_select(const SelectQuery & q);
@@ -51,9 +51,9 @@ public:
     // 宿主里发生了 count 次同类编辑（连按退格合成一条），推算完只预热一次
     void host_edit(EditKey kind, int count = 1);
     // 刚才的 on_select 记下了什么（取一次即清空），撤回时交回 revise。撤不撤由会话的总账决定
-    struct Learned { PersonalPairs::Selection selection; std::string corpus_id; };
+    struct Learned { PersonalPairs::Selection selection; };
     Learned take_learned();
-    void revise(const Learned & l);              // 退回选择与让位，训练语料里标上“被修改”
+    void revise(const Learned & l);              // 退回选择与让位
     // 撤回时限（秒）：recent_boost_filter/undo_seconds，默认 10，0 为关闭。每次读配置，设置改完即生效
     int64_t undo_seconds() const;
 
@@ -68,30 +68,16 @@ private:
     void reset_history();
     KeyResult edit(EditKey kind, const std::vector<CommitRecord> & all, bool prepare = true);
     bool absorb(const std::vector<CommitRecord> & all, bool bump);
-    void diag_line(const std::string & msg);
-    void select_stats(const SelectQuery & q);
     void choice_memory(const SelectQuery & q);
     void fix_note(const SelectQuery & q);
     void fix_lookup_option();
-    std::string model_kind();
     std::string history_text() const;
 
     SessionHost & host_;
     SessionState & st_;
     AiBackend * ai_;
     bool wired_ = false;
-    std::unique_ptr<InputLog> input_log_;
-    // 选词统计与训练语料
-    bool stats_on_ = false, corpus_on_ = false;
-    std::string spath_, cpath_, rpath_;
-    double anchor_rate_ = 0.1;
-    std::string model_cache_ = "-";
-    int64_t model_ts_ = 0;
-    std::string last_key_;
-    int64_t last_t_ = 0, prev_commit_t_ = 0;
-    int seq_ = 0;
     Learned learned_;
-    int fired_ = 0;
     // Android：开关对齐
     bool align_pending_ = false;
     int align_tries_ = 0;

@@ -11,7 +11,6 @@ import android.media.AudioManager
 import android.media.SoundPool
 import android.os.Build
 import android.os.VibrationEffect
-import android.speech.tts.TextToSpeech
 import android.util.SparseIntArray
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
@@ -25,12 +24,11 @@ import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Manage the key press effects, such as vibration, sound, speaking and so on.
+ * Manage the key press effects, such as vibration, sound, and so on.
  */
 object InputFeedbackManager {
     private val keyboardPrefs get() = AppPrefs.defaultInstance().keyboard
 
-    private var tts: TextToSpeech? = null
     private var soundPool: SoundPool? = null
 
     private var effectPlayProgress = 0
@@ -41,7 +39,6 @@ object InputFeedbackManager {
 
     fun init(context: Context) {
         try {
-            tts = TextToSpeech(context, null)
             soundPool =
                 SoundPool.Builder()
                     .setMaxStreams(3)
@@ -189,46 +186,11 @@ object InputFeedbackManager {
         }
     }
 
-    private val speakOnKeyPress get() = keyboardPrefs.speakOnKeyPress.getValue()
-    private val speakOnCommit get() = keyboardPrefs.speakOnCommit.getValue()
-
-    fun keyPressSpeak(keyCode: Int) {
-        if (!speakOnKeyPress) return
-        contentSpeakInternal(keyCode)
-    }
-
-    fun textCommitSpeak(text: String) {
-        if (!speakOnCommit) return
-        contentSpeakInternal(text)
-    }
-
-    private inline fun <reified T> contentSpeakInternal(content: T) {
-        val text =
-            when {
-                0 is T -> {
-                    KeyEvent
-                        .keyCodeToString(content as Int)
-                        .replace("KEYCODE_", "")
-                        .replace("_", " ")
-                        .lowercase()
-                }
-
-                "" is T -> content as String
-
-                else -> return
-            }
-
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "TrimeTTS")
-    }
-
     fun finishInput() {
         effectPlayProgress = 0
     }
 
     fun destroy() {
-        tts?.stop()
-        tts?.shutdown()
-        tts = null
         soundPool?.release()
         soundPool = null
 

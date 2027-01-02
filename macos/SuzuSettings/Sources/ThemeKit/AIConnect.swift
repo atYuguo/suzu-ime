@@ -36,7 +36,7 @@ struct AIConnect {
         Client.allCases.compactMap { c in NSWorkspace.shared.urlForApplication(withBundleIdentifier: c.bundleID).map { (c, $0) } }
     }
 
-    // MARK: 复制
+    // MARK: 命令与配置
 
     var configText: String { SceneJSON.fields(["mcpServers": .fields([:]).setting(Self.serverName, server)]).text(indented: true) }
     var claudeCodeCommand: String { "claude mcp add --scope user \(Self.serverName) -- \(quoted) theme mcp" }
@@ -133,7 +133,7 @@ struct AIConnect {
 
     private func codex(_ arguments: [String]) throws -> String {
         guard let tool = codexTool, FileManager.default.isExecutableFile(atPath: tool.path) else {
-            throw ThemeWorkshop.Failure(String(localized: "未找到 Codex 命令行工具。可在“更多”中复制命令并手动添加。"))
+            throw ThemeWorkshop.Failure(String(localized: "未找到 Codex 命令行工具。"))
         }
         let run = Process(), out = Pipe()
         run.executableURL = tool
@@ -145,7 +145,7 @@ struct AIConnect {
         try run.run()
         let data = out.fileHandleForReading.readDataToEndOfFile()
         run.waitUntilExit()
-        guard run.terminationStatus == 0 else { throw ThemeWorkshop.Failure(String(localized: "Codex 未能应用更改。可在“更多”中复制命令并手动添加。")) }
+        guard run.terminationStatus == 0 else { throw ThemeWorkshop.Failure(String(localized: "Codex 未能应用更改。")) }
         return String(decoding: data, as: UTF8.self)
     }
 
@@ -193,7 +193,7 @@ struct AIConnect {
         guard let root = SceneJSON.parse(text), root.isObject else { throw Self.unreadable(file) }
         return root
     }
-    private static func unreadable(_ file: URL) -> Error { ThemeWorkshop.Failure(String(localized: "无法解析 \(file.path)，原配置未修改。可在“更多”中复制配置并手动添加。")) }
+    private static func unreadable(_ file: URL) -> Error { ThemeWorkshop.Failure(String(localized: "无法解析 \(file.path)，原配置未修改。")) }
 }
 
 private extension SceneJSON {

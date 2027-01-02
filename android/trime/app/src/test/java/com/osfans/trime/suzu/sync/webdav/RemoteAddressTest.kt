@@ -17,7 +17,7 @@ class RemoteAddressTest :
             normal(" HTTPS://Dav.Example.com/dav ") shouldBe "https://dav.example.com/dav/"
             normal("nas:5006/a b") shouldBe "https://nas:5006/a%20b/"
             normal("https://dav.example.com:443/") shouldBe "https://dav.example.com/"
-            normal("http://192.168.1.2:5244/dav") shouldBe "http://192.168.1.2:5244/dav/"
+            normal("http://192.168.1.2:5244/dav") shouldBe null
             normal("[fd00::1]:81") shouldBe "https://[fd00::1]:81/"
         }
 
@@ -73,12 +73,12 @@ class RemoteAddressTest :
             }
         }
 
-        "allows http only on the local network" {
+        "recognizes private addresses for the local network permission" {
             for (host in listOf("127.0.0.1", "10.0.0.8", "172.16.0.1", "172.31.255.1", "192.168.1.2", "169.254.3.4", "::1", "fd12::1", "fe80::1", "::ffff:192.168.1.2", "localhost", "NAS.local")) {
-                (host to RemoteAddress.mayUseHttp(host)) shouldBe (host to true)
+                (host to RemoteAddress.localHost(host)) shouldBe (host to true)
             }
             for (host in listOf("172.32.0.1", "172.15.0.1", "192.169.1.1", "8.8.8.8", "100.64.0.1", "2001:db8::1", "::ffff:8.8.8.8", "nas", "local", "nas.local.example.com", "192.168.1.2.example.com", "3232235778")) {
-                (host to RemoteAddress.mayUseHttp(host)) shouldBe (host to false)
+                (host to RemoteAddress.localHost(host)) shouldBe (host to false)
             }
             RemoteAddress.allLocal(listOf("192.168.1.2", "fe80::1%en0")) shouldBe true
             RemoteAddress.allLocal(listOf("192.168.1.2", "8.8.8.8")) shouldBe false
@@ -89,7 +89,7 @@ class RemoteAddressTest :
 
         "looks for the path only when needed" {
             for ((typed, needed) in listOf(
-                "dav.example.com" to true, "https://dav.example.com:5244" to true, "192.168.1.2:5244/dav" to true, "https://dav.example.com/dav/" to false,
+                "dav.example.com" to true, "https://dav.example.com:5244" to true, "192.168.1.2:5244/dav" to false, "https://dav.example.com/dav/" to false,
                 "dav.example.com/dav" to false, "http://192.168.1.2/dav" to false,
             )) {
                 (typed to RemoteFinder.needed(typed)) shouldBe (typed to needed)

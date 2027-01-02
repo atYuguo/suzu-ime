@@ -9,15 +9,23 @@ import java.util.zip.ZipOutputStream
 internal object RimeMigrationArchive {
     private val excludedRoots = setOf(
         "build", "llm_token", "ai_status.json", "ai_enabled.state", ".suzu-model-downloads",
-        "input_log.jsonl", "select_stats.tsv", "select_corpus.tsv", "fix_stats.tsv",
+        "suzu_sync", "suzu_offline", "sync", "installation.yaml", "user.yaml", ".downloads",
+        ".suzu-models", "pleroma", "suzu_ai", "suzu_voice", "identity.key", "peers.tsv",
     )
 
     fun includes(path: String): Boolean {
-        val root = path.substringBefore('/')
+        val parts = path.lowercase().split('/')
+        if (parts.any { p ->
+                p.isEmpty() || p == "." || p == ".." || '\\' in p || p in excludedRoots ||
+                    p.startsWith(".suzu-migrate") || p.startsWith("input_log") || p.startsWith("select_") ||
+                    p.startsWith("ctx_reset") || p.startsWith("llm_token") || p.contains("_stats") ||
+                    p.endsWith(".enabled") || p.endsWith(".log") || p.endsWith(".jsonl") ||
+                    p.endsWith(".key") || p.endsWith(".pem") || p.endsWith(".db") || p.endsWith(".tmp") ||
+                    p.endsWith(".part") || p.endsWith(".part.sha256")
+            }
+        ) return false
         // suzu/index 是由词典生成的索引，换台设备会自己重建；suzu/ 里其余的是用户词
-        return root !in excludedRoots && path != "suzu/index" && !path.startsWith("suzu/index/") && !root.startsWith("select_replay") &&
-            !root.startsWith(".suzu-migrate") && !root.endsWith(".log") &&
-            !path.endsWith(".part") && !path.endsWith(".part.sha256")
+        return parts.take(2) != listOf("suzu", "index")
     }
 
     fun export(context: Context, uri: Uri) {

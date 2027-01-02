@@ -143,11 +143,14 @@ open class TrimeInputMethodService : LifecycleInputMethodService(), PanelHost {
             override fun onReceive(context: Context?, intent: Intent?) {
                 when (intent?.action) {
                     Intent.ACTION_SCREEN_OFF -> {
+                        clearEditor()
+                        keyboardCore.finishInputView()
                         AiBackends.onScreenStateChanged(this@TrimeInputMethodService, screenOn = false)
                         enqueueRuntimeOptions { setRuntimeOption("screen_off", true) }
                         OfflineAutoSync.onScreenOff(this@TrimeInputMethodService)
                     }
                     Intent.ACTION_SCREEN_ON -> {
+                        if (isInputViewShown) currentInputEditorInfo?.let { onStartInputView(it, true) }
                         AiBackends.onScreenStateChanged(this@TrimeInputMethodService, screenOn = true)
                         enqueueRuntimeOptions { setRuntimeOption("screen_off", false) }
                     }
@@ -252,8 +255,7 @@ open class TrimeInputMethodService : LifecycleInputMethodService(), PanelHost {
                 },
             ),
             host = hostActions,
-            onCommitted = { text ->
-                InputFeedbackManager.textCommitSpeak(text)
+            onCommitted = {
                 OfflineAutoSync.onCommitted()
             },
             onUnhandled = { command -> if (command is KeyCommand.Voice) keyboardRenderer.inputView?.voiceBar?.run(command) },
@@ -285,6 +287,8 @@ open class TrimeInputMethodService : LifecycleInputMethodService(), PanelHost {
     }
 
     override fun onDestroy() {
+        clearEditor()
+        keyboardCore.finishInput()
         stopPrefRelay()
         InputFeedbackManager.destroy()
         super.onDestroy()
@@ -387,7 +391,17 @@ open class TrimeInputMethodService : LifecycleInputMethodService(), PanelHost {
         win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     }
 
-    private var lastEditorPackage: String? = null
+    private var restricted = true
+
+    private fun clearEditor() {
+        restricted = true
+        VoiceInput.cancel()
+        SuzuAppContext.start(true)
+        keyboardRenderer.inputView?.clearInlineSuggestions()
+        keyboardRenderer.inputView?.dismissPreviews()
+        keyboardRenderer.inputView?.dismissCandidateActionMenu()
+        keyboardRenderer.inputView?.voiceBar?.close()
+    }
 
     override fun onStartInput(
         attribute: EditorInfo,
@@ -395,12 +409,10 @@ open class TrimeInputMethodService : LifecycleInputMethodService(), PanelHost {
     ) {
         Timber.d("onStartInput: restarting=$restarting")
         val spec = EditorSpec.from(attribute)
-        if (lastEditorPackage != spec.packageName) {
-            keyboardRenderer.inputView?.clearInlineSuggestions()
-            lastEditorPackage = spec.packageName
-        }
+        clearEditor()
+        restricted = spec.isRestricted
+        SuzuAppContext.start(restricted)
         keyboardCore.startInput(spec, restarting)
-        if (!restarting) VoiceInput.cancel()
         val isNullType = attribute.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_NULL
         enqueueRuntimeOptions {
             SuzuFeatures.applyRuntimeOptions(this)
@@ -420,7 +432,7 @@ open class TrimeInputMethodService : LifecycleInputMethodService(), PanelHost {
 
     @RequiresApi(Build.VERSION_CODES.R)
     override fun onCreateInlineSuggestionsRequest(uiExtras: Bundle): InlineSuggestionsRequest? {
-        if (!inlineSuggestions) return null
+        if (!inlineSuggestions || restricted) return null
         val pkg = currentInputEditorInfo?.packageName.orEmpty()
         val mode = prefs.keyboard.colorMode.getValue()
         val fixed = appColors.effective(pkg, mode)
@@ -436,7 +448,7 @@ open class TrimeInputMethodService : LifecycleInputMethodService(), PanelHost {
 
     @RequiresApi(Build.VERSION_CODES.R)
     override fun onInlineSuggestionsResponse(response: InlineSuggestionsResponse): Boolean =
-        keyboardRenderer.inputView?.handleInlineSuggestions(response) ?: false
+        !restricted && keyboardRenderer.inputView?.handleInlineSuggestions(response) == true
 
     override fun onStartInputView(
         attribute: EditorInfo,
@@ -445,7 +457,10 @@ open class TrimeInputMethodService : LifecycleInputMethodService(), PanelHost {
         AiBackends.onInputVisibilityChanged(this, visible = true)
         Timber.d("onStartInputView: restarting=$restarting")
         InputFeedbackManager.startInput()
-        keyboardCore.startInputView(EditorSpec.from(attribute), restarting)
+        val spec = EditorSpec.from(attribute)
+        if (restricted != spec.isRestricted) SuzuAppContext.start(spec.isRestricted)
+        restricted = spec.isRestricted
+        keyboardCore.startInputView(spec, restarting)
     }
 
     override fun onUpdateCursorAnchorInfo(info: CursorAnchorInfo) {
@@ -457,6 +472,7 @@ open class TrimeInputMethodService : LifecycleInputMethodService(), PanelHost {
     }
 
     override fun onFinishInput() {
+        clearEditor()
         keyboardCore.finishInput()
         super.onFinishInput()
     }
@@ -464,10 +480,15 @@ open class TrimeInputMethodService : LifecycleInputMethodService(), PanelHost {
     override fun onFinishInputView(finishingInput: Boolean) {
         AiBackends.onInputVisibilityChanged(this, visible = false)
         Timber.d("onFinishInputView: finishingInput=$finishingInput")
+        clearEditor()
         keyboardCore.finishInputView()
-        VoiceInput.cancel()
-        SuzuAppContext.clear()
         InputFeedbackManager.finishInput()
+    }
+
+    override fun onUnbindInput() {
+        clearEditor()
+        keyboardCore.finishInput()
+        super.onUnbindInput()
     }
 
     override fun onEvaluateFullscreenMode(): Boolean = false

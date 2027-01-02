@@ -78,19 +78,19 @@
             <StackPanel>
                 <Grid Style="{StaticResource SettingsFirstRowStyle}">
                     <TextBlock Text="官方网站" VerticalAlignment="Center" />
-                    <HyperlinkButton HorizontalAlignment="Right" Padding="0" Content="suzu-ime.com" NavigateUri="https://suzu-ime.com/" />
+                    <HyperlinkButton HorizontalAlignment="Right" Padding="0" Content="suzu-ime.com" Command="{x:Bind ViewModel.OpenUrlCommand}" CommandParameter="https://suzu-ime.com/" />
                 </Grid>
                 <Grid Style="{StaticResource SettingsRowStyle}">
                     <TextBlock Text="问题反馈" VerticalAlignment="Center" />
-                    <HyperlinkButton HorizontalAlignment="Right" Padding="0" Content="GitHub Issues" NavigateUri="https://github.com/1zumiii/suzu-ime/issues" />
+                    <HyperlinkButton HorizontalAlignment="Right" Padding="0" Content="GitHub Issues" Command="{x:Bind ViewModel.OpenUrlCommand}" CommandParameter="https://github.com/atYuguo/suzu-ime/issues" />
                 </Grid>
                 <Grid Style="{StaticResource SettingsRowStyle}">
                     <TextBlock Text="更新日志" VerticalAlignment="Center" />
-                    <HyperlinkButton HorizontalAlignment="Right" Padding="0" Content="GitHub Releases" NavigateUri="https://github.com/1zumiii/suzu-ime/releases" />
+                    <HyperlinkButton HorizontalAlignment="Right" Padding="0" Content="GitHub Releases" Command="{x:Bind ViewModel.OpenUrlCommand}" CommandParameter="https://github.com/atYuguo/suzu-ime/releases" />
                 </Grid>
                 <Grid Style="{StaticResource SettingsRowStyle}">
                     <TextBlock Text="开源仓库" VerticalAlignment="Center" />
-                    <HyperlinkButton HorizontalAlignment="Right" Padding="0" Content="github.com/1zumiii/suzu-ime" NavigateUri="https://github.com/1zumiii/suzu-ime" />
+                    <HyperlinkButton HorizontalAlignment="Right" Padding="0" Content="github.com/atYuguo/suzu-ime" Command="{x:Bind ViewModel.OpenUrlCommand}" CommandParameter="https://github.com/atYuguo/suzu-ime" />
                 </Grid>
             </StackPanel>
         </Border>
@@ -100,15 +100,15 @@
             <StackPanel>
                 <Grid Style="{StaticResource SettingsFirstRowStyle}">
                     <TextBlock Text="作者" VerticalAlignment="Center" />
-                    <HyperlinkButton HorizontalAlignment="Right" Padding="0" Content="1zumiii" NavigateUri="https://github.com/1zumiii" />
+                    <HyperlinkButton HorizontalAlignment="Right" Padding="0" Content="1zumiii" Command="{x:Bind ViewModel.OpenUrlCommand}" CommandParameter="https://github.com/1zumiii" />
                 </Grid>
                 <Grid Style="{StaticResource SettingsRowStyle}">
                     <TextBlock Text="开源协议" VerticalAlignment="Center" />
-                    <HyperlinkButton HorizontalAlignment="Right" Padding="0" Content="GPL-3.0" NavigateUri="https://github.com/1zumiii/suzu-ime/blob/main/LICENSE" />
+                    <HyperlinkButton HorizontalAlignment="Right" Padding="0" Content="GPL-3.0" Command="{x:Bind ViewModel.OpenUrlCommand}" CommandParameter="https://github.com/atYuguo/suzu-ime/blob/main/LICENSE" />
                 </Grid>
                 <Grid Style="{StaticResource SettingsRowStyle}">
                     <TextBlock Text="声明与致谢" VerticalAlignment="Center" />
-                    <HyperlinkButton HorizontalAlignment="Right" Padding="0" Content="NOTICE.md" NavigateUri="https://github.com/1zumiii/suzu-ime/blob/main/NOTICE.md" />
+                    <HyperlinkButton HorizontalAlignment="Right" Padding="0" Content="NOTICE.md" Command="{x:Bind ViewModel.OpenUrlCommand}" CommandParameter="https://github.com/atYuguo/suzu-ime/blob/main/NOTICE.md" />
                 </Grid>
             </StackPanel>
         </Border>

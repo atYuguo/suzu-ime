@@ -16,7 +16,6 @@ struct OfflineSection: View {
 
     enum Sheet: Identifiable, Equatable {
         case create, join, edit, code
-        case offered(OfflineStore.Received)
         var id: String { "\(self)".prefix { $0 != "(" }.description }
     }
 
@@ -48,18 +47,13 @@ struct OfflineSection: View {
             store.blocked = nil
             asking = .lose(b)
         }
-        .onChange(of: store.offer) { _, v in
-            guard let v else { return }
-            store.offer = nil
-            sheet = .offered(v)
-        }
         .sheet(item: $sheet) { which in
             switch which {
             case .create: OfflineSetupSheet(store: store, mode: .create)
             case .join: OfflineSetupSheet(store: store, mode: .join)
             case .edit: OfflineSetupSheet(store: store, mode: .edit)
             case .code: OfflineCodeSheet(store: store)
-            case .offered(let v): OfflineSetupSheet(store: store, mode: .offered(v))
+
             }
         }
         .confirmationDialog(asking.map(title) ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
@@ -177,7 +171,6 @@ struct OfflineSection: View {
     private func more(_ s: OfflineState) -> some View {
         Menu {
             if s.phase != .moved {
-                Button("复制加入信息") { copyInvite() }.disabled(store.service == nil)
                 Button("查看同步码…") { sheet = .code }
                 Divider()
                 Button("更换同步码…") { asking = .rotate }
@@ -220,15 +213,6 @@ struct OfflineSection: View {
         case .sync: String(localized: "正在同步…")
         case .rotate: String(localized: "正在更换…")
         case .cleanOld, .remove: String(localized: "正在清理…")
-        }
-    }
-
-    private func copyInvite() {
-        guard let service = store.service else { return }
-        Task {
-            guard let text = await store.secret({ try $0.core.invite(service) }) else { return }
-            Clipboard.copySecret(text)
-            AppToast.shared.show(String(localized: "已复制，请像密码一样保管，可以存进密码管理器"), .success)
         }
     }
 
@@ -300,14 +284,6 @@ struct OfflineCodeSheet: View {
             .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .padding(.top, 18)
             HStack {
-                Button("复制") {
-                    Task {
-                        guard let c = await store.secret({ try $0.core.code() }) else { return }
-                        Clipboard.copySecret(c)
-                        AppToast.shared.show(String(localized: "已复制"), .success)
-                        dismiss()
-                    }
-                }
                 Spacer()
                 Button("完成") { dismiss() }.keyboardShortcut(.defaultAction)
             }

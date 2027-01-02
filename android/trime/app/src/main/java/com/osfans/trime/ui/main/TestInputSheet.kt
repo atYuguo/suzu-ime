@@ -5,6 +5,8 @@
 
 package com.osfans.trime.ui.main
 
+import com.osfans.trime.ui.common.PrivateEditText
+
 import android.content.Context
 import android.text.InputType
 import android.view.View
@@ -41,7 +43,7 @@ internal fun Context.showTestInputSheet(
     val field = TextInputLayout(this, null, MR.attr.textInputOutlinedStyle).apply {
         endIconMode = TextInputLayout.END_ICON_CLEAR_TEXT
     }
-    val input = TextInputEditText(field.context).apply {
+    val input = PrivateEditText(field.context).apply {
         maxLines = 1
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO

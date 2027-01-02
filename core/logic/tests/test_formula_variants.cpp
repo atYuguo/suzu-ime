@@ -448,9 +448,9 @@ TCASE("formula_next_segment_context_and_learning_isolation") {
     CHECK_EQ(session_context(host, st, &ai), std::string("真是恶心"));
     // 宿主历史本身不变
     CHECK_EQ(st.history.back(), std::string("恶恶又心心"));
-    // 受限输入不套用语义还原
+    // 受限输入不使用上文，也不保留上个字段的语义还原
     host.set_option("ai_no_log", true);
-    CHECK_EQ(session_context(host, st, &ai), std::string("真是恶恶又心心"));
+    CHECK(session_context(host, st, &ai).empty());
     host.set_option("ai_no_log", false);
 
     CHECK(!st.formula_ctx.active);

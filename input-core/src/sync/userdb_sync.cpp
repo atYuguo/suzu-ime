@@ -4,6 +4,12 @@
 #include <fstream>
 #include <sstream>
 #include <vector>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -89,11 +95,35 @@ std::string installation_value(const std::string & user_dir, const std::string &
     return {};
 }
 
-std::string installation_id(const std::string & user_dir) { return installation_value(user_dir, "installation_id"); }
+bool local_item(const fs::path & path) {
+    if (path.empty()) return false;
+#ifdef _WIN32
+    if (path.native().rfind(L"\\\\", 0) == 0) return false;
+    const auto attr = GetFileAttributesW(path.c_str());
+    if (attr != INVALID_FILE_ATTRIBUTES) return (attr & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+    const auto e = GetLastError();
+    return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND;
+#else
+    std::error_code ec;
+    const auto status = fs::symlink_status(path, ec);
+    return ec == std::errc::no_such_file_or_directory || (!ec && !fs::is_symlink(status));
+#endif
+}
+
+bool local_snapshot(const fs::path & file) {
+    const auto dir = file.parent_path(), root = dir.parent_path();
+    auto tmp = file;
+    tmp += ".tmp";
+    return valid_id(dir.filename().u8string()) && local_item(root) && local_item(dir) &&
+           local_item(file) && local_item(tmp);
+}
+
+std::string installation_id(const std::string & user_dir) {
+    const auto id = installation_value(user_dir, "installation_id");
+    return valid_id(id) ? id : std::string();
+}
 
 std::string sync_dir(const std::string & user_dir) {
-    std::string d = installation_value(user_dir, "sync_dir");
-    if (!d.empty()) return d;
     return (upath(user_dir) / "sync").u8string();
 }
 
@@ -149,7 +179,7 @@ SuzuStatus stage_peer_snapshot(const std::string & user_dir, const std::string &
     std::string text;
     if (!normalize_snapshot(snapshot, db_name, &text, err)) return SUZU_E_VALIDATION;
     const fs::path file = upath(sync_dir(user_dir)) / peer_id / (db_name + ".userdb.txt");
-    if (!write_atomic(file, text)) {
+    if (!local_snapshot(file) || !write_atomic(file, text)) {
         *err = "写不进同步目录";
         return SUZU_E_IO;
     }
@@ -159,7 +189,9 @@ SuzuStatus stage_peer_snapshot(const std::string & user_dir, const std::string &
 void remove_peer_snapshot(const std::string & user_dir, const std::string & peer_id) {
     if (!valid_id(peer_id) || peer_id == installation_id(user_dir)) return;
     std::error_code ec;
-    fs::remove_all(upath(sync_dir(user_dir)) / peer_id, ec);
+    const auto dir = upath(sync_dir(user_dir)) / peer_id;
+    if (local_item(dir.parent_path()) && local_item(dir)) fs::remove_all(dir, ec);
+    if (!local_item(upath(user_dir) / "suzu_sync") || !local_item(upath(sent_snapshot_dir(user_dir)))) return;
     for (const char * name : {".txt", ".prev.txt"}) fs::remove(upath(sent_snapshot_dir(user_dir)) / (peer_id + name), ec);
 }
 
@@ -167,8 +199,9 @@ std::string sent_snapshot_dir(const std::string & user_dir) { return (upath(user
 
 std::string read_peer_snapshot(const std::string & user_dir, const std::string & peer_id, const std::string & db_name) {
     std::string out;
-    if (!valid_id(peer_id) || !valid_db_name(db_name) || peer_id == installation_id(user_dir) ||
-        !read_file(upath(sync_dir(user_dir)) / peer_id / (db_name + ".userdb.txt"), &out)) return {};
+    if (!valid_id(peer_id) || !valid_db_name(db_name) || peer_id == installation_id(user_dir)) return {};
+    const auto file = upath(sync_dir(user_dir)) / peer_id / (db_name + ".userdb.txt");
+    if (!local_snapshot(file) || !read_file(file, &out)) return {};
     return out;
 }
 
@@ -177,6 +210,7 @@ SuzuStatus read_own_snapshot(const std::string & user_dir, const std::string & d
     if (!valid_id(id) || !valid_db_name(db_name)) return SUZU_E_NOT_READY;
     const fs::path file = upath(sync_dir(user_dir)) / id / (db_name + ".userdb.txt");
     std::error_code ec;
+    if (!local_snapshot(file)) return SUZU_E_IO;
     if (!fs::exists(file, ec)) return SUZU_E_NOT_FOUND;
     return read_file(file, out) ? SUZU_OK : SUZU_E_IO;
 }

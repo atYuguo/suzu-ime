@@ -525,6 +525,7 @@ final class SettingsStore: ObservableObject {
 
     /// 打开设置时顺手静默检查（距上次检查满 1 小时才联网），查到新版本只在应用内提示，不主动弹窗。
     func checkForUpdatesQuietlyIfDue() {
+        guard NetworkAccess.current.internet else { return }
         guard !isUpdatePreview else { return }
         if case .checking = updatePhase { return }
         if case .downloading = updatePhase { return }
@@ -678,7 +679,7 @@ final class SettingsStore: ObservableObject {
 
     func triggerSyncFromStatus() {
         SettingsBridge.notifySync()
-        AppToast.shared.show(String(localized: "已通知输入法同步用户数据"), .success)
+        AppToast.shared.show(String(localized: "已通知输入法在本机备份用户数据"), .success)
     }
 
     func triggerRebuildIndex() {

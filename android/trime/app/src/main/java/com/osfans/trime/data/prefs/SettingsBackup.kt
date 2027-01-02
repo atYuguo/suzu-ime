@@ -5,7 +5,6 @@ import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Build
 import androidx.preference.PreferenceManager
-import com.osfans.trime.suzu.AppUpdater
 import com.osfans.trime.suzu.SuzuFeatures
 import com.osfans.trime.suzu.settings.EmojiCustom
 import com.osfans.trime.suzu.settings.RankSettings
@@ -48,7 +47,6 @@ internal object SettingsBackup {
         val groups = listOf(
             AppPrefs.General(prefs),
             AppPrefs.Keyboard(prefs),
-            AppPrefs.Clipboard(prefs),
             AppPrefs.Advanced(prefs),
         )
         for (group in groups) {
@@ -68,7 +66,6 @@ internal object SettingsBackup {
         remove(AppPrefs.Keyboard.BACKGROUND_IMAGE)
         // 正在用哪个预设由外观推得出来，见 StudioDraft.open
         remove(AppPrefs.Keyboard.ACTIVE_PRESET)
-        put(AppUpdater.PREF_AUTO_CHECK, Setting(true))
         put(SuzuFeatures.AI_MASTER, Setting(true))
         SuzuFeatures.Feature.entries.forEach { put(it.key, Setting(true)) }
         put(SuzuFeatures.FIX_PAUSE_KEY, Setting(SuzuFeatures.FIX_PAUSE_DEFAULT, SuzuFeatures.FIX_PAUSE_MIN..SuzuFeatures.FIX_PAUSE_MAX))

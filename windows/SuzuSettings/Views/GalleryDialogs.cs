@@ -77,7 +77,7 @@ public static class GalleryDialogs
             FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas"),
             FontSize = 11,
             TextWrapping = TextWrapping.Wrap,
-            IsTextSelectionEnabled = true,
+            IsTextSelectionEnabled = false,
             Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
         };
         var urlBox = new TextBox
@@ -88,7 +88,7 @@ public static class GalleryDialogs
         };
         var customHint = new TextBlock
         {
-            Text = "填写画廊源里 catalog.json 的完整地址。只有带官方签名的主题才会显示官方标识。",
+            Text = "可用镜像为 https://download.suzu-ime.com/gallery/catalog.json 或 https://mirror.suzu-ime.com/gallery/catalog.json。",
             FontSize = 12,
             TextWrapping = TextWrapping.Wrap,
             Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
@@ -136,7 +136,7 @@ public static class GalleryDialogs
         uri = null;
         string s = raw.Trim();
         return Uri.TryCreate(s, UriKind.Absolute, out Uri? parsed)
-            && (parsed.Scheme == Uri.UriSchemeHttp || parsed.Scheme == Uri.UriSchemeHttps)
+            && NetworkPolicy.GalleryCatalog(parsed)
             && !string.IsNullOrEmpty(parsed.Host)
             && (uri = parsed) != null;
     }

@@ -34,7 +34,7 @@ import splitties.dimensions.dp
 
 /**
  * 听写（千言万语）时占用工具栏的一条：名字、声波和结束键，键盘留在原处。
- * 文字边说边写进输入框，一句说完换成纠错后的。下载模型也在这一条里完成。
+ * 文字边说边写进输入框，一句说完换成纠错后的。模型下载须在设置中单独同意。
  */
 class VoiceBar(
     private val context: Context,
@@ -112,8 +112,8 @@ class VoiceBar(
         VoiceModels.refresh()
         val ready = VoiceModels.state.value == VoiceModels.State.Ready
         when {
-            host.getCurrentInputEditorInfo()?.let { EditorSpec.from(it).isPassword } == true -> {
-                context.toast("密码框里不能用语音输入")
+            host.getCurrentInputEditorInfo()?.let { EditorSpec.from(it).isRestricted } != false -> {
+                context.toast("此输入框不允许使用语音输入")
                 return
             }
             ready && !VoiceInput.hasPermission -> {
@@ -167,7 +167,7 @@ class VoiceBar(
         val models = VoiceModels.state.value
         when {
             models is VoiceModels.State.Downloading -> Unit
-            models != VoiceModels.State.Ready -> VoiceModels.download()
+            models != VoiceModels.State.Ready -> com.osfans.trime.util.AppUtils.launchMainToModels(context)
             VoiceInput.state.value == VoiceInput.State.Listening -> VoiceInput.stop()
             VoiceInput.state.value == VoiceInput.State.Finishing -> Unit
             !VoiceInput.hasPermission -> askPermission()
@@ -181,9 +181,9 @@ class VoiceBar(
         end.contentDescription = if (listening) "说完了" else "关闭"
         label.text = when {
             models is VoiceModels.State.Downloading -> "正在准备语音模型 ${models.percent}%"
-            models is VoiceModels.State.Failed -> "没下载成，点一下重试"
+            models is VoiceModels.State.Failed -> "下载失败，点此打开模型设置"
             models != VoiceModels.State.Ready ->
-                "点一下下载语音模型，约 ${VoiceModels.downloadMb()} MB"
+                "点此在设置中下载语音模型，约 ${VoiceModels.downloadMb()} MB"
             !started -> "准备好了，点一下开始说"
             voice is VoiceInput.State.Failed -> voice.message
             else -> NAME

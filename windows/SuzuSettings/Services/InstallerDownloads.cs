@@ -1,4 +1,5 @@
 using SuzuSettings.Models;
+using System.Runtime.InteropServices;
 
 namespace SuzuSettings.Services;
 
@@ -10,6 +11,9 @@ namespace SuzuSettings.Services;
 /// </summary>
 public static class InstallerDownloads
 {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int MessageBoxW(IntPtr owner, string message, string caption, uint type);
+
     public static async Task<int> RunAsync(string[] args)
     {
         string? presetId = Arg(args, "--preset");
@@ -24,9 +28,17 @@ public static class InstallerDownloads
 
             if (!string.IsNullOrEmpty(presetId))
             {
-                await PleromaDownloads.InstallPresetAsync(new PleromaService(null), new ModelDownloadService(), presetId,
+                // A command-line flag alone must not grant a network exception.
+                if (presetId != "general" || MessageBoxW(IntPtr.Zero,
+                    "仅本次联网下载所选模型？将访问 Hugging Face 或模型镜像。完成或取消后本次授权失效，不改变外网权限。",
+                    "Suzu 模型下载", 0x00010124 /* foreground, Yes/No, default No */) != 6)
+                {
+                    report.Write("skip|未授权联网下载，可在使用引导中重试");
+                    return 0;
+                }
+                await NetworkPolicy.DownloadSetupModelsAsync(() => PleromaDownloads.InstallPresetAsync(new PleromaService(null), new ModelDownloadService(), presetId,
                     (bytes, total) => report.Write($"run|{bytes}|{total}|正在下载模型 {Mb(bytes)} / {Mb(total)} MB"),
-                    CancellationToken.None);
+                    CancellationToken.None));
             }
 
             report.Write("done|模型已下载");

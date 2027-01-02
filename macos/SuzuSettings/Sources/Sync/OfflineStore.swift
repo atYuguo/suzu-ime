@@ -7,10 +7,9 @@ struct OfflineDraft: Equatable, Sendable {
     var port = ""
     var account = ""
     var password = ""                        // 只改别的时可以留空，沿用已存的
-    var allowsHTTP = false
 
-    init(service: String = "", address: String = "", account: String = "", password: String = "", allowsHTTP: Bool = false) {
-        (self.service, self.account, self.password, self.allowsHTTP) = (service, account, password, allowsHTTP)
+    init(service: String = "", address: String = "", account: String = "", password: String = "") {
+        (self.service, self.account, self.password) = (service, account, password)
         self.address = address
     }
 
@@ -20,26 +19,19 @@ struct OfflineDraft: Equatable, Sendable {
     }
 
     var remote: RemoteService {
-        RemoteService(service: service, address: RemoteAddress.normalize(address)?.absoluteString ?? address, account: account.trimmingCharacters(in: .whitespaces),
-                      allowsHTTP: allowsHTTP && usesHTTP)
+        RemoteService(service: service, address: RemoteAddress.normalize(address)?.absoluteString ?? address, account: account.trimmingCharacters(in: .whitespaces))
     }
 
-    var usesHTTP: Bool { RemoteAddress.normalize(address)?.scheme == "http" }
-    /// 只有内网才显示 http 开关。没写协议时也显示，可能只有 http 能连上
-    var offersHTTP: Bool { (usesHTTP || !address.contains("://")) && RemoteAddress.mayUseHTTP(host: RemoteAddress.normalize(address)?.host() ?? "") }
-
-    /// 联网之前就看得出的问题。beforeFinding：地址还没找过，先不管用的是 http 还是 https
-    func problem(hasPassword: Bool, beforeFinding: Bool = false) -> String? {
+    /// 地址必须使用 HTTPS，不能从旧配置恢复明文传输。
+    func problem(hasPassword: Bool) -> String? {
         switch RemoteAddress.check(server, port: port) {
         case .empty: return String(localized: "请填写地址")
-        case .server: return String(localized: "地址的格式不对")
+        case .server: return String(localized: "请填写有效的 HTTPS 地址")
         case .port: return String(localized: "端口要在 1 到 65535 之间")
         case nil: break
         }
         if account.trimmingCharacters(in: .whitespaces).isEmpty { return String(localized: "请填写账号") }
         if password.isEmpty && !hasPassword { return String(localized: "请填写密码") }
-        if usesHTTP && !offersHTTP { return String(localized: "只能使用 https 地址") }
-        if usesHTTP && !allowsHTTP && !beforeFinding { return String(localized: "请先允许不加密的连接") }
         return nil
     }
 }
@@ -73,14 +65,15 @@ struct OfflineActions: Sendable {
         case .failed(let why): return (draft, OfflineText.reason(why))
         case .address(let url): draft.address = url.absoluteString
         }
-        return (draft, draft.usesHTTP && !draft.allowsHTTP ? String(localized: "这个地址只能用不加密的连接，请先允许") : nil)
+        return (draft, nil)
     }
 
-    /// 登录并试一遍读写，什么也不保存。返回问题，没有问题时为 nil
+    /// 登录并列出同步目录，不上传测试文件。
     func test(_ draft: OfflineDraft, handle: (OfflineRunner) -> Void = { _ in }) -> String? {
+        guard NetworkAccess.current.webDAV else { return String(localized: "WebDAV 同步已关闭") }
         let next = draft.remote
         if let problem = draft.problem(hasPassword: hasPassword(for: draft, saved: RemoteService.load(from: userDataDir))) { return problem }
-        guard let root = next.root else { return String(localized: "地址的格式不对") }
+        guard let root = next.root else { return String(localized: "请填写有效的 HTTPS 地址") }
         guard let password = draft.password.isEmpty ? secrets.read(next.secretKey) : draft.password else { return String(localized: "请填写密码") }
         let runner = OfflineRunner(service: next, root: root, password: password, core: core, options: options)
         handle(runner)
@@ -90,10 +83,11 @@ struct OfflineActions: Sendable {
 
     /// 检查通过后才保存。用 handle 交出正在做的检查，供界面取消
     func set(up draft: OfflineDraft, _ kind: Setup, handle: (OfflineRunner) -> Void = { _ in }) -> Result {
+        guard NetworkAccess.current.webDAV else { return .failed(String(localized: "WebDAV 同步已关闭")) }
         let saved = RemoteService.load(from: userDataDir), next = draft.remote
         let known = hasPassword(for: draft, saved: saved)
         if let problem = draft.problem(hasPassword: known) { return .failed(problem) }
-        guard let root = next.root else { return .failed(String(localized: "地址的格式不对")) }
+        guard let root = next.root else { return .failed(String(localized: "请填写有效的 HTTPS 地址")) }
         guard let password = draft.password.isEmpty ? secrets.read(next.secretKey) : draft.password else { return .failed(String(localized: "请填写密码")) }
         guard let lock = OfflineLock.forUser(userDataDir) else { return .failed(OfflineText.core(OfflineCore.Failure(status: .busy))) }
         defer { withExtendedLifetime(lock) {} }
@@ -120,12 +114,12 @@ struct OfflineActions: Sendable {
         do { try next.save(to: userDataDir) } catch { return .failed(String(localized: "设置没有保存")) }
         if let saved, saved.secretKey != next.secretKey { secrets.remove(saved.secretKey) }
         change { ($0.failure, $0.failures, $0.notBefore, $0.needsUser) = ("", 0, nil, false) }
-        return .done(note: p.left_over ? String(localized: "服务器上留下了一个检查用的小文件，可以删除") : nil)
+        return .done(note: nil)
     }
 
     /// 没有服务设置或密码时返回 nil
     func runner() -> (OfflineRunner, server: String)? {
-        guard let s = RemoteService.load(from: userDataDir), let root = s.root, let password = secrets.read(s.secretKey) else { return nil }
+        guard NetworkAccess.current.webDAV, let s = RemoteService.load(from: userDataDir), let root = s.root, let password = secrets.read(s.secretKey) else { return nil }
         return (OfflineRunner(service: s, root: root, password: password, core: core, options: options), s.identity)
     }
 
@@ -161,17 +155,6 @@ final class OfflineStore: ObservableObject {
     @Published private(set) var auto = true
     /// 这些设备的内容还没有合并，等用户决定要不要继续
     @Published var blocked: Blocked?
-    /// 另一台设备经蓝牙发来的设置，等用户确认
-    @Published var offer: Received?
-
-    struct Received: Equatable {
-        let from: String
-        let offer: OfflineOffer
-    }
-
-    /// 可以把设置发给别的设备
-    var canOffer: Bool { state.map { $0.joined && $0.phase != .moved } == true && service != nil && !needsPassword }
-
     struct Blocked: Equatable {
         let task: OfflineTask
         let devices: [OfflineState.Device]
@@ -272,31 +255,6 @@ final class OfflineStore: ObservableObject {
         }
     }
 
-    // MARK: - 经蓝牙传设置
-
-    /// 准备好要发的内容。没有时已经提示过原因
-    func makeOffer() async -> OfflineOffer? {
-        let actions = actions
-        switch await Task.detached(priority: .userInitiated, operation: { actions.offer() }).value {
-        case .ready(let v): return v
-        case .failed(let why):
-            AppToast.shared.show(why, .error)
-            return nil
-        }
-    }
-
-    func receive(_ text: String, from name: String) {
-        guard let v = OfflineOffer.parse(text) else { return AppToast.shared.show(String(localized: "“\(name)”发来的设置读不了，请把两台设备都更新到最新版本"), .error) }
-        let actions = actions
-        Task {
-            if await Task.detached(priority: .userInitiated, operation: { actions.conflicts(with: v) }).value {
-                AppToast.shared.show(String(localized: "“\(name)”发来了 WebDAV 设置，但本机正在用另一个 WebDAV 同步，请先停用"), .error)
-            } else {
-                offer = Received(from: name, offer: v)
-            }
-        }
-    }
-
     // MARK: - 设置
 
     func test(_ draft: OfflineDraft) async -> String? {
@@ -331,7 +289,7 @@ final class OfflineStore: ObservableObject {
 
     func leave() { act({ try $0.leave() }) { self.service = nil } }
 
-    /// 读同步码或加入信息，只在用户点了查看或复制时调用
+    /// 只在用户明确要求查看同步码时读取
     func secret(_ read: @escaping @Sendable (OfflineActions) throws -> String) async -> String? {
         let actions = actions
         let r = await Task.detached(priority: .userInitiated) { Swift.Result { try read(actions) } }.value
@@ -356,15 +314,5 @@ final class OfflineStore: ObservableObject {
                 }
             }
         }
-    }
-}
-
-@MainActor
-enum Clipboard {
-    /// 标记为敏感内容，剪贴板历史工具据此不记录
-    static func copySecret(_ text: String, to board: NSPasteboard = .general) {
-        board.clearContents()
-        board.setString(text, forType: .string)
-        board.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
     }
 }

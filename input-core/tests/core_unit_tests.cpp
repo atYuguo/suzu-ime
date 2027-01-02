@@ -1911,10 +1911,14 @@ void test_ctxlink_host() {
     CHECK(!pick());
     ctxlink_bind_session(a, "com.example.editor", false, SUZU_CONTEXT_NONE, "", true);
     CHECK(!pick());
-    CHECK(!suzu::ctxlink::fg_changed());   // 同一会话、同一应用不算切换前台
+    CHECK(suzu::ctxlink::fg_changed());    // 受限输入是隐私边界，同一应用也要清空旧上下文
+    CHECK(!suzu::ctxlink::fg_changed());
 
     ctxlink_update_host_context(a, false, SUZU_CONTEXT_TSF, "重新推入的上文");
     CHECK(pick() && text == "重新推入的上文" && std::strcmp(src, "tsf") == 0);
+    ctxlink_update_host_context(a, false, SUZU_CONTEXT_NONE, "");
+    CHECK(!pick() && suzu::ctxlink::fg_changed());
+    ctxlink_update_host_context(a, false, SUZU_CONTEXT_TSF, "再次输入");
     suzu::ctxlink::edit_reset();
     CHECK(!pick());
 

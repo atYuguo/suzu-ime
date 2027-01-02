@@ -86,8 +86,8 @@ public sealed class OnlineGallery
 
     public static HttpClient CreateClient(SemVer? version)
     {
-        var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd($"Suzu-Windows/{version?.ToString() ?? "0.0.0"}");
+        var http = NetworkPolicy.Client(TimeSpan.FromSeconds(30));
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("Suzu-Windows/1.0");
         http.DefaultRequestHeaders.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
         return http;
     }
@@ -124,8 +124,8 @@ public sealed class OnlineGallery
     /// <summary>换下载源；null 或官方地址恢复官方源。换源后清掉已读的索引，由调用方重新 <see cref="LoadAsync"/>。</summary>
     public void SetSource(Uri? url)
     {
-        if (url != null && url.Scheme != Uri.UriSchemeHttps && url.Scheme != Uri.UriSchemeHttp)
-            throw new OnlineGalleryException("下载源须为 http 或 https 地址");
+        if (url != null && !NetworkPolicy.GalleryCatalog(url))
+            throw new OnlineGalleryException("仅允许已知的 HTTPS 画廊源");
         try
         {
             if (url == null || url == DefaultCatalogUrl)
@@ -150,7 +150,7 @@ public sealed class OnlineGallery
     }
 
     private static bool IsWebUrl(string s, out Uri? u) =>
-        Uri.TryCreate(s, UriKind.Absolute, out u) && (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp);
+        Uri.TryCreate(s, UriKind.Absolute, out u) && NetworkPolicy.GalleryCatalog(u);
 
     /// <summary>读画廊索引。schemaVersion 不是 1 时报“请更新 Suzu”。缺必需字段的条目跳过，不让一项坏数据拖垮整个画廊。</summary>
     public async Task LoadAsync(CancellationToken ct = default)
@@ -330,7 +330,9 @@ public sealed class OnlineGallery
 
     private async Task<byte[]> FetchAsync(Uri url, long limit, CancellationToken ct)
     {
+        using var transfer = new NetworkPolicy.Transfer(ct, DownloadKind.Resource);
         using HttpResponseMessage res = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+        ct = transfer.Token;
         if (res.StatusCode != System.Net.HttpStatusCode.OK) throw new OnlineGalleryException($"画廊服务器返回 {(int)res.StatusCode}");
         if (res.Content.Headers.ContentLength is long len && len > limit) throw new OnlineGalleryException("主题包过大");
         await using Stream s = await res.Content.ReadAsStreamAsync(ct);

@@ -5,6 +5,9 @@
 
 package com.osfans.trime.suzu.ai
 
+import com.osfans.trime.suzu.ModelPermit
+import com.osfans.trime.suzu.ReadHttp
+
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -17,8 +20,6 @@ import java.io.EOFException
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.coroutineContext
@@ -112,12 +113,14 @@ internal class PleromaTransfer(private val readTimeoutMillis: Int = 30_000) {
     }
 
     private suspend fun request(url: String, part: Part, size: Long, written: Long, mayRestart: Boolean, progress: (Long) -> Unit) {
-        val conn = URL(url).openConnection() as HttpURLConnection
+        val permit = coroutineContext[ModelPermit]
+        val conn = ReadHttp.open(
+            url, ReadHttp.Source.MODEL,
+            range = "bytes=${part.start + written}-${part.end}",
+            permit = permit,
+            timeout = readTimeoutMillis,
+        )
         try {
-            conn.connectTimeout = 15_000
-            conn.readTimeout = readTimeoutMillis
-            conn.setRequestProperty("Accept-Encoding", "identity")
-            conn.setRequestProperty("Range", "bytes=${part.start + written}-${part.end}")
             val offset = when (val status = readNetwork { conn.responseCode }) {
                 206 -> {
                     val expected = "bytes ${part.start + written}-${part.end}/$size"

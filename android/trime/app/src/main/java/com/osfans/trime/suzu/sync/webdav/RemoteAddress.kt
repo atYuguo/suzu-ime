@@ -9,7 +9,7 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.net.InetAddress
 
-/** WebDAV 地址的规则（ime-303）：补全、校验、来源、内网判断、拼网址。除 [resolve] 外都不联网 */
+/** WebDAV 地址的规则（ime-303）：补全、校验、来源、内网判断、拼网址。只解析文本，不解析域名 */
 internal object RemoteAddress {
     /** 用户的目录下固定用这个文件夹 */
     const val FOLDER = "Suzu"
@@ -73,7 +73,7 @@ internal object RemoteAddress {
         val host = parts.matchEntire(s)?.groupValues?.get(2) ?: return null
         if (!validHost(trailingPort.matchEntire(host)?.groupValues?.get(1) ?: host)) return null
         val url = s.toHttpUrlOrNull() ?: return null
-        if (url.username.isNotEmpty() || url.password.isNotEmpty() || url.query != null || url.fragment != null) return null
+        if (!url.isHttps || url.username.isNotEmpty() || url.password.isNotEmpty() || url.query != null || url.fragment != null) return null
         if (segments(url) == null) return null
         return if (url.pathSegments.last().isEmpty()) url else url.newBuilder().addPathSegment("").build()
     }
@@ -164,8 +164,8 @@ internal object RemoteAddress {
             else -> Reach.OTHER
         }
 
-    /** 允许后可以用 http 连的主机：内网 IP、本机，或 .local 名称。其他域名可能解析到公网，密码会明文发出去 */
-    fun mayUseHttp(host: String): Boolean {
+    /** 内网 IP、本机或 .local 名称，仅供系统授权提示使用 */
+    fun localHost(host: String): Boolean {
         reach(host)?.let { return it != Reach.OTHER }
         val h = host.lowercase()
         return h == "localhost" || h.endsWith(".local") || h.endsWith(".local.")
@@ -174,10 +174,8 @@ internal object RemoteAddress {
     /** 在局域网里，不算本机。Android 17 起连它要用户授权 */
     fun isLoopback(host: String): Boolean = host.equals("localhost", true) || reach(host) == Reach.LOOPBACK
 
-    fun isLan(host: String): Boolean = mayUseHttp(host) && reach(host) != Reach.LOOPBACK && !host.equals("localhost", true)
+    fun isLan(host: String): Boolean = localHost(host) && reach(host) != Reach.LOOPBACK && !host.equals("localhost", true)
 
     /** 查出来的地址都是内网或本机 */
     fun allLocal(addresses: List<String>): Boolean = addresses.isNotEmpty() && addresses.all { a -> reach(a).let { it != null && it != Reach.OTHER } }
-
-    fun resolve(host: String): List<String> = runCatching { InetAddress.getAllByName(host).mapNotNull { it.hostAddress } }.getOrDefault(emptyList())
 }

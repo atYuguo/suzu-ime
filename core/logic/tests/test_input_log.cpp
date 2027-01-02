@@ -92,79 +92,10 @@ TCASE("input_log") {
     select("jingli", "精力"); select("guolai", "过来"); commit("精力过来"); commit("。", "punct");
     select("iphone", "iPhone"); commit("iPhone"); commit("12345", "raw");
 
-    std::vector<std::string> raw;
-    read_lines((d / "input_log.jsonl").string(), raw);
-    std::map<std::string, int> n;
-    std::string whys, all;
-    for (auto & ln : raw) {
-        all += ln + "\n";
-        auto k = ln.find("\"k\":\"");
-        std::string kind = ln.substr(k + 5, ln.find('"', k + 5) - (k + 5));
-        n[kind]++;
-        if (kind == "cut") {
-            auto w = ln.find("\"why\":\"");
-            whys += (whys.empty() ? "" : ",") + ln.substr(w + 7, ln.find('"', w + 7) - (w + 7));
-        }
-    }
-    CHECK(all.find("旧") == std::string::npos);
-    CHECK(all.find("iPhone") == std::string::npos && all.find("12345") == std::string::npos);
-    CHECK_EQ(n["start"], 1);
-    CHECK_EQ(n["sel"], 14);
-    CHECK_EQ(n["cmt"], 17);
-    CHECK_EQ(n["del"], 9);
-    CHECK_EQ(n["cut"], 4);
-    CHECK_EQ(whys, std::string("nav,ascii,mod,ascii"));
-
-#ifdef SUZU_REPO_ROOT
-    const std::string outdir = (d / "derived").string();
-    const std::string cmd = std::string("python3 -I '") + SUZU_REPO_ROOT + "/tools/input_log.py' '" + d.string() +
-                            "' --export '" + outdir + "' > '" + (d / "replay.txt").string() + "' 2>&1";
-    CHECK(std::system(cmd.c_str()) == 0);
-    const std::string out = t::slurp(d / "replay.txt");
-    auto num = [&](const std::string & label) {
-        auto p0 = out.find(label);
-        if (p0 == std::string::npos) return -1;
-        size_t i = p0 + label.size();
-        while (i < out.size() && (out[i] == ' ' || out[i] == '\t')) i++;
-        return std::atoi(out.c_str() + i);
-    };
-    CHECK_EQ(num("输入法选错"), 2);
-    CHECK_EQ(num("改了说法"), 1);
-    CHECK(out.find("重打同一个词") == std::string::npos);
-    CHECK_EQ(num("句子（完整）"), 5);
-    CHECK_EQ(num("句子（不完整）"), 1);
-    CHECK_EQ(num("删除下溢（失步）"), 3);
-    const std::string sent = t::slurp(t::fs::path(outdir) / "sentences.tsv");
-    CHECK(sent.find("\t精力很好。\n") != std::string::npos && sent.find("\t明天\n") != std::string::npos &&
-          sent.find("\t精力过来。\n") != std::string::npos && sent.find("经理") == std::string::npos);
-    CHECK_EQ(t::slurp(t::fs::path(outdir) / "corrections.tsv"), std::string("jingli\t\t经理\t精力\njingli\t\t经理\t精力\n"));
-    CHECK(sent.find("\t精力好。\n") != std::string::npos && sent.find("\t明天去。\n") != std::string::npos);
-    const std::string pairs = t::slurp(t::fs::path(outdir) / "pairs.tsv");
-    CHECK(pairs.find("精力\t很\t1") != std::string::npos && pairs.find("很\t好\t1") != std::string::npos &&
-          pairs.find("精力\t过来\t1") != std::string::npos && pairs.find("明天\t去\t1") != std::string::npos);
-    CHECK(out.find("精力") == std::string::npos && out.find("jingli") == std::string::npos);
-#endif
-
-    // 点击光标记一次失步；ai_no_log 期间不记任何事件
-    raw.clear();
-    read_lines((d / "input_log.jsonl").string(), raw);
-    const size_t before = raw.size();
-    host.opts["ai_ctx_reset"] = true;
-    p.on_option("ai_ctx_reset");
-    raw.clear();
-    read_lines((d / "input_log.jsonl").string(), raw);
-    CHECK(raw.size() == before + 1 && raw.back().find("\"why\":\"click\"") != std::string::npos);
-    host.opts["ai_no_log"] = true;
-    commit("口令");
-    key("BackSpace");
-    raw.clear();
-    read_lines((d / "input_log.jsonl").string(), raw);
-    CHECK_EQ(raw.size(), before + 1);
-    host.opts["ai_no_log"] = false;
-    commit("好");
-    raw.clear();
-    read_lines((d / "input_log.jsonl").string(), raw);
-    CHECK(raw.size() > before + 1);
+    // 升级遗留的标志文件也不能让模拟按键、选词、退格、上下文写入磁盘。
+    p.fini();
+    CHECK(!file_exists((d / "input_log.jsonl").string()));
+    CHECK(!file_exists((d / "input_log.parts").string()));
 }
 
 TCASE("ab_question") {

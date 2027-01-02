@@ -294,7 +294,7 @@ class ModelFragment : PaddingPreferenceFragment() {
                 getString(if (cached[which]) R.string.suzu_use_model else R.string.suzu_download_and_use)
             },
         ) { which ->
-            SuzuAssets.start(models[which])
+            SuzuAssets.requestModel(requireContext(), models[which])
             if (isAdded) render()
         }
     }

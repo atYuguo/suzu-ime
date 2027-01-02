@@ -80,7 +80,7 @@ public sealed record RemoteService(
     [property: JsonPropertyName("service")] string Service,
     [property: JsonPropertyName("address")] string Address,          // 用户确认过的地址，不含同步用的文件夹
     [property: JsonPropertyName("account")] string Account,
-    [property: JsonPropertyName("allows_http")] bool AllowsHttp = false)   // 允许用 http 连内网。每台设备各自确认
+    [property: JsonPropertyName("allows_http")] bool AllowsHttp = false)   // 只读旧格式，传输层强制 HTTPS
 {
     public const string FileName = "offline_remote.json";   // 服务进程看它在不在，决定要不要自动同步
 

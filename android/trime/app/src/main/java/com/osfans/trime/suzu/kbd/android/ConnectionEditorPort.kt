@@ -46,6 +46,11 @@ class ConnectionEditorPort(
     private fun InputConnection.hasSelectedText(): Boolean = !getSelectedText(0).isNullOrEmpty()
 
     override fun sendKey(keyCode: Int, metaState: Int) {
+        // Do not recreate clipboard actions by forwarding an editor shortcut.
+        if (keyCode == KeyEvent.KEYCODE_COPY || keyCode == KeyEvent.KEYCODE_CUT || keyCode == KeyEvent.KEYCODE_PASTE) return
+        val command = metaState and (KeyEvent.META_CTRL_ON or KeyEvent.META_META_ON) != 0
+        if (command && keyCode in setOf(KeyEvent.KEYCODE_X, KeyEvent.KEYCODE_C, KeyEvent.KEYCODE_V, KeyEvent.KEYCODE_INSERT)) return
+        if (metaState and KeyEvent.META_SHIFT_ON != 0 && (keyCode == KeyEvent.KEYCODE_INSERT || keyCode == KeyEvent.KEYCODE_FORWARD_DEL)) return
         val ic = connection() ?: return
         val eventTime = SystemClock.uptimeMillis()
         if (metaState and KeyEvent.META_ALT_ON != 0) {
@@ -87,7 +92,7 @@ class ConnectionEditorPort(
     }
 
     override fun performContextMenuAction(id: Int): Boolean =
-        connection()?.performContextMenuAction(id) ?: false
+        id in setOf(android.R.id.selectAll, android.R.id.undo, android.R.id.redo) && connection()?.performContextMenuAction(id) == true
 
     override fun replaceBeforeCursor(n: Int, text: String): Boolean =
         batchEdit { deleteSurroundingText(n, 0) && commitText(text, 1) }

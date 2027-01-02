@@ -45,12 +45,12 @@ public sealed partial class MigrationPage : Page
             // 卡片在代码里拼，颜色不会随主题自动换：切换外观后按新主题重画
             ActualThemeChanged += (_, _) => { Render(); RenderOffline(); };
             Render();
-            _ = Sync.AppearAsync();
+            if (NetworkPolicy.Bluetooth) _ = Sync.AppearAsync();
             _timer = DispatcherQueue.CreateTimer();
             _timer.Interval = TimeSpan.FromSeconds(1);
             _timer.Tick += (_, _) =>
             {
-                _ = Sync?.RefreshAsync();
+                if (NetworkPolicy.Bluetooth) _ = Sync?.RefreshAsync();
                 TickOffline();
             };
             _timer.Start();
@@ -98,6 +98,11 @@ public sealed partial class MigrationPage : Page
         SyncState s = vm.State;
 
         SyncHost.Children.Add(SectionTitle("设备同步"));
+        if (!NetworkPolicy.Bluetooth)
+        {
+            SyncHost.Children.Add(Card(Caption("蓝牙同步已关闭。可在「高级与诊断」中单独允许。")));
+            return;
+        }
         if (!vm.Available)
         {
             SyncHost.Children.Add(Card(Caption(vm.Error)));
@@ -170,7 +175,6 @@ public sealed partial class MigrationPage : Page
             busy.Children.Add(Caption(vm.State.Progress.GetValueOrDefault(p.Id) switch
             {
                 "connect" => "正在连接…",
-                "offer" => "正在发送…",
                 "prepare" => "正在准备数据…",
                 "transfer" => "正在传输…",
                 "merge" => "正在合并数据…",
@@ -251,7 +255,7 @@ public sealed partial class MigrationPage : Page
         forget.Resources["HyperlinkButtonForegroundPointerOver"] = critical;
         forget.Resources["HyperlinkButtonForegroundPressed"] = critical;
         forget.Click += async (_, _) => await ConfirmForgetAsync(vm, p);
-        FrameworkElement last = PeerMore(vm, p) is { } more ? Row(forget, more) : forget;
+        FrameworkElement last = forget;
         var foot = new Border { Child = last, Margin = new Thickness(0, 4, 0, 0) };
         root.Children.Add(foot);
         return Card(root);

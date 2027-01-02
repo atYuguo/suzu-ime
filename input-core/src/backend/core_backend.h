@@ -73,6 +73,7 @@ int32_t rime_core_ai_state();
 // 会话生命周期与输入操作
 RimeSessionStatePtr rime_session_create(RimeCoreState * core_state, SuzuSession * owner);
 void rime_session_destroy(RimeCoreState * core_state, RimeSessionState * session_state);
+void rime_session_expire_context(RimeCoreState * core_state, RimeSessionState * session_state);
 
 SnapshotData rime_session_activate(RimeCoreState * core_state, RimeSessionState * session_state,
                                    const SuzuSession * owner, const std::string & app_id, bool secure_input,

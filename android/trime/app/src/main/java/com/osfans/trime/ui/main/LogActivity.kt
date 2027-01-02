@@ -5,7 +5,6 @@
 
 package com.osfans.trime.ui.main
 
-import android.content.ClipData
 import android.content.res.Configuration
 import android.os.Bundle
 import android.view.View
@@ -18,18 +17,9 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updateLayoutParams
-import androidx.lifecycle.lifecycleScope
 import com.osfans.trime.R
-import com.osfans.trime.TrimeApplication
 import com.osfans.trime.databinding.ActivityLogBinding
 import com.osfans.trime.ui.main.log.LogView
-import com.osfans.trime.util.DeviceInfo
-import com.osfans.trime.util.Logcat
-import com.osfans.trime.util.iso8601UTCDateTime
-import com.osfans.trime.util.toast
-import io.github.whiredplanck.storageaccess.StorageAccess
-import kotlinx.coroutines.launch
-import splitties.systemservices.clipboardManager
 
 /**
  * The activity to show [LogView].
@@ -38,15 +28,12 @@ import splitties.systemservices.clipboardManager
  * Source: [fcitx5-android/LogActivity](https://github.com/fcitx5-android/fcitx5-android/blob/24457e13b7c3f9f59a6f220db7caad3d02f27651/app/src/main/java/org/fcitx/fcitx5/android/ui/main/LogActivity.kt)
  */
 class LogActivity : AppCompatActivity() {
-    private lateinit var logView: LogView
 
-    private val storageAccess = StorageAccess(this)
 
     companion object {
         const val FROM_CRASH = "from_crash"
         const val FROM_DEPLOY = "from_deploy"
         const val CRASH_STACK_TRACE = "crash_stack_trace"
-        const val DEPLOY_FAILURE_TRACE = "deploy_failure_trace"
     }
 
     override fun onSupportNavigateUp(): Boolean {
@@ -56,6 +43,7 @@ class LogActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
         val binding = ActivityLogBinding.inflate(layoutInflater)
         ViewCompat.setOnApplyWindowInsetsListener(binding.root) { _, windowInsets ->
@@ -80,57 +68,23 @@ class LogActivity : AppCompatActivity() {
         setContentView(binding.root)
         with(binding) {
             setSupportActionBar(logToolbar.toolbar)
-            this@LogActivity.logView = logView
             if (intent.hasExtra(FROM_CRASH)) {
                 supportActionBar!!.setTitle(R.string.crash_logs)
                 clearButton.visibility = View.GONE
-                copyButton.visibility = View.GONE
                 settingsSheet(
                     icon = "alert_circle_outline",
                     title = getString(R.string.app_crash),
                     message = getString(R.string.app_crash_message),
                     confirm = SheetButton(getString(android.R.string.ok)),
                 ).show()
-                logView.append("--------- Crash stacktrace")
                 logView.append(intent.getStringExtra(CRASH_STACK_TRACE) ?: "<empty>")
-                logView.setLogcat(Logcat(TrimeApplication.getLastPid()))
             } else if (intent.hasExtra(FROM_DEPLOY)) {
                 supportActionBar!!.setTitle(R.string.deploy_failure)
                 clearButton.visibility = View.GONE
-                logView.append(intent.getStringExtra(DEPLOY_FAILURE_TRACE) ?: "<empty>")
-            } else {
-                supportActionBar!!.apply {
-                    setDisplayHomeAsUpEnabled(true)
-                    setTitle(R.string.real_time_logs)
-                }
-                copyButton.visibility = View.GONE
-                logView.setLogcat(Logcat())
+                logView.append(getString(R.string.deploy_failure))
             }
             clearButton.setOnClickListener {
                 logView.clear()
-            }
-            exportButton.setOnClickListener {
-                lifecycleScope.launch {
-                    runCatching {
-                        val log = storageAccess.createFile(
-                            filename = "$packageName-${iso8601UTCDateTime()}.txt",
-                            mimeType = "text/plain",
-                        ) ?: return@launch
-                        StorageAccess.writeFile(log.uri) { outs ->
-                            outs.bufferedWriter().use {
-                                it.write(DeviceInfo.get(this@LogActivity))
-                                it.write(logView.currentLog)
-                            }
-                        }
-                    }.let { toast(it) }
-                }
-            }
-            copyButton.setOnClickListener {
-                val data = ClipData.newPlainText("log", logView.currentLog)
-                clipboardManager.setPrimaryClip(data)
-                if (clipboardManager.hasPrimaryClip()) {
-                    toast(R.string.copy_done)
-                }
             }
             jumpToBottomButton.setOnClickListener {
                 logView.scrollToBottom()

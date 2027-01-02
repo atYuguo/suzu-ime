@@ -7,11 +7,11 @@ struct AboutView: View {
     @ObservedObject var store: SettingsStore
 
     private static let websiteURL = URL(string: "https://suzu-ime.com/")!
-    private static let issuesURL = URL(string: "https://github.com/1zumiii/suzu-ime/issues")!
+    private static let issuesURL = URL(string: "https://github.com/atYuguo/suzu-ime/issues")!
     private static let repoURL = URL(string: AppUpdater.repoWebURL)!
     private static let authorURL = URL(string: "https://github.com/1zumiii")!
-    private static let licenseURL = URL(string: "https://github.com/1zumiii/suzu-ime/blob/main/LICENSE")!
-    private static let noticeURL = URL(string: "https://github.com/1zumiii/suzu-ime/blob/main/NOTICE.md")!
+    private static let licenseURL = URL(string: "https://github.com/atYuguo/suzu-ime/blob/main/LICENSE")!
+    private static let noticeURL = URL(string: "https://github.com/atYuguo/suzu-ime/blob/main/NOTICE.md")!
 
     var body: some View {
         SettingsForm {
@@ -47,7 +47,7 @@ struct AboutView: View {
                 linkRow("官方网站", detail: "suzu-ime.com", url: Self.websiteURL)
                 linkRow("问题反馈", detail: "GitHub Issues", url: Self.issuesURL)
                 linkRow("更新日志", detail: "GitHub Releases", url: AppUpdater.releasesPageURL)
-                linkRow("开源仓库", detail: "github.com/1zumiii/suzu-ime", url: Self.repoURL)
+                linkRow("开源仓库", detail: "github.com/atYuguo/suzu-ime", url: Self.repoURL)
             }
 
             Section {
@@ -65,7 +65,7 @@ struct AboutView: View {
     private func linkRow(_ title: LocalizedStringKey, detail: String, url: URL) -> some View {
         LabeledContent(title) {
             Button {
-                NSWorkspace.shared.open(url)
+                if NetworkAccess.current.permitsLink(url) { NSWorkspace.shared.open(url) }
             } label: {
                 HStack(spacing: 4) {
                     Text(detail)
@@ -76,6 +76,7 @@ struct AboutView: View {
                 }
             }
             .buttonStyle(.plain)
+            .disabled(!NetworkAccess.current.permitsLink(url))
             .help(url.absoluteString)
         }
     }
@@ -126,7 +127,10 @@ private struct UpdateSection: View {
             phaseContent
         } header: {
             Text("软件更新")
+        } footer: {
+            if !NetworkAccess.current.internet { Text("如需检查更新，请在高级与诊断中允许外网访问。") }
         }
+        .disabled(!NetworkAccess.current.internet)
     }
 
     @ViewBuilder
@@ -200,7 +204,7 @@ private struct UpdateSection: View {
                     .font(.pageCallout)
                     .foregroundStyle(.orange)
                 Spacer()
-                Button("打开发布页") { NSWorkspace.shared.open(AppUpdater.releasesPageURL) }
+                Button("打开发布页") { if NetworkAccess.current.internet { NSWorkspace.shared.open(AppUpdater.releasesPageURL) } }
             }
         }
     }

@@ -65,14 +65,14 @@ public sealed class OfflineCore
         JsonSerializer.Serialize(new Dictionary<string, string> { ["service"] = s.Service, ["address"] = s.Address, ["account"] = s.Account })), "text");
 }
 
-/// <summary>粘贴来的内容：整段加入信息，或只有同步码（另外三项为空）。</summary>
+/// <summary>输入的内容：整段加入信息，或只有同步码（另外三项为空）。</summary>
 public sealed record OfflineInvite(
     [property: JsonPropertyName("service")] string Service,
     [property: JsonPropertyName("address")] string Address,
     [property: JsonPropertyName("account")] string Account,
     [property: JsonPropertyName("code")] string Code)
 {
-    /// <summary>抄错或没复制完整时返回 null。</summary>
+    /// <summary>抄错或输入不完整时返回 null。</summary>
     public static OfflineInvite? Parse(string text) =>
         RemoteBridge.ParseInvite(text) is { } json ? JsonSerializer.Deserialize<OfflineInvite>(json) : null;
 }

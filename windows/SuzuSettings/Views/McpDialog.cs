@@ -7,7 +7,6 @@ using Microsoft.UI.Xaml.Media.Imaging;
 using SuzuSettings.Models;
 using SuzuSettings.Services;
 using SuzuSettings.Services.ThemeKit;
-using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
 using Windows.Storage.FileProperties;
 
@@ -43,8 +42,7 @@ public sealed class McpDialog
         _body.Children.Add(Card(Line(null, words, _switch)));
 
         var list = new StackPanel { Spacing = 10 };
-        foreach (AIApp app in _apps.Where(a => a.Client != AIClient.VSCode)) list.Children.Add(AppLine(app));
-        list.Children.Add(Line(new FontIcon { Glyph = "\uE712", FontSize = 18, Width = 28 }, Styled("其他应用", "CardTitleStyle"), More()));
+        foreach (AIApp app in _apps) list.Children.Add(AppLine(app));
         _body.Children.Add(Card(list));
         _body.Children.Add(_note);
     }
@@ -115,29 +113,9 @@ public sealed class McpDialog
         }
     }
 
-    private DropDownButton More()
-    {
-        var menu = new MenuFlyout();
-        void Put(string text, Action run)
-        {
-            var item = new MenuFlyoutItem { Text = text };
-            item.Click += (_, _) => run();
-            menu.Items.Add(item);
-        }
-        if (_apps.FirstOrDefault(a => a.Client == AIClient.VSCode) is { } code)
-        {
-            Put("添加到 VS Code", () => Act(() => Add(code)));
-            menu.Items.Add(new MenuFlyoutSeparator());
-        }
-        Put("复制 MCP 配置", () => Copy(_connect.ConfigText));
-        Put("复制 Claude Code 命令", () => Copy(_connect.ClaudeCodeCommand));
-        Put("复制 Codex 命令", () => Copy(_connect.CodexCommand));
-        return new DropDownButton { Content = "更多", Flyout = menu };
-    }
-
     // ---------------------------------------------------------------- 动作
 
-    /// <summary>点“添加”或复制配置时一并打开总开关，免得加完用不了。移除应用不关它。</summary>
+    /// <summary>点“添加”时一并打开总开关，免得加完用不了。移除应用不关它。</summary>
     private void Allow()
     {
         if (!ThemeAccess.Allowed(_userDir)) ThemeAccess.Allow(true, _userDir);
@@ -146,6 +124,7 @@ public sealed class McpDialog
     /// <summary>可以在后台线程上调用，返回要显示的话。</summary>
     private string Add(AIApp app)
     {
+        if (!NetworkPolicy.Internet) throw new ThemeFailure("请先在高级与诊断中允许外网访问");
         string title = AIConnect.Title(app.Client);
         switch (app.Client)
         {
@@ -187,16 +166,6 @@ public sealed class McpDialog
         else _connect.SetAntigravity(false);
         return $"已从 {AIConnect.Title(client)} 移除";
     }
-
-    private void Copy(string text) => Act(() =>
-    {
-        var data = new DataPackage();
-        data.SetText(text);
-        Clipboard.SetContent(data);
-        Clipboard.Flush();
-        Allow();
-        return "已复制";
-    });
 
     private static bool Expected(Exception ex) =>
         ex is ThemeFailure or IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException;

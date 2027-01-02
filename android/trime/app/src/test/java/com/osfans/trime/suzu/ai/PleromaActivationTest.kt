@@ -48,7 +48,7 @@ class PleromaActivationTest {
                 else PleromaCore.Result(0, "{}").also { writes += c }
             },
             reload = { reloads++ },
-            download = { missing, onFinish ->
+            download = { missing, _, onFinish ->
                 if (busy) false else {
                     busy = true
                     downloads += missing.map { it.id } to onFinish
@@ -75,7 +75,7 @@ class PleromaActivationTest {
     @Test
     fun `ready combination is applied directly and reloads once`() {
         val f = Fake("a", "b")
-        assertEquals(Outcome.Applied(ab), f.activation.downloadAndUse(ab, f.record))
+        assertEquals(Outcome.Applied(ab), f.activation.downloadAndUse(ab, onSettled = f.record))
         assertEquals(listOf(ab), f.writes)
         assertEquals(1, f.reloads)
         assertTrue(f.downloads.isEmpty())
@@ -84,7 +84,7 @@ class PleromaActivationTest {
     @Test
     fun `missing assets are downloaded and then applied`() {
         val f = Fake("a")
-        assertEquals(Outcome.Downloading, f.activation.downloadAndUse(ab, f.record))
+        assertEquals(Outcome.Downloading, f.activation.downloadAndUse(ab, onSettled = f.record))
         assertEquals(listOf("b"), f.downloads.single().first)
         assertTrue(f.writes.isEmpty())
         f.finishDownload()
@@ -96,7 +96,7 @@ class PleromaActivationTest {
     @Test
     fun `switching back to single model during download keeps files but writes nothing`() {
         val f = Fake("a")
-        f.activation.downloadAndUse(ab, f.record)
+        f.activation.downloadAndUse(ab, onSettled = f.record)
         f.activation.cancel()
         f.finishDownload()
         assertTrue("b" in f.available)
@@ -108,7 +108,7 @@ class PleromaActivationTest {
     @Test
     fun `a newer ready choice is not overwritten when the stale download finishes`() {
         val f = Fake("a", "c", "d")
-        f.activation.downloadAndUse(ab, f.record)
+        f.activation.downloadAndUse(ab, onSettled = f.record)
         assertEquals(Outcome.Applied(cd), f.activation.choose(cd))
         f.finishDownload()
         assertEquals(listOf(cd), f.writes)
@@ -119,7 +119,7 @@ class PleromaActivationTest {
     @Test
     fun `choosing another missing combination during download does not apply either`() {
         val f = Fake("a")
-        f.activation.downloadAndUse(ab, f.record)
+        f.activation.downloadAndUse(ab, onSettled = f.record)
         assertTrue(f.activation.choose(cd) is Outcome.NeedsDownload)
         f.finishDownload()
         assertTrue(f.writes.isEmpty())
@@ -129,7 +129,7 @@ class PleromaActivationTest {
     @Test
     fun `weight revised during download is the one applied`() {
         val f = Fake("a")
-        f.activation.downloadAndUse(ab, f.record)
+        f.activation.downloadAndUse(ab, onSettled = f.record)
         val revised = ab.copy(weightA = 0.3)
         f.activation.revise(revised)
         f.finishDownload()
@@ -140,11 +140,11 @@ class PleromaActivationTest {
     @Test
     fun `failed download is reported and a retry applies after success`() {
         val f = Fake("a")
-        f.activation.downloadAndUse(ab, f.record)
+        f.activation.downloadAndUse(ab, onSettled = f.record)
         f.finishDownload(ok = false)
         assertEquals(listOf<Outcome>(Outcome.DownloadFailed), f.settled)
         assertTrue(f.writes.isEmpty())
-        assertEquals(Outcome.Downloading, f.activation.downloadAndUse(ab, f.record))
+        assertEquals(Outcome.Downloading, f.activation.downloadAndUse(ab, onSettled = f.record))
         f.finishDownload()
         assertEquals(listOf(ab), f.writes)
     }
@@ -152,8 +152,8 @@ class PleromaActivationTest {
     @Test
     fun `confirming the same combination while its download runs applies once when it ends`() {
         val f = Fake("a")
-        f.activation.downloadAndUse(ab, f.record)
-        assertEquals(Outcome.NotStarted, f.activation.downloadAndUse(ab, f.record))
+        f.activation.downloadAndUse(ab, onSettled = f.record)
+        assertEquals(Outcome.NotStarted, f.activation.downloadAndUse(ab, onSettled = f.record))
         f.finishDownload()
         assertEquals(listOf(ab), f.writes)
         assertEquals(1, f.reloads)
@@ -164,12 +164,12 @@ class PleromaActivationTest {
     fun `both models are used when only the refiner fails and a retry adds it`() {
         val f = Fake()
         val henosis = ab.copy(henosis = true)
-        f.activation.downloadAndUse(henosis, f.record)
+        f.activation.downloadAndUse(henosis, onSettled = f.record)
         f.available += listOf("a", "b")
         f.finishDownload(ok = false)
         assertEquals(listOf(ab), f.writes)
         assertEquals(listOf<Outcome>(Outcome.DownloadFailed), f.settled)
-        f.activation.downloadAndUse(henosis, f.record)
+        f.activation.downloadAndUse(henosis, onSettled = f.record)
         assertEquals(listOf("r"), f.downloads.last().first)
         f.finishDownload()
         assertEquals(listOf(ab, henosis), f.writes)
@@ -178,7 +178,7 @@ class PleromaActivationTest {
     @Test
     fun `a superseded henosis download that fails writes nothing`() {
         val f = Fake()
-        f.activation.downloadAndUse(ab.copy(henosis = true), f.record)
+        f.activation.downloadAndUse(ab.copy(henosis = true), onSettled = f.record)
         f.activation.cancel()
         f.available += listOf("a", "b")
         f.finishDownload(ok = false)

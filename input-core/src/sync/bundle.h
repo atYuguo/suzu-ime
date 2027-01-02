@@ -35,6 +35,9 @@ enum class Opened {
 std::string seal_bundle(const SpaceKey & space, const std::string & slot, const Bundle & b, const uint8_t * nonce = nullptr);
 Opened open_bundle(const SpaceKey & space, const std::string & slot, const std::string & data, Bundle * out);
 
+// 上传前验证密文与空间、槽位或换码标记的绑定，无需解压词库。
+bool authenticated_payload(const SpaceKey & space, const std::string & what, const std::string & data);
+
 // 换码后留在旧空间的标记，写明是哪台设备换的，不含新码
 std::string seal_moved(const SpaceKey & space, const std::string & device_name);
 bool open_moved(const SpaceKey & space, const std::string & data, std::string * device_name);

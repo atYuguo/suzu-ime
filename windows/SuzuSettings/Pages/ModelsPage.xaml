@@ -103,10 +103,10 @@
                 </Grid>
             </Border>
             <TextBlock Text="{x:Bind ViewModel.PleromaError, Mode=OneWay}" Style="{StaticResource FootnoteErrorStyle}"
-                       IsTextSelectionEnabled="True"
+                       IsTextSelectionEnabled="False"
                        Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.HasPleromaError), Mode=OneWay}" />
             <TextBlock Text="{x:Bind ViewModel.LoadError, Mode=OneWay}" Style="{StaticResource FootnoteErrorStyle}"
-                       IsTextSelectionEnabled="True"
+                       IsTextSelectionEnabled="False"
                        Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.HasLoadError), Mode=OneWay}" />
 
             <!-- ================= 推理卡片：三档共用一张，底色和天象随模式变化 ================= -->
@@ -697,7 +697,7 @@
                             Command="{x:Bind ViewModel.CancelLibraryDownloadCommand}" />
                 </Grid>
                 <TextBlock Text="{x:Bind ViewModel.ManagerMessage, Mode=OneWay}" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"
-                           IsTextSelectionEnabled="True"
+                           IsTextSelectionEnabled="False"
                            Foreground="{x:Bind ui:UiConverters.MessageForeground(ViewModel.ManagerMessageIsError), Mode=OneWay}"
                            Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.HasManagerMessage), Mode=OneWay}" />
                 <HyperlinkButton Content="打开模型库文件夹" Margin="0,8,0,0" Padding="0"

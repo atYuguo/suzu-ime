@@ -1,5 +1,3 @@
-# 开发用诊断日志（耗时、超时、连发次数），默认关闭，发布包不开。见 src/diag_log.h。
-option(SUZU_TIP_DIAG "Build SuzuTIP with developer diagnostics log (never for releases)" OFF)
 
 # 外壳：Windows 注册的就是它，只转发，几乎不改。改了 src/dll_main.cpp、shell_service.*、core_store.*、
 # core_api.h、guids.h、shell.rc 中的任何一个，都要把 src/shell_version.h 里的编号加 1，
@@ -50,9 +48,6 @@ add_library(SuzuTipCore SHARED
 )
 add_dependencies(SuzuTipCore suzu_tip_build_info)
 target_compile_features(SuzuTipCore PRIVATE cxx_std_17)
-if(SUZU_TIP_DIAG)
-  target_compile_definitions(SuzuTipCore PRIVATE SUZU_TIP_DIAG=1)
-endif()
 target_include_directories(SuzuTipCore
   PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"

@@ -5,6 +5,8 @@
 
 package com.osfans.trime.suzu.settings
 
+import com.osfans.trime.suzu.LocalDocuments
+
 import android.os.Bundle
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -69,7 +71,7 @@ class FormulaWorkshopFragment : Fragment() {
     private var busy = false
     private val cancel get() = getString(android.R.string.cancel)
 
-    private val importFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    private val importFile = registerForActivityResult(LocalDocuments.Open()) { uri ->
         if (uri == null) return@registerForActivityResult
         val resolver = requireContext().contentResolver
         viewLifecycleOwner.lifecycleScope.launch {
@@ -98,7 +100,7 @@ class FormulaWorkshopFragment : Fragment() {
         }
     }
 
-    private val exportFile = registerForActivityResult(ActivityResultContracts.CreateDocument("application/x-yaml")) { uri ->
+    private val exportFile = registerForActivityResult(LocalDocuments.Create("application/x-yaml")) { uri ->
         if (uri == null) return@registerForActivityResult
         val resolver = requireContext().contentResolver
         val yaml = state.yaml

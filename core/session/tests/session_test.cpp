@@ -114,6 +114,41 @@ int file_lines(const fs::path & p) {
     return static_cast<int>(std::count(std::istreambuf_iterator<char>(in), {}, '\n'));
 }
 
+void test_disabled_learning() {
+    for (const auto * settings : {"suzu_settings.yaml", "suzu_rank.yaml"}) {
+        Fixture f(std::string("disabled-") + settings);
+        const fs::path dir = fs::u8path(f.env.user_dir);
+        logic::shared().pairs.reset_all();
+        std::ofstream(dir / settings) << "patch:\n  \"suzu_personal/recent\": false\n  \"suzu_personal/pairs\": false\n"
+                                        "  \"suzu_personal/phrases\": false\n  \"suzu_personal/corr\": false\n";
+        for (const auto * file : {"input_log.enabled", "select_stats.enabled", "select_corpus.enabled"})
+            std::ofstream(dir / file) << "";
+        CHECK(f.core->words().open((dir / "user.tsv").u8string(), nullptr));
+        CHECK(f.core->phrases().open((dir / "phrases.tsv").u8string(), nullptr));
+        f.ai.context = "需要保密的前文";
+        auto s = f.make();
+        s.set_option("ai_rerank", true);
+        s.set_option("suzu_pairs_off", false);    // 模拟前端重置运行时标志
+        s.set_option("suzu_recent_off", false);
+        CHECK(s.option("suzu_pairs_off") && s.option("suzu_recent_off"));
+        for (const auto * keys : {"nihao", "gongshi", "nihaogongshi"}) {
+            type(s, keys);
+            const auto out = s.key(input::kSpace, 0);
+            CHECK(!out.commit.empty());
+            s.receipt(out.commit_id, true);
+        }
+        CHECK(f.core->words().size() == 0 && f.core->phrases().size() == 0);
+        for (const auto * file : {"recent_words.tsv", "recent_pairs.tsv", "recent_choices.tsv", "input_log.jsonl",
+                                  "select_stats.tsv", "select_corpus.tsv", "select_replay.jsonl", "llm_errors.txt"})
+            CHECK(file_lines(dir / file) == 0);
+        type(s, "ni");
+        s.expire_context();
+        CHECK(s.view().view.raw == "ni" && f.state.history.empty() && !f.state.app_last_prep);
+        s.blur(input::Blur::Discard);
+        CHECK(f.state.history.empty() && f.state.commit_base.empty() && !f.state.app_last_prep);
+    }
+}
+
 void test_restricted() {   // 密码框、无痕窗口：什么都不学，以上屏那一刻为准
     Fixture f("restricted");
     const fs::path dir = fs::u8path(f.env.user_dir);
@@ -625,6 +660,7 @@ int main(int argc, char ** argv) {
     test_generated_base();
     test_pool();
     test_receipt_and_undo();
+    test_disabled_learning();
     test_restricted();
     test_undo_before_receipt();
     test_stale_candidates();

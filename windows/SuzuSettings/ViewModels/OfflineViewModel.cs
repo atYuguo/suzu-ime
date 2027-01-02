@@ -29,9 +29,6 @@ public sealed class OfflineViewModel(OfflineActions actions, IFeedbackService fe
     /// <summary>本机没有存地址或密码，例如换了电脑账号。</summary>
     public bool Incomplete => State is { Joined: true, Phase: not OfflinePhase.Moved } && (Service == null || NeedsPassword);
 
-    /// <summary>可以把设置发给别的设备。</summary>
-    public bool CanOffer => State is { Joined: true, Phase: not OfflinePhase.Moved } && Service != null && !NeedsPassword;
-
     private void Notify(bool always = true)
     {
         string now = string.Join("|", State?.Source, State == null ? "" : OfflineText.Detail(State, Auto, DateTimeOffset.Now), Service, Working, NeedsPassword, Auto);
@@ -207,37 +204,7 @@ public sealed class OfflineViewModel(OfflineActions actions, IFeedbackService fe
         return problem == null;
     }
 
-    // ------------------------------------------------------------------ 经蓝牙传设置
-
-    /// <summary>准备好要发的内容。发不了时已经提示过原因。</summary>
-    public async Task<string?> MakeOfferAsync()
-    {
-        var (offer, problem) = await Task.Run(Actions.MakeOffer);
-        if (offer == null) Fail(problem);
-        return offer?.Text;
-    }
-
-    /// <summary>看看收到的设置能不能用。不能时已经提示过原因。</summary>
-    public async Task<OfflineOffer?> CheckOfferAsync(SyncOffer got)
-    {
-        if (OfflineOffer.Parse(got.Text) is not { } offer)
-        {
-            Fail($"“{got.Name}”发来的设置读不了，请把两台设备都更新到最新版本");
-            return null;
-        }
-        try
-        {
-            if (!await Task.Run(() => Actions.Conflicts(offer))) return offer;
-            Fail($"“{got.Name}”发来了 WebDAV 设置，但本机正在用另一个 WebDAV 同步，请先停用");
-        }
-        catch (OfflineFailure e)
-        {
-            Fail(OfflineText.Core(e.Status));
-        }
-        return null;
-    }
-
-    /// <summary>读同步码或加入信息，只在用户点了查看或复制时调用。</summary>
+    /// <summary>只有用户点了查看时才读取同步码。</summary>
     public async Task<string?> SecretAsync(Func<OfflineCore, string> read)
     {
         try

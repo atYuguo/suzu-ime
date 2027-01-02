@@ -174,13 +174,6 @@ class ModuleStatusActivity : Activity() {
             0
         }
 
-    private fun MutableList<Item>.toggle(name: String, flag: String, data: String?) {
-        val dir = DataManager.userDataDir
-        val on = dir.resolve(flag).exists()
-        val rows = data?.let { lines(dir.resolve(it)) }
-        add(Item.Row(if (on) GREEN else GRAY, name, s(if (on) R.string.suzu_ms_on else R.string.suzu_ms_off) + (rows?.let { s(R.string.suzu_ms_rows, it) } ?: "")))
-    }
-
     private fun render(items: List<Item>) {
         body.removeAllViews()
         for (item in items) {
@@ -277,10 +270,6 @@ class ModuleStatusActivity : Activity() {
         val weird = lines(dir.resolve("weird_words.tsv"))
         out += Item.Row(GRAY, s(R.string.suzu_ms_lowered), s(R.string.suzu_ms_count, weird))
 
-        out += Item.Section(s(R.string.suzu_ms_logs))
-        out.toggle(s(R.string.suzu_ms_input_log), "input_log.enabled", "input_log.jsonl")
-        out.toggle(s(R.string.suzu_ms_select_corpus), "select_corpus.enabled", "select_corpus.tsv")
-        out.toggle(s(R.string.suzu_d_stats), "select_stats.enabled", "select_stats.tsv")
         out += Item.Row(GRAY, s(R.string.suzu_ms_recent), "${lines(dir.resolve("recent_words.tsv"))} / ${lines(dir.resolve("recent_pairs.tsv"))}")
 
         out += Item.Section(s(R.string.suzu_ms_schema_dicts))

@@ -11,14 +11,16 @@
 #include "logic/rerank_processor.h"
 #include "logic/runtime_overrides.h"
 #include "native/ai_link.h"
-#include "native/global_state.h"
+#include "logic/shared.h"
 #include "settings/pleroma.h"
 
 namespace suzu::input::native {
 
 bool can_prepare_raw_context() {
     std::unique_lock<std::recursive_mutex> lk(logic::shared().mu, std::try_to_lock);
-    return lk.owns_lock() && !global_state().formula_ctx.active;
+    if (!lk.owns_lock()) return false;
+    const auto * current = logic::shared().active;
+    return !current || !current->formula_ctx.active;
 }
 
 void native_global_init(const std::string & user_dir, const std::string & shared_dir) {

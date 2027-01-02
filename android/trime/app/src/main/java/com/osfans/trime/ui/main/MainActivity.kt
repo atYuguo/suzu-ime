@@ -213,9 +213,6 @@ class MainActivity : AppCompatActivity() {
                         .apply { setOnDismissListener { testInputSheet = null } }
                 }
             },
-            menu.item(R.string.developer) {
-                navController.navigate(NavigationRoute.Developer)
-            },
             menu.item(R.string.about) {
                 navController.navigate(NavigationRoute.About)
             },

@@ -1,5 +1,7 @@
 # Android：改版 Trime 与 AI 服务
 
+NV-Hardened 默认关闭外网、蓝牙及 WebDAV，停用剪贴板和系统备份。权限入口与单次下载授权见[加固版说明](../docs/NV-Hardened.md)。
+
 本目录包含改版 Trime、应用内推理服务和守护进程部署脚本，推理核心源码在 [core/](../core/README.md)。方案、农历数据和默认词库包随 APK 提供，词库可在应用内下载和切换。AI 推理在独立进程中运行，界面统一称为“AI 服务”。
 
 构建时，`trime/rime-suzu.ref` 固定配置仓库 [rime-suzu](https://github.com/1zumiii/rime-suzu) 的提交，再叠加配置仓库的 `llm-android/trime/rime_ice.overlay.yaml`，方案里的 Lua 组件换成原生占位组件。输入引擎与 macOS、Windows 是同一份（`core/` 与 `input-core/src/mobile`），不带 librime。
@@ -34,7 +36,7 @@ AI 推理在应用内的独立进程中运行，随输入法自动启动，手�
 - 引导页可下载 Suzu 打分模型。万象语法模型不再提供下载，已安装的可在“模型与推理”页选择保留或移除，原因见[退役依据](../docs/retired/wanxiang-grammar.md)。
 - 附加词库叠加在词库包之上，启用状态保存在用户目录的 `suzu_addons/`。应用下载并校验后保留 2～8 字的条目，过滤同字重复。名录的 `weight` 为 `uniform` 时统一写入权重 10，为 `preserve` 时保留有效原权重。附加词库的权重一律按白霜的尺度写。其他词库包在名录里带 `weight_map`（白霜权重到本包权重的换算节点，由 `tools/dict_weight_map.py` 生成），启用或切换词库包时，应用按当前包换算附加词库的权重，基准尺度的原稿保存为 `suzu_addons/<id>.ref.yaml`。多字词重复时引擎取权重高的一条，所以附加词库只会抬高、不会压低词库包里已有的词。切换附加词库后，应用重新部署，守护进程检测到文件变化时重读词典。
 
-词库包和附加词库共用仓库根目录的 `dicts.json`。词库页打开时刷新在线名录，网络失败时使用上次缓存，首次离线使用 APK 内置副本。下载地址限于 `1zumiii/suzu-ime` 和 `1zumiii/rime-suzu` 的 GitHub Release，以及现有萌娘百科词库的上游附件。附件跳转限于 GitHub 官方附件域或上述 Release 地址。更新名录可以新增下载项，已下载的附加词库保留在原位置。
+词库包和附加词库共用仓库根目录的 `dicts.json`。只在授权外网后刷新在线名录，网络失败时使用上次缓存，首次离线使用 APK 内置副本。下载地址限于 `1zumiii/suzu-ime` 和 `1zumiii/rime-suzu` 的 GitHub Release，以及现有萌娘百科词库的上游附件。附件跳转限于 GitHub 官方附件域或上述 Release 地址。更新名录可以新增下载项，已下载的附加词库保留在原位置。
 
 测试名录改动时不必先推到 main：把名录放到 `Android/data/<包名>/files/dicts.override.json`，应用会用它代替在线名录，删掉后恢复。条目同样受上述地址限制与 SHA-256 校验。正式版只在 Android 11 及以上读取这个文件，debug 构建不限版本。
 
@@ -82,7 +84,7 @@ Trime（输入法进程）                              推理进程
 | `trime/app/src/main/java/com/osfans/trime/suzu/SuzuFix.kt`、`FixChoicesUi.kt` | 选错修正建议（试验）：每次整段选词，原生管线把所选词和同页候选登记到客户端（`fix_note`），上屏时由 `SuzuFix` 领取。停顿 1.5 秒后补上右侧已打的文字，给句中最近的几个词与各自的候选打整句分（经单独的连接请求守护进程），某个候选高出门控时在工具栏提示“A → B”，点了才核对并替换。门控：选了 AI 改过的首位为 5，其他为 8。光标换词：光标点到文字上时，在候选栏列出可替换的同音候选，点了只替换对应的一段。词库分不清光标处是词还是单字，要改的文字也可能本身有错，所以不判断边界：原生管线查出从光标处开始和跨过光标的 1 到 4 字各段的同音词，`SuzuFix` 逐段打整句分，统一按“比原文高多少”排序。替换结果相同的只留范围小的，比原文低 8 分以上的不列（暂定值），至少列 3 个，最多 8 个。最近整段选过的词还会列出选词时的同页候选。领取、定位、打分、出现、采纳、忽略等事件只记数字，写入用户目录的 `fix_stats.tsv`。密码框和无痕模式不查 |
 | `trime/app/src/main/java/com/osfans/trime/suzu/SuzuFeatures.kt`、`settings/SuzuFeatureFragment.kt` | “设置 → 输入功能”与“设置 → AI 与排序”：各功能的开关。开关写入共享核心的设置文件 `suzu_rank.yaml`，字段与桌面端相同，由原生管线直接读取。AI 重排以 `ai_status.json` 为准，条件不满足时开关为关且不可点。诊断记录的三个 `.enabled` 文件由“高级与诊断”页开关，切换后重新部署。密码框、数字框、电话框和无痕模式下不写诊断记录 |
 | `trime/app/src/main/java/com/osfans/trime/suzu/SuzuPredict.kt` | 上屏后联想（实验性）：由“设置 → 输入功能”中的“联想”开关控制，上屏后在候选栏推荐后续词语 |
-| `trime/app/src/main/java/com/osfans/trime/suzu/kbd/` | 虚拟键盘层（1.0.0 重写）。不依赖 Android 的部分：`InputSession.kt` 是输入会话，处理按键、组字、上屏和宿主配色请求。`KeyboardController.kt` 与 `KeyboardState.kt` 管理当前页、Shift 和面板状态。`KeyboardTheme.kt` 与 `ThemeSelector.kt` 是纯数据的主题和深浅色判断。`EngineGateway.kt` 是 Rime 引擎的接口。`KeyboardCore.kt` 把以上各部分组装起来。`android/` 是 Rime、输入框、取色和视图的 Android 实现，`android/view/panel/` 是符号、剪贴板、分词、菜单、编辑和展开候选面板 |
+| `trime/app/src/main/java/com/osfans/trime/suzu/kbd/` | 虚拟键盘层（1.0.0 重写）。不依赖 Android 的部分：`InputSession.kt` 是输入会话，处理按键、组字、上屏和宿主配色请求。`KeyboardController.kt` 与 `KeyboardState.kt` 管理当前页、Shift 和面板状态。`KeyboardTheme.kt` 与 `ThemeSelector.kt` 是纯数据的主题和深浅色判断。`EngineGateway.kt` 是 Rime 引擎的接口。`KeyboardCore.kt` 把以上各部分组装起来。`android/` 是 Rime、输入框、取色和视图的 Android 实现，`android/view/panel/` 是符号、分词、菜单、编辑和展开候选面板 |
 | `trime/app/src/main/java/com/osfans/trime/ime/keyboard/` | 按键与布局：`KeyModel.kt` 是按键数据、类型化的动作和纯函数的布局计算，`MainPages.kt` 是主键盘、数字页和数字小键盘的布局，`KeyPageView.kt` 摆放一页按键，`KeyCapView.kt` 只负责手势和绘制。数字页和小键盘用 `AsciiPolicy.Follow`：进出时不改中英文状态，中文模式下进入时先上屏未完成的输入，避免数字键选中候选 |
 | `trime/app/src/main/java/com/osfans/trime/ime/symbol/` | 符号数据：`SymbolData.kt` 的符号取自 `symbols_v.yaml` 与旧主题数据并按分类去重，表情按 Unicode 标准顺序分组。面板本身是 `suzu/kbd/android/view/panel/SymbolPanel.kt`，把符号、表情和颜文字合成一个面板，每组记住上次的分类和最近用过的条目。条目原样上屏，不经 Rime 的标点映射，与中英文状态无关。`PanelBottomBar.kt` 是符号面板的底栏 |
 | `trime/app/src/main/java/com/osfans/trime/data/theme/BuiltinTheme.kt` | 内置主题、工具栏和深浅两套配色。跟随应用时，`ServiceHostColorSource.kt` 读取输入框文字颜色，读不到时经 `HostAppearance.kt` 用 Shizuku 判断宿主深浅色，`ThemeSelector.kt` 据此选择配色。重新部署后键盘会重新取色 |
@@ -131,7 +133,7 @@ adb push ./suzu-rime-backup.zip /sdcard/Download/
 
 ### 备份应用设置
 
-从设置首页进入“配置与迁移”。设置 JSON 包含键盘外观、自己的主题预设（不含背景图片）、按键反馈、剪贴板规则和 AI 功能开关等设置。导入时先校验备份，确认后覆盖对应设置。“导出 Rime 数据”另存包含词库、用户词典、候选映射和模型的 ZIP。
+设置备份不包含联网或同步授权。导出 Rime 数据时选择本地目录并妥善保管 ZIP，其中可能含用户词和学习记录。加固版会过滤同步凭据、旧输入日志和部分缓存。系统备份和自动设备迁移已关闭。
 
 正常卸载并删除数据时，Android 会移除该包名下的应用数据和模型原件。保存在下载目录等共享位置的备份会保留。Shizuku 启动的 AI 服务若仍在运行，会在 Rime 目录消失约 10 分钟后退出并尝试清理副本。服务若已停止或设备在清理前重启，`/data/local/tmp/suzu_ai/` 可能留下模型副本或日志。卸载前可在 Shizuku 已授权时，从模型页删除 Suzu 模型以同时清理模型副本。
 

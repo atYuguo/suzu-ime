@@ -200,7 +200,7 @@ enum CoreSwap {
         // 菜单的“新版本”提示是按旧版本号算的，换上新版后重算
         UpdateNotifier.shared.refreshCachedBadge()
         SuzuApp.coreChanged()
-        if let dir = SuzuApp.userDataURL { DeviceSync.shared.attach(core: core, userDataDir: dir) }
+        DeviceSync.shared.attach(core: core)
         return true
     }
 }

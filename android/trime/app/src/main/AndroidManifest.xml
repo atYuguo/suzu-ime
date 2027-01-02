@@ -39,14 +39,15 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
     <application
         android:name="com.osfans.trime.TrimeApplication"
-        android:allowBackup="true"
+        android:allowBackup="false"
+        android:usesCleartextTraffic="false"
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_app_icon"
         android:label="@string/trime_app_name"
         android:roundIcon="@mipmap/ic_app_icon_round"
         android:theme="@style/Theme.TrimeAppTheme"
-        android:hasFragileUserData="true"
+        android:hasFragileUserData="false"
         android:networkSecurityConfig="@xml/network_security_config"
         tools:targetApi="29">
         <!-- Shizuku（可选）：系统接口取不到时读宿主应用的深浅色，以及迁移旧包名的数据 -->
@@ -168,17 +169,6 @@ SPDX-License-Identifier: GPL-3.0-or-later
             android:exported="false"
             android:launchMode="singleTask"
             android:parentActivityName=".ui.main.MainActivity" />
-
-        <activity
-            android:name=".ui.main.ClipEditActivity"
-            android:autoRemoveFromRecents="true"
-            android:directBootAware="true"
-            android:excludeFromRecents="true"
-            android:label="@string/edit"
-            android:launchMode="singleInstance"
-            android:taskAffinity=".ui.main.LiquidKeyboardEditActivity"
-            android:theme="@style/Theme.DialogTheme"
-            android:windowSoftInputMode="stateAlwaysVisible|adjustPan" />
 
         <!-- Using an activity alias to disable/enable the app icon in the launcher -->
         <activity-alias

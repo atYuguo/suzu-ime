@@ -5,6 +5,8 @@
 
 package com.osfans.trime.suzu.sync
 
+import com.osfans.trime.suzu.NetworkAccess
+
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -17,8 +19,6 @@ import com.osfans.trime.TrimeApplication
 import com.osfans.trime.daemon.RimeDaemon
 import com.osfans.trime.data.base.DataManager
 import com.osfans.trime.suzu.sync.webdav.OfflineCore
-import com.osfans.trime.suzu.sync.webdav.OfflineOffer
-import com.osfans.trime.suzu.sync.webdav.SuzuOffline
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,7 +33,7 @@ import timber.log.Timber
  * 设备同步（ime-201）：本机同步服务、蓝牙连接（[SyncBluetooth]）和界面状态。
  *
  * 设备之间经蓝牙直连，不需要共同的网络。只在“设备同步”页打开时接通蓝牙（[openPage]），离开就断开（[closePage]）。
- * “发现附近的设备”开关（[setNearby]）没动过时，配对过设备就算开着，否则关着。
+ * 仅当用户主动开启蓝牙同步（[setNearby]）时连接。已有配对记录不会自动授权。
  */
 object SuzuSync {
     data class Nearby(
@@ -77,7 +77,6 @@ object SuzuSync {
         val ok: Boolean,
         val text: String,
         /** 是发送 WebDAV 设置的结果 */
-        val offer: Boolean = false,
     )
 
     internal data class State(
@@ -120,23 +119,16 @@ object SuzuSync {
         Build.VERSION.SDK_INT in 23..30 &&
             (ctx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager)?.let { !LocationManagerCompat.isLocationEnabled(it) } == true
 
-    private fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences("suzu_sync", Context.MODE_PRIVATE)
-
-    // 局域网时代的开关（键 nearby）关着也能同步，不能当成用户关了蓝牙，所以换了键
-    private fun nearbyEnabled(ctx: Context) = prefs(ctx).getBoolean("bluetooth", hasPeers())
-
-    private fun hasPeers(): Boolean {
-        val peers = DataManager.userDataDir.resolve("suzu_sync/peers.tsv")
-        // 解除配对的设备仍留一行（公钥列为空，保留历史同步状态），不算已配对
-        return peers.isFile && peers.readLines().any { !it.startsWith("#") && it.split('\t').getOrNull(3)?.isNotEmpty() == true }
-    }
-
     @Synchronized
     fun setNearby(
         ctx: Context,
         on: Boolean,
     ) {
-        prefs(ctx).edit().putBoolean("bluetooth", on).apply()
+        NetworkAccess.set(NetworkAccess.Channel.BLUETOOTH, on)
+        if (!on) {
+            bluetooth?.revoke()
+            _state.update { it.copy(nearby = emptyList(), prompt = null, busy = emptyMap(), pairing = false) }
+        }
         _state.update { it.copy(nearbyOn = on) }
         updateBluetooth(ctx.applicationContext)
     }
@@ -160,7 +152,7 @@ object SuzuSync {
     @Synchronized
     private fun updateBluetooth(app: Context) {
         val n = native
-        if (n == null || !pageOpen || !_state.value.nearbyOn || needsPermission(app)) {
+        if (!NetworkAccess.bluetooth || n == null || !pageOpen || !_state.value.nearbyOn || needsPermission(app)) {
             bluetooth?.stop()
             return
         }
@@ -190,7 +182,7 @@ object SuzuSync {
         if (!n.ok) return false
         native = n
         val id = runCatching { JSONObject(n.identity()).optString("id") }.getOrDefault("")
-        _state.update { it.copy(running = true, myId = id, myName = name, nearbyOn = nearbyEnabled(app)) }
+        _state.update { it.copy(running = true, myId = id, myName = name, nearbyOn = NetworkAccess.bluetooth) }
         return true
     }
 
@@ -213,6 +205,7 @@ object SuzuSync {
         n: Nearby,
         asHost: Boolean,
     ): Boolean {
+        if (!NetworkAccess.bluetooth || !pageOpen) return false
         _state.update { it.copy(pairing = true) } // 先标再发起，理由同 syncNow
         val ok = native?.pair(n.id, asHost) == true
         if (!ok) _state.update { it.copy(pairing = false) }
@@ -220,6 +213,7 @@ object SuzuSync {
     }
 
     fun confirm(accept: Boolean) {
+        if (!NetworkAccess.bluetooth || !pageOpen) return
         val p = _state.value.prompt ?: return
         native?.confirm(p.peer, accept)
         _state.update { it.copy(prompt = null) }
@@ -227,23 +221,11 @@ object SuzuSync {
 
     /** 对方没接上时返回 false */
     fun syncNow(peer: String): Boolean {
+        if (!NetworkAccess.bluetooth || !pageOpen) return false
         if (_state.value.nearby.none { it.id == peer }) return false
         // 先标“同步中”再发起：连不上时 synced 事件可能在调用返回前就到了，后标会一直转圈
         _state.update { it.copy(busy = it.busy + (peer to "connect")) }
         val ok = native?.syncNow(peer) == true
-        if (!ok) _state.update { it.copy(busy = it.busy - peer) }
-        return ok
-    }
-
-    /** 把 WebDAV 设置发给已配对的设备，由对方确认。没接上时返回 false */
-    internal fun sendOffer(
-        peer: String,
-        offer: OfflineOffer,
-    ): Boolean {
-        val s = _state.value
-        if (peer in s.busy || s.nearby.none { it.id == peer }) return false
-        _state.update { it.copy(busy = it.busy + (peer to "offer")) }
-        val ok = native?.sendOffer(peer, offer.text) == true
         if (!ok) _state.update { it.copy(busy = it.busy - peer) }
         return ok
     }
@@ -287,8 +269,6 @@ object SuzuSync {
         ctx: Context,
         peer: String,
     ): Boolean {
-        // 解除最后一台后开关的默认值会变成关，先记下它是开着的，下次打开页面还能重新配对
-        if (_state.value.nearbyOn) prefs(ctx).edit().putBoolean("bluetooth", true).apply()
         val ok = native?.forget(peer) == true
         refreshPeers()
         return ok
@@ -331,6 +311,7 @@ object SuzuSync {
             offline?.onEvent(event, detail)
             return
         }
+        if (!NetworkAccess.bluetooth) return
         val o = runCatching { JSONObject(detail) }.getOrDefault(JSONObject())
         val peer = o.optString("peer")
         when (event) {
@@ -364,14 +345,6 @@ object SuzuSync {
             "pair_failed" ->
                 _state.update {
                     it.copy(prompt = null, pairing = false, notice = Notice(++noticeSeq, peer, false, o.optString("error")))
-                }
-
-            // 含密码，只交给界面，不留在这里
-            "offer" -> SuzuOffline.receive(TrimeApplication.getInstance(), o.optString("text"), o.optString("name"))
-
-            "offered" ->
-                _state.update {
-                    it.copy(busy = it.busy - peer, notice = Notice(++noticeSeq, peer, o.optBoolean("ok"), o.optString("error"), offer = true))
                 }
 
             "sync_progress" ->

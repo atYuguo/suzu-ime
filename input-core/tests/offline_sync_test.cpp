@@ -1,4 +1,5 @@
 // 离线同步（ime-303）：同步码、同步包、目录同步与搬运流程。
+#include <chrono>
 #include <cstring>
 #include <numeric>
 #include <thread>
@@ -12,6 +13,11 @@ using Status = sy::FolderSync::Status;
 using Task = sy::Task;
 
 namespace {
+
+std::string stamp(int delta) {
+    static const auto t = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()) - 240;
+    return std::to_string(t + delta);
+}
 
 constexpr char kDigits[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
@@ -88,6 +94,11 @@ void test_invite() {
     CHECK(!sy::parse_invite(bad, &v));
     CHECK(!sy::parse_invite(code, &v));
     // 地址里不能夹着密码
+    for (auto bad_url : {"http://dav.example.com/", "https:///", "https://dav.example.com/?key=x",
+                         "https://dav.example.com/#fragment", "https://dav.example.com/\\else", "https://:443"}) {
+        CHECK(sy::encode_invite({"webdav", bad_url, "alice", code}).empty());
+    }
+    CHECK(sy::encode_invite({"other", "https://dav.example.com/", "alice", code}).empty());
     CHECK(sy::encode_invite({"webdav", "https://alice:secret@dav.example.com/", "alice", code}).empty());
     CHECK(sy::encode_invite({"webdav", "https://dav.example.com/", "alice", "nope"}).empty());
 }
@@ -216,15 +227,15 @@ void test_three_devices() {
         c.type("wan an", "晚安", 1);
         a.cold("drop\t坏词\n");
         c.cold("hide\t藏\tcang\n");
-        a.recent("1700000000\t你好");
-        b.recent("1700000060\t世界");
+        a.recent(stamp(0) + "\t你好");
+        b.recent(stamp(60) + "\t世界");
         a.mapping("niao\t🐦\n");
         b.mapping("mao\t🐱\n");
         go(2);
         CHECK_EQ(a.count("ni hao", "你好"), 5);
         CHECK_EQ(a.count("wan an", "晚安"), 1);
         CHECK(a.cold().find("drop\t坏词") != std::string::npos && a.cold().find("hide\t藏\tcang") != std::string::npos);
-        CHECK_EQ(a.recent(), "1700000000\t你好\n1700000060\t世界\n");
+        CHECK_EQ(a.recent(), stamp(0) + "\t你好\n" + stamp(60) + "\t世界\n");
         CHECK(c.mapping().find("niao\t🐦") != std::string::npos && c.mapping().find("mao\t🐱") != std::string::npos);
         CHECK_EQ(a.all(), b.all());
 
@@ -260,7 +271,7 @@ void test_only_own_changes() {
     join_all(a, {&b, &c});
     a.type("a", "啊", 2);
     b.type("bo", "波", 2);
-    b.recent("1700000000\t波");
+    b.recent(stamp(0) + "\t波");
     settle(cloud, {&a, &b, &c});
 
     // 只有 a 打了字，只有 a 上传
@@ -296,7 +307,7 @@ void test_only_own_changes() {
     // 其余三类单独改动也会上传
     for (int i = 0; i < 3; i++) {
         if (i == 0) a.cold("drop\t坏词\n");
-        else if (i == 1) a.recent("1700000120\t新词");
+        else if (i == 1) a.recent(stamp(120) + "\t新词");
         else a.mapping("niao\t🐦\n");
         cloud.log.clear();
         settle(cloud, {&a, &b}, 1);
@@ -576,7 +587,7 @@ void test_parts() {
         const auto edit = [](Device & d, const std::string & w) {
             d.type("ci", w, 1);
             d.cold(d.cold() + "drop\t" + w + "\n");
-            d.recent("1700000000\t" + w);
+            d.recent(stamp(0) + "\t" + w);
             d.mapping(d.mapping() + "k\t" + w + "\n");
         };
         const auto has = [&](Device & d, const std::string & w) {
@@ -991,6 +1002,41 @@ void test_locks_and_runs() {
     CHECK(a.sync().advance(q.run, {}).error.empty());
 }
 
+void test_sealed_upload_required() {
+    g_case = "sealed_upload";
+    Memory cloud;
+    Device a("sealed_upload");
+    CHECK(a.sync().create() == Status::Ok);
+    sy::Plan p;
+    CHECK(a.begin({}, &p));
+    auto step = a.advance(p.run, {});
+    CHECK(step.upload.size() == 1 && step.sealed.size() == 1);
+    const auto file = fs::u8path(p.dir) / "out" / p.own;
+    const auto sealed = slurp(file);
+    CHECK(!sealed.empty());
+    // 认证之后本机文件被替换，或旧核心没有提供密文摘要，均不得发出 PUT。
+    struct Replayed final : rm::CorePort {
+        sy::Plan plan;
+        sy::Step step;
+        bool begin(const sy::Task &, sy::Plan * out) override { *out = plan; return true; }
+        sy::Step advance(uint64_t, const sy::Report &) override { return step; }
+        void end(uint64_t, const std::string &) override {}
+    } port;
+    port.plan = p;
+    port.step = step;
+    port.step.sealed.clear();
+    CHECK(rm::run(cloud, port, {}, "test").failure.error == rm::Error::Untrusted);
+    port.step = step;
+    CHECK(sy::folder::write_file(file, "local plaintext"));
+    CHECK(rm::run(cloud, port, {}, "test").failure.error == rm::Error::Untrusted);
+    CHECK(cloud.count("put") == 0);
+    // 核心也必须拒绝已有的伪造缓存（即使它有正确的文件头）。
+    CHECK(sy::folder::write_file(file, sealed.substr(0, 32) + std::string(48, 'x')));
+    CHECK(!a.advance(p.run, {}).error.empty());
+    CHECK(sy::folder::write_file(file, sealed));
+    CHECK(a.run(cloud).ok && cloud.count("put") == 1);
+}
+
 void test_privacy() {
     g_case = "privacy";
     Memory cloud;
@@ -1120,6 +1166,7 @@ int main(int argc, char ** argv) {
     test_interrupted();
     test_transfer_errors();
     test_locks_and_runs();
+    test_sealed_upload_required();
     test_privacy();
     test_rejoin();
     test_words_rewound();

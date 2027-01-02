@@ -5,6 +5,8 @@
 
 package com.osfans.trime.ui.main
 
+import com.osfans.trime.suzu.NetworkAccess
+
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
@@ -49,7 +51,7 @@ class AboutFragment : PaddingPreferenceFragment() {
                 },
             )
             addPreference(R.string.current_version, Const.VERSION_NAME) {
-                startActivity(
+                if (NetworkAccess.requireOnline(requireContext())) startActivity(
                     Intent(
                         Intent.ACTION_VIEW,
                         Uri.parse("${BuildConfig.BUILD_GIT_REPO}/commit/${BuildConfig.BUILD_COMMIT_HASH}"),
@@ -59,7 +61,6 @@ class AboutFragment : PaddingPreferenceFragment() {
             addPreference(
                 Preference(requireContext()).apply {
                     isIconSpaceReserved = false
-                    isCopyingEnabled = true
                     setTitle(R.string.build_info)
                     summary = requireContext().getString(
                         R.string.build_info_format,
@@ -72,7 +73,7 @@ class AboutFragment : PaddingPreferenceFragment() {
             addCategory("") {
                 isIconSpaceReserved = false
                 addPreference(R.string.source_code, R.string.git_repo) {
-                    startActivity(
+                    if (NetworkAccess.requireOnline(requireContext())) startActivity(
                         Intent(
                             Intent.ACTION_VIEW,
                             Uri.parse(BuildConfig.BUILD_GIT_REPO),
@@ -80,7 +81,7 @@ class AboutFragment : PaddingPreferenceFragment() {
                     )
                 }
                 addPreference(R.string.license, Const.LICENSE_SPDX_ID) {
-                    startActivity(
+                    if (NetworkAccess.requireOnline(requireContext())) startActivity(
                         Intent(
                             Intent.ACTION_VIEW,
                             Uri.parse(Const.LICENSE_URL),
@@ -97,7 +98,7 @@ class AboutFragment : PaddingPreferenceFragment() {
             addCategory("") {
                 isIconSpaceReserved = false
                 addPreference(R.string.based_on_trime, Const.TRIME_URL) {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Const.TRIME_URL)))
+                    if (NetworkAccess.requireOnline(requireContext())) startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Const.TRIME_URL)))
                 }
             }
         }

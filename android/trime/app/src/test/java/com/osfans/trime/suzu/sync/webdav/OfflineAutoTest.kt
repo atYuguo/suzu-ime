@@ -18,18 +18,19 @@ class OfflineAutoTest :
         val retry = { failure: String, after: Int, _: Int -> if (failure == "auth") -1 else maxOf(after, 300) }
 
         "waits between automatic syncs" {
-            OfflineAuto().delay(start) shouldBe 0
-            OfflineAuto(last = start).delay(start + 4 * minute) shouldBe 6 * minute
-            OfflineAuto(last = start).delay(start + 11 * minute) shouldBe 0
+            OfflineAuto().delay(start) shouldBe null
+            OfflineAuto(on = true).delay(start) shouldBe 0
+            OfflineAuto(on = true, last = start).delay(start + 4 * minute) shouldBe 6 * minute
+            OfflineAuto(on = true, last = start).delay(start + 11 * minute) shouldBe 0
             // 系统时间往回调过
-            OfflineAuto(last = start).delay(start - minute) shouldBe 0
+            OfflineAuto(on = true, last = start).delay(start - minute) shouldBe 0
             OfflineAuto(on = false).delay(start) shouldBe null
-            OfflineAuto(needsUser = true).delay(start) shouldBe null
-            OfflineAuto(last = start, notBefore = start + 30 * minute).delay(start + 11 * minute) shouldBe 19 * minute
+            OfflineAuto(on = true, needsUser = true).delay(start) shouldBe null
+            OfflineAuto(on = true, last = start, notBefore = start + 30 * minute).delay(start + 11 * minute) shouldBe 19 * minute
         }
 
         "slows down after many uploads in a day" {
-            val busy = OfflineAuto(last = start, day = OfflineAuto.dayOf(start), uploads = OfflineAuto.BUSY_DAY)
+            val busy = OfflineAuto(on = true, last = start, day = OfflineAuto.dayOf(start), uploads = OfflineAuto.BUSY_DAY)
             busy.delay(start + 11 * minute) shouldBe 49 * minute
             busy.copy(day = "2000-1").delay(start + 11 * minute) shouldBe 0
         }
@@ -80,15 +81,7 @@ class OfflineAutoTest :
             ok.copy(server = "http://dav.example.com/").problem(false) shouldBe (OfflineDraft.Field.SERVER to R.string.suzu_webdav_https_only)
             val lan = ok.at("http://192.168.1.28:18080/")
             lan.port shouldBe "18080"
-            lan.problem(false) shouldBe (OfflineDraft.Field.HTTP to R.string.suzu_webdav_allow_http_first)
-            lan.problem(false, beforeFinding = true) shouldBe null
-            lan.copy(allowsHttp = true).let {
-                it.problem(false) shouldBe null
-                it.remote.address shouldBe "http://192.168.1.28:18080/"
-                it.remote.allowsHttp shouldBe true
-            }
-            // 没写协议的内网地址也要给出开关
-            ok.copy(server = "127.0.0.1", port = "18080").offersHttp shouldBe true
-            ok.copy(server = "dav.example.com").offersHttp shouldBe false
+            lan.problem(false) shouldBe (OfflineDraft.Field.SERVER to R.string.suzu_webdav_https_only)
+            ok.copy(server = "127.0.0.1", port = "18080").remote.address shouldBe "https://127.0.0.1:18080/"
         }
     })

@@ -9,11 +9,11 @@ enum RemoteAddress {
     static func normalize(_ text: String) -> URL? {
         var s = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !s.contains("://") { s = "https://" + s }
-        guard var c = URLComponents(string: s), let scheme = c.scheme?.lowercased(), scheme == "https" || scheme == "http",
+        guard var c = URLComponents(string: s), let scheme = c.scheme?.lowercased(), scheme == "https",
               let host = c.host, validHost(host), c.user == nil, c.password == nil, c.query == nil, c.fragment == nil else { return nil }
         c.scheme = scheme
         c.host = host.lowercased()
-        if c.port == (scheme == "https" ? 443 : 80) { c.port = nil }
+        if c.port == 443 { c.port = nil }
         if !c.percentEncodedPath.hasSuffix("/") { c.percentEncodedPath += "/" }
         guard let url = c.url, segments(url) != nil else { return nil }
         return url
@@ -146,33 +146,4 @@ enum RemoteAddress {
         }
     }
 
-    /// 可以在用户允许后用 http 连的主机：直接写成内网 IP、本机，或 .local 名称。
-    /// 其他域名可能解析到公网，密码会明文发出去
-    static func mayUseHTTP(host: String) -> Bool {
-        let h = host.lowercased()
-        if let r = reach(ip: h) { return r != .other }
-        return h == "localhost" || h.hasSuffix(".local") || h.hasSuffix(".local.")
-    }
-
-    /// 查出来的地址都是内网或本机
-    static func allLocal(_ addresses: [String]) -> Bool {
-        !addresses.isEmpty && addresses.allSatisfy { reach(ip: $0).map { $0 != .other } ?? false }
-    }
-
-    static func resolve(_ host: String) -> [String] {
-        var hints = addrinfo(), list: UnsafeMutablePointer<addrinfo>?
-        hints.ai_socktype = SOCK_STREAM
-        guard getaddrinfo(host, nil, &hints, &list) == 0 else { return [] }
-        defer { freeaddrinfo(list) }
-        var out: [String] = []
-        var at = list
-        while let a = at?.pointee {
-            var name = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-            if getnameinfo(a.ai_addr, a.ai_addrlen, &name, socklen_t(name.count), nil, 0, NI_NUMERICHOST) == 0 {
-                out.append(String(decoding: name.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self))
-            }
-            at = a.ai_next
-        }
-        return out
-    }
 }

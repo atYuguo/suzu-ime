@@ -285,6 +285,7 @@ struct SettingsRootView: View {
             // 启动时统一探测各站点与 CDN 线路，各功能共用结果；再静默查软件更新与词库更新，有新版本在侧栏标出来
             dicts.refreshPackStatus()
             Task {
+                guard NetworkAccess.current.internet else { return }
                 await NetworkRoutes.shared.probeIfNeeded()
                 store.checkForUpdatesQuietlyIfDue()
                 dicts.checkPackUpdate(quiet: true)

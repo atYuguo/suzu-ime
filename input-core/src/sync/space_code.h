@@ -22,11 +22,11 @@ struct SpaceKey {
 // code 要先规范化
 bool derive_space(const std::string & code, SpaceKey * out);
 
-// 复制给另一台设备的加入信息：服务、地址、账号和同步码，不含密码
+// 加入信息里包含同步码，请按密钥保管。
 struct Invite {
     std::string service, address, account, code;
 };
-// 同步码不对，或地址里夹着账号密码时返回空
+// 只接受 HTTPS WebDAV，不允许在地址中嵌入账号、密码或查询参数。
 std::string encode_invite(const Invite & v);
 // 前后夹着别的文字、中间被折行也能认
 bool parse_invite(const std::string & text, Invite * out);

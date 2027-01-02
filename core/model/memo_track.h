@@ -1,6 +1,6 @@
 // 精排模型的记忆跟踪：把每次看到的“光标前文字”换算成对记忆的操作（续写、退回、改写、另起一段），同一段文字只读一次。
 // sync 只登记要读什么，不计算；read 分小段读入，调用方可以在两段之间去做别的事。
-// 记忆只在内存里，跨输入框保留；停顿超过 kKeepSec 或调用 forget() 时清空。受限输入框的文字不该交到这里。
+// 记忆只在内存里，与当前输入框同生命周期，空闲或调用 forget() 时清空。受限输入框的文字不该交到这里。
 #pragma once
 
 #include <cstdint>
@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "model/refiner.h"
+#include "logic/privacy_limits.h"
 
 namespace suzu {
 
@@ -16,7 +17,7 @@ std::u32string utf8_to_u32(const std::string & s);   // 遇到不合法的字节
 
 class MemoTrack {
 public:
-    static constexpr int64_t kKeepSec = 600;   // 与上文续接（ContextCarry）相同
+    static constexpr int64_t kKeepSec = privacy::kContextIdle.count();
 
     explicit MemoTrack(Refiner & r) : r_(r) {}
 

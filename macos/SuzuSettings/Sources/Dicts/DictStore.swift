@@ -306,6 +306,7 @@ final class DictStore: ObservableObject {
 
     /// 每次打开词库页静默查一次；点“检查更新”时出错或已是最新都要告诉用户
     func checkPackUpdate(quiet: Bool) {
+        guard !quiet || NetworkAccess.current.internet else { return }
         guard !packBusy, let current = packStatus, !current.pack.isEmpty else { return }
         packPhase = .checking
         packError = nil
@@ -368,6 +369,7 @@ final class DictStore: ObservableObject {
 
     /// 提交时间（ISO 8601，UTC，可以按字符串比较）。用提交列表接口，响应里不带改动内容
     nonisolated static func commitDate(slug: String, sha: String) async throws -> String {
+        guard sha.utf8.count == 40, sha.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { throw URLError(.badURL) }
         struct Item: Decodable {
             struct Commit: Decodable {
                 struct Person: Decodable { let date: String }
@@ -383,7 +385,7 @@ final class DictStore: ObservableObject {
         // 按应用级资源线路策略在 GitHub API 与镜像之间延迟竞速
         return try await ReleaseMirror.hedgedResource(
             github: {
-                let (data, response) = try await URLSession.shared.data(for: github)
+                let (data, response) = try await ReadOnlyHTTP.data(for: github)
                 if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                     throw URLError(.badServerResponse)
                 }

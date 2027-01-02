@@ -5,11 +5,14 @@
 
 package com.osfans.trime.ui.main
 
+import com.osfans.trime.suzu.NetworkAccess
+
 import android.os.Bundle
 import androidx.annotation.StringRes
 import androidx.fragment.app.activityViewModels
 import androidx.navigation.fragment.findNavController
 import androidx.preference.Preference
+import androidx.preference.SwitchPreferenceCompat
 import androidx.preference.PreferenceGroup
 import com.osfans.trime.R
 import com.osfans.trime.ui.common.FullBleed
@@ -59,7 +62,6 @@ class MainFragment : PaddingPreferenceFragment() {
             addCategory(R.string.main_section_input) {
                 addDestinationPreference(R.string.virtual_keyboard, "palette_outline", NavigationRoute.VirtualKeyboard)
                 addDestinationPreference(R.string.general, "keyboard_outline", NavigationRoute.General)
-                addDestinationPreference(R.string.clipboard, "clipboard_text_outline", NavigationRoute.Clipboard)
                 addDestinationPreference(R.string.suzu_personal_words, "playlist_plus", NavigationRoute.PersonalWords)
                 addDestinationPreference(R.string.suzu_formula_workshop, "auto_fix", NavigationRoute.FormulaWorkshop)
                 addDestinationPreference(R.string.dict_packs, "bookshelf", NavigationRoute.DictPacks)
@@ -69,6 +71,19 @@ class MainFragment : PaddingPreferenceFragment() {
                 addDestinationPreference(R.string.models, "chip", NavigationRoute.Models)
             }
             addCategory(R.string.main_section_maintenance) {
+                addPreference(
+                    SwitchPreferenceCompat(ctx).apply {
+                        isPersistent = false
+                        setTitle(R.string.nv_network)
+                        setSummary(R.string.nv_network_summary)
+                        mdiIcon("shield_outline")
+                        isChecked = NetworkAccess.online
+                        setOnPreferenceChangeListener { _, enabled ->
+                            NetworkAccess.set(NetworkAccess.Channel.DOWNLOADS, enabled as Boolean)
+                            true
+                        }
+                    },
+                )
                 addDestinationPreference(R.string.suzu_sync, "sync", NavigationRoute.Sync)
                 addDestinationPreference(R.string.advanced, "cog_outline", NavigationRoute.Advanced)
             }

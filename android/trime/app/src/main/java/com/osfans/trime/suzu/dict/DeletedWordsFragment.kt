@@ -5,6 +5,8 @@
 
 package com.osfans.trime.suzu.dict
 
+import com.osfans.trime.ui.common.PrivateEditText
+
 import android.content.Context
 import android.graphics.Typeface
 import android.os.Bundle
@@ -156,7 +158,7 @@ class DeletedWordsFragment() : Fragment() {
             val radius = dp(28).toFloat()
             setBoxCornerRadii(radius, radius, radius, radius)
         }
-        searchInput = TextInputEditText(searchLayout.context).apply {
+        searchInput = PrivateEditText(searchLayout.context).apply {
             isSingleLine = true
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             setOnEditorActionListener { _, actionId, _ ->

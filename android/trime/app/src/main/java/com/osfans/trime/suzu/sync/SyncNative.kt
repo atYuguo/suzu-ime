@@ -42,9 +42,6 @@ class SyncNative(
 
     fun syncNow(peer: String): Boolean = ok && nativeSyncNow(handle, peer.utf8())
 
-    /** 把 WebDAV 设置发给已配对的设备，结果见事件 offered */
-    fun sendOffer(peer: String, text: String): Boolean = ok && nativeSendOffer(handle, peer.utf8(), text.utf8())
-
     fun setPeer(peer: String, prefsJson: String): Boolean = ok && nativeSetPeer(handle, peer.utf8(), prefsJson.utf8())
 
     fun forget(peer: String): Boolean = ok && nativeForget(handle, peer.utf8())
@@ -60,7 +57,7 @@ class SyncNative(
 
     fun offlineLeave(): Int = if (ok) nativeOfflineLeave(handle) else NOT_OPEN
 
-    /** 只在用户主动查看或复制时调用 */
+    /** 只在用户主动查看时调用 */
     fun offlineCode(): String = if (ok) nativeOfflineCode(handle).str() else ""
 
     fun offlineStatus(): String = if (ok) nativeOfflineStatus(handle).str() else ""
@@ -163,7 +160,6 @@ class SyncNative(
     private external fun nativeConfirm(handle: Long, peer: ByteArray, accept: Boolean): Boolean
 
     private external fun nativeSyncNow(handle: Long, peer: ByteArray): Boolean
-    private external fun nativeSendOffer(handle: Long, peer: ByteArray, text: ByteArray): Boolean
 
     private external fun nativeSetPeer(handle: Long, peer: ByteArray, prefs: ByteArray): Boolean
 

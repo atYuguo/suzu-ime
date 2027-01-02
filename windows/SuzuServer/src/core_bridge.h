@@ -158,7 +158,6 @@ class CoreBridge {
     decltype(&suzu_sync_link_close) sync_link_close = nullptr;
     decltype(&suzu_sync_link_free) sync_link_free = nullptr;
     decltype(&suzu_sync_pair_linked) sync_pair_linked = nullptr;
-    decltype(&suzu_sync_send_offer) sync_send_offer = nullptr;
     decltype(&suzu_sync_accept_offers) sync_accept_offers = nullptr;
     // 离线同步（ime-303），旧核心没有时为空
     decltype(&suzu_sync_offline_create) offline_create = nullptr;

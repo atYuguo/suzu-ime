@@ -5,6 +5,8 @@
 
 package com.osfans.trime.ui.main
 
+import com.osfans.trime.suzu.NetworkAccess
+
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -84,7 +86,7 @@ class LicenseFragment : PaddingPreferenceFragment() {
     }
 
     private fun showLicenseContent(license: License) {
-        if (license.url?.isNotBlank() == true) {
+        if (license.url?.startsWith("https://") == true && NetworkAccess.requireOnline(requireContext())) {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(license.url)))
         }
     }

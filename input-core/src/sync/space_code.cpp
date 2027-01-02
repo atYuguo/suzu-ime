@@ -77,9 +77,18 @@ std::string unbase64(const std::string & s, size_t at) {
     return out;
 }
 
-bool has_userinfo(const std::string & address) {
-    const size_t at = address.find("://"), from = at == std::string::npos ? 0 : at + 3;
-    return address.substr(from, address.find_first_of("/?#", from) - from).find('@') != std::string::npos;
+bool secure_webdav(const Invite & v) {
+    const auto & address = v.address;
+    if (v.service != "webdav" || address.size() <= 8) return false;
+    for (size_t i = 0; i < 8; ++i) {
+        const char c = address[i];
+        if ((c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c) != "https://"[i]) return false;
+    }
+    for (unsigned char c : address) {
+        if (c <= 0x20 || c == 0x7f || c == '\\' || c == '#' || c == '?') return false;
+    }
+    const auto authority = address.substr(8, address.find('/', 8) - 8);
+    return !authority.empty() && authority.front() != ':' && authority.find('@') == std::string::npos;
 }
 
 }  // namespace
@@ -128,7 +137,7 @@ bool derive_space(const std::string & code, SpaceKey * out) {
 
 std::string encode_invite(const Invite & v) {
     std::string code;
-    if (!normalize_space_code(v.code, &code) || has_userinfo(v.address)) return {};
+    if (!normalize_space_code(v.code, &code) || !secure_webdav(v)) return {};
     const std::string body = "{\"service\":" + json::quote(v.service) + ",\"address\":" + json::quote(v.address) +
                              ",\"account\":" + json::quote(v.account) + ",\"code\":" + json::quote(code) + "}";
     return kInviteHead + base64(blake2b(body, 4) + body) + ".";
@@ -153,7 +162,7 @@ bool parse_invite(const std::string & text, Invite * out) {
         else if (k == "account") v.account = x.str;
         else if (k == "code") v.code = x.str;
     }
-    if (!normalize_space_code(v.code, &v.code)) return false;
+    if (!secure_webdav(v) || !normalize_space_code(v.code, &v.code)) return false;
     *out = std::move(v);
     return true;
 }

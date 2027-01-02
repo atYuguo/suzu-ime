@@ -66,7 +66,6 @@ class ControllerKeyHost(
     override fun onKeyDown(spec: KeySpec) {
         val code = feedbackCode(spec.command)
         InputFeedbackManager.keyPressSound(code)
-        InputFeedbackManager.keyPressSpeak(code)
     }
 
     override fun showPreview(viewId: Int, content: String, bounds: Rect, roots: List<String>) {

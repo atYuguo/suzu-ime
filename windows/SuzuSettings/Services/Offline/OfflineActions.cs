@@ -105,21 +105,14 @@ public sealed record OfflineDraft(string Service = "", string Address = "", stri
     private Uri? Url => RemoteAddress.Normalize(Address);
 
     [JsonIgnore]
-    public RemoteService Remote => new(Service, Url?.AbsoluteUri ?? Address, Account.Trim(), AllowsHttp && UsesHttp);
+    public RemoteService Remote => new(Service, Url?.AbsoluteUri ?? Address, Account.Trim());
 
-    public bool UsesHttp => Url?.Scheme == Uri.UriSchemeHttp;
-    /// <summary>只有内网才显示 http 开关。没写协议时也显示，可能只有 http 能连上。</summary>
-    public bool OffersHttp => (UsesHttp || !Address.Contains("://")) && Url is { } u && RemoteAddress.MayUseHttp(u.Host);
-
-    /// <summary>联网之前就看得出的问题。beforeFinding：地址还没找过，先不管用的是 http 还是 https。</summary>
     public string? Problem(bool hasPassword, bool beforeFinding = false)
     {
         if (string.IsNullOrWhiteSpace(Address)) return "请填写地址";
-        if (Url == null) return "地址的格式不对";
+        if (Url == null) return "请填写有效的 HTTPS 地址";
         if (string.IsNullOrWhiteSpace(Account)) return "请填写账号";
         if (Password.Length == 0 && !hasPassword) return "请填写密码";
-        if (UsesHttp && !OffersHttp) return "只能使用 https 地址";
-        if (UsesHttp && !AllowsHttp && !beforeFinding) return "请先允许不加密的连接";
         return null;
     }
 }
@@ -151,11 +144,12 @@ public sealed class OfflineActions(string userDir, OfflineCore core, ISecretStor
         var (url, why) = RemoteFinder.Find(draft.Address, quick);
         if (url == null) return (draft, OfflineText.Reason(why));
         draft = draft with { Address = url.AbsoluteUri };
-        return (draft, draft.UsesHttp && !draft.AllowsHttp ? "这个地址只能用不加密的连接，请先允许" : null);
+        return (draft, null);
     }
 
     private (OfflineRunner? Runner, string? Password, string? Problem) Open(OfflineDraft draft, bool known)
     {
+        if (!NetworkPolicy.WebDav) return (null, null, "请先允许 WebDAV 同步");
         if (draft.Problem(known) is { } problem) return (null, null, problem);
         RemoteService next = draft.Remote;
         if (next.Root is not { } root) return (null, null, "地址的格式不对");
@@ -163,7 +157,7 @@ public sealed class OfflineActions(string userDir, OfflineCore core, ISecretStor
         return password == null ? (null, null, "请填写密码") : (new OfflineRunner(next, root, password, Core, options), password, null);
     }
 
-    /// <summary>登录并试一遍读写，什么也不保存。返回问题，没有问题时为 null。</summary>
+    /// <summary>登录并读取目录，什么也不保存。返回问题，没有问题时为 null。</summary>
     public string? Test(OfflineDraft draft, Action<OfflineRunner>? handle = null)
     {
         var (runner, _, problem) = Open(draft, HasPassword(draft, RemoteService.Load(UserDir)));
@@ -225,7 +219,7 @@ public sealed class OfflineActions(string userDir, OfflineCore core, ISecretStor
     /// <summary>没有服务设置或密码时返回 null。</summary>
     public (OfflineRunner Runner, string Server)? Runner()
     {
-        if (RemoteService.Load(UserDir) is not { } s || s.Root is not { } root || secrets.Read(s.SecretKey) is not { } password) return null;
+        if (!NetworkPolicy.WebDav || RemoteService.Load(UserDir) is not { } s || s.Root is not { } root || secrets.Read(s.SecretKey) is not { } password) return null;
         return (new OfflineRunner(s, root, password, Core, options), s.Identity);
     }
 
@@ -245,28 +239,6 @@ public sealed class OfflineActions(string userDir, OfflineCore core, ISecretStor
         if (RemoteService.Load(UserDir) is { } s) secrets.Remove(s.SecretKey);
         RemoteService.Remove(UserDir);
     }
-
-    // ------------------------------------------------------------------ 经蓝牙传设置
-
-    /// <summary>本机正在用的设置，发给另一台设备。发不了时 Offer 为 null。</summary>
-    public (OfflineOffer? Offer, string Problem) MakeOffer()
-    {
-        if (RemoteService.Load(UserDir) is not { } s || RemoteAddress.Normalize(s.Address) is not { } url || secrets.Read(s.SecretKey) is not { } password)
-            return (null, "本机没有存 WebDAV 的地址或密码");
-        if (RemoteAddress.IsLoopback(url)) return (null, "这个地址只有本机能用，请先在设置里换成局域网地址");
-        try
-        {
-            string code = Core.Code();
-            return code.Length > 0 ? (new(s.Service, s.Address, s.Account, password, code, s.AllowsHttp), "") : (null, OfflineText.Core(OfflineStatus.Busy));
-        }
-        catch (OfflineFailure e)
-        {
-            return (null, OfflineText.Core(e.Status));
-        }
-    }
-
-    /// <summary>本机正在用另一个同步。这时不加入，免得两边的内容混在一起。</summary>
-    public bool Conflicts(OfflineOffer offer) => Core.State() is { Joined: true, Phase: not OfflinePhase.Moved } && Core.Code() != offer.Code;
 
     // ------------------------------------------------------------------ 同步
 
@@ -291,6 +263,7 @@ public sealed class OfflineActions(string userDir, OfflineCore core, ISecretStor
     /// <summary>后台做一次普通同步，由 SuzuServer 启动。</summary>
     public OfflineBackground Background(double limitSeconds = 300)
     {
+        if (!NetworkPolicy.WebDav) return OfflineBackground.Skipped;
         using OfflineLock? held = OfflineLock.Take(UserDir);
         if (held == null) return OfflineBackground.Skipped;
         OfflineLock.StopAsking(UserDir);

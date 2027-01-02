@@ -3,7 +3,7 @@ import Foundation
 /// 按 HTTP Range 分段下载，最多同时下载 8 段。各段写入同一文件的不同位置。
 /// 每段断线后最多从断点重试 3 次。启用续传时将断点保存到磁盘。
 /// 服务器不按 Range 返回 206 时由调用方改走单连接。
-final class RangeDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+final class RangeDownloader: ReadOnlyHTTP, URLSessionDataDelegate, @unchecked Sendable {
     static let maxSegments = 8
     static let minSegmentBytes: Int64 = 4 * 1024 * 1024
     static let maxRetries = 3
@@ -28,6 +28,9 @@ final class RangeDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendab
     }
 
     private let url: URL
+    // A private URL scheme used only by the in-process URLProtocol self-check. It
+    // cannot resolve to HTTP, and all real HTTP requests still use the model gate.
+    private var offlineFixture: Bool { url.scheme == "suzu-fixture" && url.host == "range.test" }
     private let size: Int64
     private let resumes: Bool
     private let requestTimeout: TimeInterval
@@ -39,15 +42,15 @@ final class RangeDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendab
     private var session: URLSession!
 
     /// 测试时传入带假 URLProtocol 的配置。
-    init(url: URL, size: Int64, resumes: Bool = false, configuration: URLSessionConfiguration = .default,
+    init(url: URL, size: Int64, resumes: Bool = false, configuration: URLSessionConfiguration = .ephemeral,
          report: @escaping @Sendable (Int64) -> Void) {
         self.url = url
         self.size = size
         self.resumes = resumes
         requestTimeout = configuration.timeoutIntervalForRequest
         self.report = report
-        super.init()
-        session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+        super.init(.model)
+        session = URLSession(configuration: Self.configuration(configuration), delegate: self, delegateQueue: nil)
     }
 
     static func shouldSegment(size: Int64) -> Bool {
@@ -56,7 +59,9 @@ final class RangeDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendab
 
     /// 下载到 destination。返回 false 表示服务器不支持分段，destination 已删除，由调用方改走单连接。
     func run(to destination: URL) async throws -> Bool {
-        defer { session.invalidateAndCancel() }
+        let policyWatch = offlineFixture ? nil : watch(session)
+        defer { withExtendedLifetime(policyWatch) { session.invalidateAndCancel() } }
+        if !offlineFixture { try check(URLRequest(url: url)) }
         let existingSize = ModelLibrary.Files.fileSize(destination) ?? 0
         descriptor = open(destination.path, O_CREAT | (resumes ? 0 : O_TRUNC) | O_WRONLY, 0o644)
         guard descriptor >= 0 else { throw CocoaError(.fileWriteUnknown) }
@@ -142,6 +147,7 @@ final class RangeDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendab
         var request = URLRequest(url: url, timeoutInterval: requestTimeout)
         request.setValue("bytes=\(position)-\(end)", forHTTPHeaderField: "Range")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        if !offlineFixture { try check(request) }
         let task = session.dataTask(with: request)
         let segment = Segment(position: position, end: end)
         try await withTaskCancellationHandler {
@@ -236,12 +242,8 @@ final class RangeDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendab
     private static func probe(_ url: URL) async -> Double {
         var request = URLRequest(url: url, timeoutInterval: 5)
         request.setValue("bytes=0-1048575", forHTTPHeaderField: "Range")
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForResource = 5
-        let session = URLSession(configuration: configuration)
-        defer { session.invalidateAndCancel() }
         let started = Date()
-        guard let (data, response) = try? await session.data(for: request),
+        guard let (data, response) = try? await ReadOnlyHTTP.data(for: request, purpose: .model),
               let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else { return -1 }
         return Double(data.count) / max(Date().timeIntervalSince(started), 0.001)
     }

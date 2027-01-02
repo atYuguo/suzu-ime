@@ -18,7 +18,7 @@ import com.osfans.trime.ime.symbol.PanelItemUi
 import com.osfans.trime.suzu.kbd.KeyboardActions
 import splitties.dimensions.dp
 
-/** 编辑面板：光标移动、选择、剪贴和撤销。“选择”打开后，方向键、行首行尾和按词移动都连带选中文字 */
+/** 编辑面板：光标移动、选择和撤销。“选择”打开后，方向键、行首行尾和按词移动都连带选中文字 */
 internal class EditorPanel(
     private val context: Context,
     private val scope: ThemeScope,
@@ -32,9 +32,6 @@ internal class EditorPanel(
     private val rows = listOf(
         listOf(
             Button("全选", KeyCommand.Editor(EditorOp.SelectAll)),
-            Button("剪切", KeyCommand.Editor(EditorOp.Cut)),
-            Button("复制", KeyCommand.Editor(EditorOp.Copy)),
-            Button("粘贴", KeyCommand.Editor(EditorOp.Paste)),
         ),
         listOf(
             Button("撤销", KeyCommand.Editor(EditorOp.Undo)),

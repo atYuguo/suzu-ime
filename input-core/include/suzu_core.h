@@ -611,9 +611,7 @@ SUZU_CORE_API SuzuStatus suzu_core_phrases_clear(SuzuCore *core);
  *                                                                非 "[]" 时前端按设置页的规则决定是否重新部署
  *   "link"        {"peer","name","platform","up"}               蓝牙接上（up 为 true）或断开了一台设备，不一定已配对。
  *                                                                断开时只有 peer 和 up
- *   "offer"       {"peer","name","text"}                         对方发来 WebDAV 同步设置（ime-303）。含密码，不写日志，
- *                                                                请用户确认后才能保存
- *   "offered"     {"peer","ok","error"}                          suzu_sync_send_offer 的结果。ok 表示送到，对方还没确认 */
+ */
 typedef struct SuzuSync SuzuSync;
 typedef void (*SuzuSyncCallback)(void *user_data, const char *event, const char *detail_json);
 
@@ -639,10 +637,9 @@ SUZU_CORE_API SuzuStatus suzu_sync_set_peer(SuzuSync *sync, const char *peer_id,
 /* 取消配对：从信任列表删掉，之后对方连不进来。 */
 SUZU_CORE_API SuzuStatus suzu_sync_forget(SuzuSync *sync, const char *peer_id);
 
-/* 把 WebDAV 同步设置发给已配对的设备，结果见 "offered" 事件。text 是前端之间约定的 JSON，最多 8 KB，核心不解析、不落盘。
- * 没接上时返回 SUZU_E_NOT_FOUND。 */
+/* 兼容旧的 ABI。加固版拒绝发送 WebDAV 凭据。 */
 SUZU_CORE_API SuzuStatus suzu_sync_send_offer(SuzuSync *sync, const char *peer_id, const char *text);
-/* 前端能处理 "offer" 事件时打开。默认关着，这时对方会提示本机需要更新。 */
+/* 兼容旧的 ABI。调用此接口不会开启凭据接收。 */
 SUZU_CORE_API void suzu_sync_accept_offers(SuzuSync *sync, bool on);
 
 /* 一条蓝牙连接。只在同步页打开时扫描、广播和连接，任一端离开就断开。

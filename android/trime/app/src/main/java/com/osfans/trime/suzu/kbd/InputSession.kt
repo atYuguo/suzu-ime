@@ -14,7 +14,6 @@ import com.osfans.trime.ime.keyboard.KeyRoots
 import com.osfans.trime.ime.keyboard.Nav
 import com.osfans.trime.ime.keyboard.Pages
 import com.osfans.trime.ime.keyboard.T9
-import com.osfans.trime.suzu.CtxResetDiag
 import com.osfans.trime.suzu.HostDeleteTracker
 import com.osfans.trime.suzu.SuzuAppContext
 import kotlinx.coroutines.CancellationException
@@ -83,13 +82,6 @@ class InputSession(
     private var previewText: String = ""
     private var selectionIndex: Int = 0
     private var lastOwnEditAt: Long = 0L
-    private var lastKeyAt: Long = 0L
-
-    private fun diagReset(reason: Int, deltaStart: Int = 0, selLen: Int = selEnd - selStart) {
-        val now = clock.uptimeMillis()
-        CtxResetDiag.record(reason, composing.isNotEmpty(), deltaStart, selLen, now - lastOwnEditAt, now - lastKeyAt, now)
-    }
-
     // 宿主最近一次报告的选区，startInput 时取输入框给的初值（可能为 -1，表示不知道）
     private var selStart: Int = 0
     private var selEnd: Int = 0
@@ -97,6 +89,8 @@ class InputSession(
     // 已发给宿主、还没等到光标更新核对的退格（按住退格时会连发）
     private val hostDeletes = HostDeleteTracker()
     private var contextText: String = ""
+    private var contextEpoch = 0L
+    private var expiry: Job? = null
     private var lastNotifiedAscii: Boolean = false
     private var lastNotifiedComposing: Boolean = false
     private var lastAppliedComposition: Composition = Composition()
@@ -105,16 +99,16 @@ class InputSession(
     private var asciiTipsJob: Job? = null
     private val preferenceHistory = mutableListOf<String>()
 
-    private val engineQueue = EngineQueue(scope, { generation }, clock::uptimeMillis, engine::awaitReady)
+    private val engineQueue = EngineQueue(scope, { generation }, engine::awaitReady)
 
     init {
         enqueue { if (syncT9()) onSchemaChanged() }
         scope.launch {
             engine.outOfBand.collect { event ->
-                enqueue {
+                enqueue(sessionScoped = true) {
                     engine.refresh()
                     val t9Changed = syncT9()
-                    applySnapshot(engine.snapshot.value)
+                    if (current != null) applySnapshot(engine.snapshot.value)
                     if (event == OutOfBand.SchemaChanged || t9Changed) {
                         onSchemaChanged()
                     }
@@ -126,26 +120,52 @@ class InputSession(
         }
     }
 
-    override fun startInput(editor: EditorSpec, restarting: Boolean) {
+    private fun resetField() {
         generation += 1
-        if (!restarting) previewText = ""
+        engineQueue.invalidate()
+        expiry?.cancel()
+        expiry = null
+        contextEpoch++
+        asciiTipsJob?.cancel()
+        hostDeletes.clear()
+        previewText = ""
+        contextText = ""
+        composing = ""
+        lastRawInput = ""
+        lastNotifiedComposing = false
+        lastAppliedComposition = Composition()
+        lastOwnEditAt = 0L
+        onRawInput("")
+        onEngineState(lastNotifiedAscii, false)
+        if (viewCreated) {
+            renderer.apply(RenderUpdate.Preedit("", 0))
+            renderer.apply(RenderUpdate.Composition(Composition()))
+            renderer.apply(RenderUpdate.Candidates(emptyList(), 0, true, total = 0))
+        }
+        current = null
+        enqueue(sessionScoped = true) {
+            engine.setContext("")
+            engine.setOption("ai_ctx_reset", true)
+            engine.clearComposition()
+        }
+    }
+
+    override fun startInput(editor: EditorSpec, restarting: Boolean) {
+        resetField()
         current = editor
         selStart = editor.selStart
         selEnd = editor.selEnd
-        hostDeletes.clear()
-        enqueueOption("ai_no_log", editor.isRestricted)
-        diagReset(if (restarting) CtxResetDiag.RESTART else CtxResetDiag.START)
-        enqueueOption("ai_ctx_reset", true)
-        if (restarting) {
-            composing = ""
-            enqueueClearComposition(sessionScoped = true, detail = "restarting")
-        }
+        enqueueOption("ai_no_log", editor.isRestricted, sessionScoped = true)
         refreshContext(editor)
         palette.request(editor, night)
         observer.onStartInput(editor)
     }
 
     override fun startInputView(editor: EditorSpec, restarting: Boolean) {
+        val previous = current
+        if (previous == null || previous.isRestricted != editor.isRestricted ||
+            previous.packageName != editor.packageName || previous.fieldId != editor.fieldId
+        ) startInput(editor, restarting)
         if (!viewCreated) {
             viewCreated = true
             renderer.create()
@@ -171,6 +191,7 @@ class InputSession(
         composingStart: Int,
         composingEnd: Int,
     ) {
+        if (current == null || current?.isRestricted == true) return
         selectionIndex += 1
         val now = clock.uptimeMillis()
         val jumped = SuzuAppContext.cursorJumped(oldStart, newStart, now - lastOwnEditAt)
@@ -186,14 +207,9 @@ class InputSession(
         selStart = newStart
         selEnd = newEnd
         if (contextStale) {
-            val reason = when {
-                deleteCheck == HostDeleteTracker.Result.MISMATCH -> CtxResetDiag.DELETE_MISMATCH
-                jumped && newStart == 0 -> CtxResetDiag.JUMP_TO_ZERO
-                jumped -> CtxResetDiag.JUMP
-                else -> CtxResetDiag.SELECTION
-            }
-            diagReset(reason, newStart - oldStart, newEnd - newStart)
-            enqueueOption("ai_ctx_reset", true)
+            contextText = ""
+            enqueueContext("")
+            enqueueOption("ai_ctx_reset", true, sessionScoped = true)
         }
         val hasComposition = composingStart != composingEnd
         observer.onSelection(newStart, newEnd, hasComposition, jumped)
@@ -221,12 +237,12 @@ class InputSession(
                 }
             }
         } else {
-            enqueueClearComposition(sessionScoped = false, detail = "cursorOutsideComposing")
+            enqueueClearComposition(sessionScoped = true, detail = "cursorOutsideComposing")
         }
     }
 
     override fun onKey(command: KeyCommand) {
-        lastKeyAt = clock.uptimeMillis()
+        if (current == null) return
         if (command !is KeyCommand.Voice) {
             endPreview()   // 预览的文字留下，不被接着打的字换掉
             observer.onKey()
@@ -320,14 +336,6 @@ class InputSession(
                     }
                 }
             }
-            KeyCommand.PasteClipboard -> {
-                enqueueKey {
-                    val text = host.clipboardText()
-                    if (!text.isNullOrEmpty() && current != null) {
-                        commitTextToHost(text)
-                    }
-                }
-            }
             KeyCommand.InsertDateTime -> {
                 enqueueKey {
                     val text = host.formattedNow()
@@ -366,7 +374,7 @@ class InputSession(
     }
 
     fun selectCandidate(index: Int) {
-        enqueue {
+        enqueue(sessionScoped = true) {
             val result = engine.selectCandidate(index)
             applyEngineOutput(result.commits)
         }
@@ -374,7 +382,7 @@ class InputSession(
 
     /** [position] 是编码栏显示的文字里的位置 */
     fun moveCompositionCursor(position: Int) {
-        enqueue {
+        enqueue(sessionScoped = true) {
             engine.moveCursor(PreeditCaret.raw(lastAppliedComposition.text, position, engine.snapshot.value.rawInput.length))
             applyEngineOutput()
         }
@@ -405,7 +413,7 @@ class InputSession(
 
     private inline fun replaceHostText(replace: () -> Boolean): Boolean {
         val active = current ?: return false
-        if (!replace()) return false
+        if (active.isRestricted || !replace()) return false
         lastOwnEditAt = clock.uptimeMillis()
         refreshContext(active)
         return true
@@ -477,6 +485,7 @@ class InputSession(
     }
 
     fun previewComposing(text: String) {
+        if (current?.isRestricted != false) return
         if (current == null || composing.isNotEmpty() || lastNotifiedComposing || (text.isEmpty() && previewText.isEmpty())) return
         lastOwnEditAt = clock.uptimeMillis()
         previewText = text
@@ -493,6 +502,7 @@ class InputSession(
 
     /** 预览的文字定下来，换成 [text]；没有预览时直接上屏 */
     fun commitPreview(text: String) {
+        if (current?.isRestricted != false) return
         if (previewText.isEmpty()) commitText(text) else commitTextToHost(text)
     }
 
@@ -509,7 +519,7 @@ class InputSession(
             editor.finishComposing()
             composing = ""
         }
-        enqueueClearComposition(sessionScoped = false, detail = "finishInputView")
+        resetField()
         if (viewAttached) {
             viewAttached = false
             renderer.detach()
@@ -518,21 +528,19 @@ class InputSession(
     }
 
     override fun finishInput() {
-        generation += 1
+        if (current != null) finishInputView()
         palette.cancel()
-        previewText = ""
-        current = null
     }
 
     override fun commitComposition() {
-        enqueue {
+        enqueue(sessionScoped = true) {
             val result = engine.commitComposition()
             applyEngineOutput(result.commits)
         }
     }
 
     fun clearComposition() {
-        enqueueClearComposition(sessionScoped = false, detail = "clearComposition")
+        enqueueClearComposition(sessionScoped = true, detail = "clearComposition")
     }
 
     override fun setAsciiMode(on: Boolean) {
@@ -540,7 +548,7 @@ class InputSession(
     }
 
     override fun toggleAscii() {
-        enqueue {
+        enqueue(sessionScoped = true) {
             val before = engine.snapshot.value
             val nextAscii = !before.asciiMode
             var pending = before.rawInput.ifEmpty { before.preedit }.ifEmpty { before.composition.text }
@@ -605,7 +613,7 @@ class InputSession(
     }
 
     override fun pickT9(option: String) {
-        enqueue {
+        enqueue(sessionScoped = true) {
             // 在引擎队列里取输入码：主线程上的状态可能还没跟上刚按的键。部分选词后不改写（会丢掉选好的字，拼音栏此时也是空的）
             val snap = engine.snapshot.value
             if (T9.partial(snap.rawInput, snap.composition.text) != null) return@enqueue
@@ -694,6 +702,7 @@ class InputSession(
     }
 
     private fun commitTextToHost(text: String) {
+        if (current == null) return
         if (composing.isNotEmpty() && composing == text) {
             editor.finishComposing()
         } else {
@@ -702,10 +711,10 @@ class InputSession(
         composing = ""
         previewText = ""
         lastOwnEditAt = clock.uptimeMillis()
-        onCommitted(text)
-        observer.onCommitted(text)
         val active = current ?: return
         if (!active.isRestricted) {
+            onCommitted(text)
+            observer.onCommitted(text)
             contextText = (contextText + text).takeLast(MAX_CONTEXT_CHARS)
             val updatedContext = contextText
             enqueueContext(updatedContext)
@@ -722,8 +731,24 @@ class InputSession(
     }
 
     private fun enqueueContext(text: String) {
-        enqueue {
-            if (engine.setContext(text)) engine.setOption("ai_ctx_prepare", true)
+        // Queued jobs capture only the epoch. Never retain a previous field's text in the queue.
+        val epoch = ++contextEpoch
+        expiry?.cancel()
+        expiry = if (current?.isRestricted == false) scope.launch {
+            delay(CONTEXT_TTL_MS)
+            if (epoch != contextEpoch) return@launch
+            contextEpoch++
+            contextText = ""
+            hostDeletes.clear()
+            observer.onContextExpired()
+            enqueue(sessionScoped = true) {
+                engine.setContext("")
+                engine.setOption("ai_ctx_reset", true)
+            }
+        } else null
+        contextText = text
+        enqueue(sessionScoped = true) {
+            if (epoch == contextEpoch && engine.setContext(contextText)) engine.setOption("ai_ctx_prepare", true)
         }
     }
 
@@ -764,8 +789,9 @@ class InputSession(
      */
     private fun noteHostDelete() {
         if (!hostDeletes.noteDelete(generation, selStart, selEnd, contextText, clock.uptimeMillis())) {
-            diagReset(CtxResetDiag.DELETE_UNKNOWN)
-            enqueueOption("ai_ctx_reset", true)
+            contextText = ""
+            enqueueContext("")
+            enqueueOption("ai_ctx_reset", true, sessionScoped = true)
         }
     }
 
@@ -791,6 +817,7 @@ class InputSession(
 
     companion object {
         private const val MAX_CONTEXT_CHARS = 160
+        private const val CONTEXT_TTL_MS = 30_000L
         private const val ASCII_TIPS_DURATION_MS = 1000L
         const val PREF_COLOR_MODE = "color_mode"
         const val PREF_FOLLOW_EDITOR_COLORS = "follow_editor_colors"

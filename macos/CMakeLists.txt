@@ -79,6 +79,7 @@ set(SUZU_SHARED_SOURCES
   Shared/Sources/AppUpdater.swift
   Shared/Sources/ReleaseMirror.swift
   Shared/Sources/NetworkRoutes.swift
+  Shared/Sources/NetworkAccess.swift
   Shared/Sources/MacInputFeatures.swift
   Shared/Sources/VoiceFiles.swift
   Shared/Sources/UserDictControlIPC.swift
@@ -106,7 +107,6 @@ set(SUZU_FRONTEND_SOURCES
   SuzuInput/Sources/Core/SuzuCoreApi.c
   SuzuInput/Sources/Input/RimeKey.swift
   SuzuInput/Sources/Input/InlineComposition.swift
-  SuzuInput/Sources/Input/InlineDiag.swift
   SuzuInput/Sources/Input/HostContextReader.swift
   SuzuInput/Sources/Input/HostTextEstimate.swift
   SuzuInput/Sources/Input/SuzuInputController.swift
@@ -139,7 +139,6 @@ set(SUZU_OFFLINE_SOURCES
   SuzuSettings/Sources/Sync/RemoteHTTP.swift
   SuzuSettings/Sources/Sync/RemoteService.swift
   SuzuSettings/Sources/Sync/OfflineCore.swift
-  SuzuSettings/Sources/Sync/OfflineOffer.swift
   SuzuSettings/Sources/Sync/OfflineState.swift
   SuzuSettings/Sources/Sync/OfflineTransport.swift
   SuzuSettings/Sources/Sync/OfflineStore.swift)
@@ -548,7 +547,6 @@ if(SUZU_MAC_FRONTEND_TESTS)
     SuzuInput/Sources/Input/PanelAnchor.swift
     SuzuInput/Sources/Input/RefusedKey.swift
     SuzuInput/Sources/Input/InlineComposition.swift
-  SuzuInput/Sources/Input/InlineDiag.swift
     SuzuInput/Sources/Input/HostTextEstimate.swift
     SuzuInput/Sources/Input/CaretTracker.swift
     SuzuInput/Sources/Voice/VoiceTrigger.swift
@@ -600,6 +598,7 @@ if(SUZU_MAC_FRONTEND_TESTS)
     SuzuInput/Sources/App/OfflineHost.swift
     SuzuSettings/Sources/Settings/AppToast.swift
     SuzuSettings/Sources/Settings/PageFont.swift
+    Shared/Sources/NetworkAccess.swift
     Shared/Sources/UserDictControlIPC.swift
     Shared/Sources/OfflineAuto.swift
     ${SUZU_OFFLINE_SOURCES})
@@ -609,6 +608,7 @@ if(SUZU_MAC_FRONTEND_TESTS)
     BUILD_WITH_INSTALL_RPATH ON
     INSTALL_RPATH "@executable_path/Suzu.app/Contents/Frameworks")
   target_compile_options(SuzuOfflineChecks PRIVATE
+    "$<$<COMPILE_LANGUAGE:Swift>:-DSUZU_OFFLINE_CHECKS>"
     "-target" "${_swift_target}"
     "$<$<COMPILE_LANGUAGE:Swift>:-import-objc-header>"
     "$<$<COMPILE_LANGUAGE:Swift>:${_settings_bridging_header}>")

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nv_network">允许外网下载与链接</string>
+    <string name="nv_network_summary">允许只读获取名录、词库和模型，从 atYuguo/suzu-ime 检查更新，以及手动打开网页。蓝牙和 WebDAV 在同步页单独控制。</string>
+    <string name="nv_network_disabled">已关闭外网下载与链接，可在设置首页开启。</string>
+    <string name="nv_model_title">允许本次模型下载？</string>
+    <string name="nv_model_notice">%1$s\n\n本次下载需要联网，可能访问 Hugging Face、其镜像和 Suzu 资源镜像。服务方可见你的 IP 地址和请求的文件。仅授权本次模型下载，完成、失败或取消后自动失效，不更改联网设置。</string>
+    <string name="nv_model_once">仅允许这次</string>
+    <string name="nv_webdav">允许 WebDAV 同步</string>
+    <string name="nv_webdav_summary">可独立于外网下载开关连接你指定的 HTTPS 服务。同步内容端到端加密，服务器可见登录信息和传输元数据。自动同步另行开启。</string>
+    <string name="nv_bluetooth">允许蓝牙同步</string>
+    <string name="nv_bluetooth_summary">仅在此页打开时发现和连接设备，附近设备可能看到本机名称。只与可信设备配对。此开关独立于外网下载。</string>
+    <string name="nv_privacy">隐私</string>
+    <string name="nv_erase">删除旧版剪贴板记录</string>
+    <string name="nv_erase_summary">仅清理旧版应用保存的历史、固定项和收藏。</string>
+    <string name="nv_erase_warning">将永久删除本应用旧版保存的剪贴板历史、固定项和收藏，无法撤销。不会访问或清空系统剪贴板。</string>
+    <string name="nv_erase_confirm">永久删除</string>
+    <string name="nv_erased">旧版历史已清理。</string>
+    <string name="nv_erase_failed">部分历史未能删除。</string>
+    <string name="nv_export_notice">这是未加密的 ZIP 文件，可能包含已学词汇、最近用词、个人映射和设置。请仅保存到可信的本机存储，避免公开分享。</string>
+    <string name="nv_local_file">请选择本机存储中的文件。</string>
+</resources>

@@ -121,12 +121,10 @@ internal data class OfflineOutcome(
 /** 保存前检查的结果 */
 internal data class OfflineProbe(
     val error: String,
-    val step: String,
-    val leftOver: Boolean,
     val spaces: Int,
 )
 
-/** 粘贴来的内容：整段加入信息，或只有同步码（这时前三项为空） */
+/** 用户输入的内容：整段加入信息，或只有同步码（这时前三项为空） */
 internal data class OfflineInvite(
     val service: String,
     val address: String,
@@ -134,7 +132,7 @@ internal data class OfflineInvite(
     val code: String,
 ) {
     companion object {
-        /** 抄错或没复制完整时返回 null */
+        /** 抄错或输入不完整时返回 null */
         fun parse(json: String): OfflineInvite? =
             runCatching { JSONObject(json) }.getOrNull()?.let {
                 OfflineInvite(it.optString("service"), it.optString("address"), it.optString("account"), it.optString("code"))
@@ -145,42 +143,32 @@ internal data class OfflineInvite(
 /** 用户填的服务设置，还没有保存 */
 internal data class OfflineDraft(
     val service: String = "",
-    /** 不含端口。粘贴整段网址时，界面会把端口拆到 [port] */
+    /** 不含端口。输入完整网址时，界面会把端口拆到 [port] */
     val server: String = "",
     val port: String = "",
     val account: String = "",
     /** 只改别的时可以留空，沿用已存的 */
     val password: String = "",
-    val allowsHttp: Boolean = false,
 ) {
     val address: String get() = RemoteAddress.join(server, port)
 
     fun at(address: String): OfflineDraft = RemoteAddress.split(address).let { copy(server = it.server, port = it.port) }
 
     val remote: RemoteService
-        get() = RemoteService(service, RemoteAddress.normalize(address)?.toString() ?: address, account.trim(), allowsHttp && usesHttp)
+        get() = RemoteService(service, RemoteAddress.normalize(address)?.toString() ?: address, account.trim())
 
-    val usesHttp: Boolean get() = RemoteAddress.normalize(address)?.isHttps == false
+    enum class Field { SERVER, PORT, ACCOUNT, PASSWORD }
 
-    /** 只有内网才显示 http 开关。没写协议时也显示，可能只有 http 能连上 */
-    val offersHttp: Boolean
-        get() = (usesHttp || !server.contains("://")) && RemoteAddress.mayUseHttp(RemoteAddress.normalize(address)?.host.orEmpty())
-
-    enum class Field { SERVER, PORT, ACCOUNT, PASSWORD, HTTP }
-
-    /** 联网之前就看得出的问题：哪一栏、怎么说。beforeFinding：地址还没找过，先不管用的是 http 还是 https */
     fun problem(
         hasPassword: Boolean,
-        beforeFinding: Boolean = false,
     ): Pair<Field, Int>? =
         when {
+            server.trim().startsWith("http://", ignoreCase = true) -> Field.SERVER to R.string.suzu_webdav_https_only
             RemoteAddress.check(server, port) == RemoteAddress.Problem.EMPTY -> Field.SERVER to R.string.suzu_webdav_need_address
             RemoteAddress.check(server, port) == RemoteAddress.Problem.PORT -> Field.PORT to R.string.suzu_webdav_bad_port
             RemoteAddress.check(server, port) == RemoteAddress.Problem.SERVER -> Field.SERVER to R.string.suzu_webdav_bad_address
-            usesHttp && !offersHttp -> Field.SERVER to R.string.suzu_webdav_https_only
             account.isBlank() -> Field.ACCOUNT to R.string.suzu_webdav_need_account
             password.isEmpty() && !hasPassword -> Field.PASSWORD to R.string.suzu_webdav_need_password
-            usesHttp && !allowsHttp && !beforeFinding -> Field.HTTP to R.string.suzu_webdav_allow_http_first
             else -> null
         }
 }
@@ -269,12 +257,7 @@ internal class OfflineText(
         return s(id)
     }
 
-    fun probe(p: OfflineProbe): String =
-        when {
-            p.step == "list" || p.error !in setOf("other", "forbidden") -> reason(p.error)
-            p.step == "write" -> s(R.string.suzu_webdav_cannot_write)
-            else -> s(R.string.suzu_webdav_cannot_read)
-        }
+    fun probe(p: OfflineProbe): String = reason(p.error)
 
     /** 删掉这些设备的文件会失去什么。本机关掉的类别和读不了的内容都没有合并过 */
     fun loss(devices: List<OfflineState.Device>): String =

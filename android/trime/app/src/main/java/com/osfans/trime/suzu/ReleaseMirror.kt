@@ -15,20 +15,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import java.net.HttpURLConnection
-import java.net.URL
 
-/**
- * Cloudflare R2 上的下载镜像（download.suzu-ime.com）。GitHub 连不上时，检查更新和下载 APK 改走这里。
- * 镜像由仓库的 Sync Release Mirror 工作流维护：四个安装包都对过 GitHub 发布的 SHA-256，才更新 latest.json。
- */
+/** 仅用于资源目录、词库与模型。安装包只从指定 GitHub 仓库下载。 */
 object ReleaseMirror {
     const val BASE = "https://download.suzu-ime.com/"
-    private const val MANIFEST = BASE + "latest.json"
-    private val VERSION = Regex("v\\d+\\.\\d+\\.\\d+")
     private val SHA = Regex("[0-9a-f]{64}")
 
     /** 第二个镜像：腾讯云 EdgeOne 全球加速，回源到同一个 R2，内容相同。Cloudflare 那条线不通时再试它 */
@@ -114,54 +104,4 @@ object ReleaseMirror {
 
     /** 词库与模型目录的镜像，内容与仓库 main 分支上的相同 */
     fun catalogUrls(name: String) = alternates("${BASE}catalog/$name")
-
-    /** 清单里本机该下的 APK。文件名必须由版本号按命名规则拼出，哈希必须是 64 位十六进制；更新说明取清单里的（旧清单没有时为空） */
-    fun parse(json: String, i8mm: Boolean): AppUpdater.Release? =
-        runCatching {
-            val root = Json.parseToJsonElement(json).jsonObject
-            val tagVersion = root["version"]?.jsonPrimitive?.content?.takeIf { VERSION.matches(it) } ?: return null
-            val version = tagVersion.drop(1)
-            val file = root["files"]?.jsonObject?.get(if (i8mm) "mirror-android-i8mm" else "mirror-android")?.jsonObject
-                ?: return null
-            val name = "suzu-android-v$version-arm64${if (i8mm) "-i8mm" else ""}.apk"
-            if (file["name"]?.jsonPrimitive?.content != name) return null
-            val sha = file["sha256"]?.jsonPrimitive?.content?.lowercase()
-                ?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } } ?: return null
-            val notes = runCatching { root["notes"]?.jsonPrimitive?.content }.getOrNull().orEmpty()
-            AppUpdater.Release(version, notes, "${AppUpdater.RELEASES_PAGE}/tag/Suzu-ime-v$version", RemoteFile(name, BASE + name, sha, 0L))
-        }.getOrNull()
-
-    /** 读镜像清单，再用 HEAD 取 APK 大小（进度条要用）；读不到返回 null */
-    fun fetch(i8mm: Boolean): AppUpdater.Release? {
-        val release = alternates(MANIFEST).firstNotNullOfOrNull(::get)?.let { parse(it, i8mm) } ?: return null
-        return AppUpdater.Release(release.version, release.notes, release.page, release.apk.copy(size = headSize(release.apk.url)))
-    }
-
-    private fun open(url: String) =
-        (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15_000
-            readTimeout = 15_000
-            useCaches = false
-            setRequestProperty("User-Agent", "Suzu-Android")
-        }
-
-    private fun get(url: String): String? =
-        runCatching {
-            val conn = open(url)
-            try {
-                if (conn.responseCode != HttpURLConnection.HTTP_OK) null else conn.inputStream.bufferedReader().use { it.readText().take(262144) }
-            } finally {
-                conn.disconnect()
-            }
-        }.getOrNull()
-
-    private fun headSize(url: String): Long =
-        runCatching {
-            val conn = open(url).apply { requestMethod = "HEAD" }
-            try {
-                if (conn.responseCode == HttpURLConnection.HTTP_OK) conn.contentLengthLong.coerceAtLeast(0L) else 0L
-            } finally {
-                conn.disconnect()
-            }
-        }.getOrDefault(0L)
 }

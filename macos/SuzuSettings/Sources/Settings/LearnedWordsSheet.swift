@@ -29,7 +29,7 @@ struct LearnedWordsSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             // 顶部标题 + 胶囊搜索框
             HStack(alignment: .center, spacing: 10) {
-                Text("已学习词汇")
+                Text("已学习的动态短语")
                     .font(.pageTitle3.weight(.semibold))
                 Text(filter.sameWords(LearnedFilter()) ? "\(store.allTotal) 条" : "\(store.total) / \(store.allTotal) 条")
                     .font(.pageCaption.weight(.medium))
@@ -71,13 +71,13 @@ struct LearnedWordsSheet: View {
             if !filter.query.isEmpty { try? await Task.sleep(for: .milliseconds(180)) }
             if !Task.isCancelled { store.load(filter) }
         }
-        .confirmationDialog("清空全部已学习词汇？", isPresented: $clearing) {
+        .confirmationDialog("清空动态短语库？", isPresented: $clearing) {
             Button("清空", role: .destructive) {
                 store.clear()
                 selecting = false
             }
         } message: {
-            Text("学习记录也会一并清空，无法恢复，之后会重新学习。候选映射不受影响。")
+            Text("仅清空动态短语和对应学习记录，无法恢复。基础用户词库、候选映射和其他个人习惯会保留。")
         }
         .confirmationDialog("删除选中的 \(store.selectedCount) 条词汇？", isPresented: $deleting) {
             Button("删除", role: .destructive) {
@@ -419,11 +419,6 @@ struct LearnedWordsSheet: View {
             }
         }
         .contextMenu {
-            Button("复制词汇") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(word.text, forType: .string)
-            }
-            Divider()
             Button("删除", role: .destructive) { store.remove(word) }
                 .disabled(store.busy)
         }

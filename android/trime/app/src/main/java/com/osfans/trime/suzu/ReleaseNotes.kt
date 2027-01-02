@@ -9,11 +9,9 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.SpannableStringBuilder
 import android.text.Spanned
-import android.text.method.LinkMovementMethod
 import android.text.style.BackgroundColorSpan
 import android.text.style.StyleSpan
 import android.text.style.TypefaceSpan
-import android.text.style.URLSpan
 import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup
@@ -29,7 +27,7 @@ import com.osfans.trime.ui.common.themeColor
 /**
  * 更新说明（GitHub Release 的 Markdown）。与 macOS 设置的 ReleaseNotes.swift 同一套块结构与截断规则：
  * 只处理发布说明实际用到的标题、段落、列表、引用、分隔线、表格、代码块和图片；行内处理粗体、斜体、代码与链接。
- * 图片只加载 GitHub 上的 https 图片，其余 HTML 标签去掉、不执行（见 ReleaseNotesImages.kt），不用 WebView。
+ * 图片只显示说明，不加载外链，其余 HTML 标签去掉、不执行（见 ReleaseNotesImages.kt），不用 WebView。
  */
 object ReleaseNotes {
     sealed interface Block {
@@ -201,9 +199,6 @@ object ReleaseNotes {
                 sb.setSpan(TypefaceSpan("monospace"), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 sb.setSpan(BackgroundColorSpan(context.themeColor(MR.attr.colorSurfaceContainerHighest)), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
-            if (p.link != null && (p.link.startsWith("https://") || p.link.startsWith("http://"))) {
-                sb.setSpan(URLSpan(p.link), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            }
         }
         return sb
     }
@@ -242,8 +237,6 @@ object ReleaseNotes {
             setLineSpacing(0f, 1.15f)
             if (bold) setTypeface(typeface, Typeface.BOLD)
             setTextColor(context.themeColor(if (secondary) MR.attr.colorOnSurfaceVariant else MR.attr.colorOnSurface))
-            setTextIsSelectable(true)
-            movementMethod = LinkMovementMethod.getInstance()
             linksClickable = true
         }
 
@@ -272,7 +265,7 @@ object ReleaseNotes {
             setPadding(context.dp(10), context.dp(8), context.dp(10), context.dp(8))
             background = rounded(context, MR.attr.colorSurfaceContainerHighest)
         }
-        is Block.Image -> ReleaseNotesImage.view(context, b)
+        is Block.Image -> text(context, b.alt, 14f, secondary = true)
         Block.Rule -> View(context).apply {
             setBackgroundColor(context.themeColor(MR.attr.colorOutlineVariant))
             minimumHeight = 1
@@ -372,6 +365,6 @@ Suzu 1.8.0 迎来新一轮 AI 推理性能优化，在降低输入延迟的同�
 | macOS | v0.5.0（预览版） | PKG（Apple Silicon） |
 | Windows | v0.4.0（预览版） | EXE（x64） |
 
-系统要求、版本选择及安装方法请参阅 [README](https://github.com/1zumiii/suzu-ime#快速开始)。
+系统要求、版本选择及安装方法请参阅 [README](https://github.com/atYuguo/suzu-ime#快速开始)。
 """.trimIndent()
 }

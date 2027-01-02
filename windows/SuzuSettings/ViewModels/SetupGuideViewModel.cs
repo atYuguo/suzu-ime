@@ -73,7 +73,7 @@ public sealed partial class SetupGuideViewModel : ObservableObject
     {
         InputStep => "添加后，按 Win + 空格就能切换到 Suzu。",
         SchemeStep => "之后也可以在设置的“输入功能”页更改。",
-        _ => "模型都在本机运行，不下载也能输入。",
+        _ => "模型在本机运行。点联网下载仅授权本次访问 Hugging Face 或模型镜像，结束后自动收回。",
     };
 
     public string PrimaryButtonText => StepIndex == StepCount - 1 ? "完成" : "继续";
@@ -312,6 +312,14 @@ public sealed partial class SetupGuideViewModel : ObservableObject
     [RelayCommand]
     private Task UsePreset() =>
         Models != null && SelectedPreset is { } p ? Models.UsePresetAsync(p, henosis: UseHenosis) : Task.CompletedTask;
+
+    [RelayCommand]
+    private Task DownloadPreset() => NetworkPolicy.DownloadSetupModelsAsync(UsePreset);
+
+    [RelayCommand]
+    private Task DownloadSingle() => FeaturedModel is { } item
+        ? NetworkPolicy.DownloadSetupModelsAsync(() => item.DownloadCommand.ExecuteAsync(null))
+        : Task.CompletedTask;
 
     [RelayCommand]
     private void CancelDownload() => Models?.CancelLibraryDownloadCommand.Execute(null);

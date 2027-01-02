@@ -79,7 +79,7 @@ TCASE("personal_pairs") {
     CHECK(pp.eff("旧", "词", T) == 0);
     CHECK_EQ(count_lines(file), 6000);
     CHECK(pp.eff("甲6100", "乙", T) > 0 && pp.eff("甲1", "乙", T) == 0);
-    CHECK_EQ(count_lines(d / "recent_pairs.archive.tsv"), 101);
+    CHECK_EQ(count_lines(d / "recent_pairs.archive.tsv"), -1);
 
     // 纠错记忆
     pp.reset_all();
@@ -155,7 +155,12 @@ TCASE("recent_words") {
     CHECK(!ru.filter("Tianqi", buf, {}, h, order));
     CHECK(ru.filter("tian'qi", buf, {}, h, order));
 
-    // 归档：3500 条里挤出最旧的 500 条
+    // 72 小时是保存上限，读取历史时即清理旧记录，不另存归档。
+    offset += 80 * 3600;
+    rw.init((d / "recent_words.tsv").string(), cfg, &pp);
+    CHECK_EQ(count_lines(d / "recent_words.tsv"), 0);
+    offset = 0;
+    // 3500 条里挤出最旧的 500 条
     std::remove((d / "recent_words.archive.tsv").string().c_str());
     {
         std::string s;
@@ -165,7 +170,7 @@ TCASE("recent_words") {
     RecentWords rw3;
     rw3.init((d / "recent_words.tsv").string(), cfg, &pp);
     CHECK_EQ(count_lines(d / "recent_words.tsv"), 3000);
-    CHECK_EQ(count_lines(d / "recent_words.archive.tsv"), 500);
+    CHECK_EQ(count_lines(d / "recent_words.archive.tsv"), -1);
     CHECK(t::slurp(d / "recent_words.tsv").rfind(std::to_string(T - 3600 + 501) + "\t词501\n", 0) == 0);
 
     // 纠错记忆让所选词排到靠前位置

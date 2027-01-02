@@ -77,9 +77,15 @@ class KeyboardCore(
         controller.onPreferenceChanged(key)
     }
 
-    override fun finishInputView() = session.finishInputView()
+    override fun finishInputView() {
+        controller.closePanel()
+        session.finishInputView()
+    }
 
-    override fun finishInput() = session.finishInput()
+    override fun finishInput() {
+        controller.closePanel()
+        session.finishInput()
+    }
 
     companion object {
         fun create(

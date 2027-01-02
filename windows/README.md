@@ -2,6 +2,8 @@
 
 本目录包含 Suzu for Windows 原生输入法。
 
+NV-Hardened 的网络权限在设置的“高级与诊断”中。默认关闭外网、蓝牙及 WebDAV。详见[加固版说明](../docs/NV-Hardened.md)。
+
 ## 组件总览
 
 | 目录 | 产物 | 说明 |

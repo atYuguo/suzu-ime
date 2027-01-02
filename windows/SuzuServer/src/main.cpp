@@ -4,7 +4,6 @@
 #include <windows.h>
 #include <algorithm>
 #include <mutex>
-#include <unordered_map>
 #include <shellapi.h>
 #include <psapi.h>
 
@@ -50,6 +49,16 @@ namespace {
 using namespace suzu::win::protocol;
 using namespace suzu::win::transport;
 using namespace suzu::win::server;
+
+// The input pipe may wait indefinitely for the next frame. Erase context
+// copies at the end of this request, including early returns and decode errors.
+template<class Buffer>
+struct WipeOnExit {
+  Buffer& buffer;
+  ~WipeOnExit() {
+    if (!buffer.empty()) SecureZeroMemory(buffer.data(), buffer.size() * sizeof(typename Buffer::value_type));
+  }
+};
 
 PipeServer* g_input_server = nullptr;
 PipeServer* g_control_server = nullptr;
@@ -149,26 +158,6 @@ ErrorCode EncodeSnapshotFor(uint64_t client_caps, SnapshotResponse& snap,
   return EncodeSnapshotResponse(snap, out_payload);
 }
 
-// 记下每个软件正在用的输入法 DLL 版本（TIP 在握手的 client_name 里报来）。软件每次获得焦点都会重连，
-// 同一进程的版本没变就不重复记。
-void LogTipVersion(uint32_t pid, const std::string& app, const std::string& client) {
-  static std::mutex mutex;
-  static std::unordered_map<uint32_t, std::string> seen;
-  {
-    std::lock_guard<std::mutex> lock(mutex);
-    if (seen.size() > 1024) seen.clear();  // 进程号会一直换新的，不无限攒着
-    std::string& last = seen[pid];
-    if (last == client) return;
-    last = client;
-  }
-  auto clean = [](std::string s) {
-    s.resize((std::min)(s.size(), size_t{200}));
-    for (char& c : s) if (static_cast<unsigned char>(c) < 0x20) c = ' ';
-    return s;
-  };
-  ServerLog("tip pid=%u app=%s %s", pid, clean(app).c_str(), clean(client).c_str());
-}
-
 void HandleConnection(PipeConnection& conn,
                       ChannelKind allowed_channel,
                       CoreQueue& core_queue,
@@ -180,7 +169,6 @@ void HandleConnection(PipeConnection& conn,
                       InputMenuService* menu_service = nullptr) {
   bool handshake_done = false;
   uint64_t client_caps = kCapNone;  // 握手协商出的能力
-  std::string client_name;
   std::unordered_set<uint64_t> owned_sessions;
 
   struct VoiceGuard {
@@ -274,9 +262,6 @@ void HandleConnection(PipeConnection& conn,
 
       handshake_done = true;
       client_caps = hello_resp.capabilities;
-      client_name = hello_req.client_name;
-      if (hello_req.client_arch == ClientArch::kX86) client_name += " arch=x86";
-      if (hello_req.client_arch == ClientArch::kX64) client_name += " arch=x64";
       continue;
     }
 
@@ -642,7 +627,6 @@ void HandleConnection(PipeConnection& conn,
         SendError(conn, req_id, ec, "activate failed");
         continue;
       }
-      LogTipVersion(conn.client_pid(), req.app_id, client_name);
       std::vector<uint8_t> out_payload;
       if (EncodeSnapshotFor(client_caps, snap, out_payload) != ErrorCode::kOk) {
         SendError(conn, req_id, ErrorCode::kInternalError,
@@ -800,6 +784,8 @@ void HandleConnection(PipeConnection& conn,
 
     if (mtype == MessageType::kSetHostContextRequest) {
       SetHostContextRequest req;
+      WipeOnExit<decltype(frame.payload)> clear_frame{frame.payload};
+      WipeOnExit<decltype(req.text_before_cursor)> clear_context{req.text_before_cursor};
       if (DecodeSetHostContextRequest(frame.payload, req) != ErrorCode::kOk) {
         SendError(conn, req_id, ErrorCode::kMalformedPayload,
                   "invalid set_host_context payload");
@@ -830,6 +816,8 @@ void HandleConnection(PipeConnection& conn,
 
     if (mtype == MessageType::kCursorSwapRequest) {
       CursorSwapRequest req;
+      WipeOnExit<decltype(frame.payload)> clear_frame{frame.payload};
+      WipeOnExit<decltype(req.text)> clear_context{req.text};
       if (DecodeCursorSwapRequest(frame.payload, req) != ErrorCode::kOk) {
         SendError(conn, req_id, ErrorCode::kMalformedPayload,
                   "invalid cursor_swap payload");
@@ -837,6 +825,7 @@ void HandleConnection(PipeConnection& conn,
       }
       // 不经 CoreQueue：它可能算几百毫秒，不能挡住按键。这条连接只给光标换词用。
       CursorSwapResponse resp;
+      WipeOnExit<decltype(resp.lines)> clear_lines{resp.lines};
       const ErrorCode ec = core_bridge.CursorSwap(
           req.text, static_cast<int32_t>(req.cursor), resp.lines);
       if (ec != ErrorCode::kOk) {
@@ -844,6 +833,7 @@ void HandleConnection(PipeConnection& conn,
         continue;
       }
       std::vector<uint8_t> out_payload;
+      WipeOnExit<decltype(out_payload)> clear_output{out_payload};
       if (EncodeCursorSwapResponse(resp, out_payload) != ErrorCode::kOk) {
         SendError(conn, req_id, ErrorCode::kInternalError,
                   "cursor_swap encode failed");
@@ -1236,7 +1226,7 @@ int RunServerMain(int argc, wchar_t** argv) {
         }));
     // 低频更新提醒：只由持有用户数据的实例做，另一个登录会话的只读实例不重复提醒
     if (is_writer) {
-      update_timer.Start(settings_exe, dirs.state + L"\\update_state.json",
+      update_timer.Start(settings_exe, dirs.state + L"\\update_state.nv.json",
                          [&tray_icon](const std::wstring& version) {
                            tray_icon.ShowNotification(
                                L"Suzu 有新版本 " + version,

@@ -12,6 +12,7 @@
 
 #include "addons/addon_util.h"
 #include "addons/cold_word_drop.h"
+#include "logic/privacy_limits.h"
 #include "logic/recent_words.h"
 #include "logic/rerank_filter.h"
 #include "logic/rerank_processor.h"
@@ -271,6 +272,19 @@ struct PipelineSession::Impl final : input::Extension {
         const auto it = options.find(n);
         return it != options.end() && it->second;
     }
+    void clear_transient() {
+        history.clear();
+        choice = {};
+        picked = {};
+        // 允许尚未送达的回执完成学习，已确认的撤销记录只在原输入框有效。
+        for (auto it = commits.begin(); it != commits.end();)
+            if (it->second.acknowledged) it = commits.erase(it);
+            else ++it;
+    }
+    void clear_context() {
+        clear_transient();
+        if (proc) proc->clear_context();
+    }
     Output change_option(const std::string & n, bool v) {
         const bool changed = option(n) != v;
         Output o = session.view();
@@ -280,7 +294,9 @@ struct PipelineSession::Impl final : input::Extension {
             if (changed) o = settle(session.set_switches(w));
         } else {
             options[n] = v;
-            if (n == "ai_no_log") session.set_learning(!v);
+            if (n == "ai_no_log") session.set_learning(!v && learn_words);
+            if ((n == "ai_ctx_reset" && v) || (changed && (n == "ai_no_log" || (n == "ai_rerank" && !v))))
+                clear_transient();
             if (n == "ai_ctx_reset" && v) session.host_edit(input::HostEdit::Other);
         }
         if (changed) guarded([&] {
@@ -302,6 +318,10 @@ struct PipelineSession::Impl final : input::Extension {
         if (tools_ver && *tools_ver == ver) return;
         tools_ver = ver;
         overlay.over = std::make_unique<logic::OverlayConfigReader>(*env.config, sh.overrides.snapshot());
+        // 同一开关控制自动写入基础和动态词库。禁学不影响已有词典查词。
+        learn_words = overlay.get_bool("suzu_personal/phrases").value_or(true);
+        core.use_phrases(learn_words);
+        session.set_learning(learn_words && !option("ai_no_log"));
         read_hotkeys();
         ToolRules rules = read_tool_rules(overlay);
         core.set_rules(std::move(rules.recognizer), rules.aux_key);
@@ -485,6 +505,7 @@ struct PipelineSession::Impl final : input::Extension {
         logic::RerankProcessor::Learned picked;
         bool no_log, pairs_off, recent_off;
         logic::RecentWords::Undo recent = {};
+        bool acknowledged = false;
     };
     void picking(size_t index, const Candidate &) override {
         picked = index < shown.size() ? shown[index] : Entry{};
@@ -499,6 +520,7 @@ struct PipelineSession::Impl final : input::Extension {
     }
 
     void record(const std::string & text, const std::string & type) {
+        if (option("ai_no_log")) return;
         if (!history.empty() && history.back().type == type && type != "thru") history.back().text += text;
         else history.push_back({text, type});
         if (history.size() > kHistory) history.erase(history.begin());
@@ -510,6 +532,7 @@ struct PipelineSession::Impl final : input::Extension {
         });
     }
     void committing(const std::vector<Segment> & segments, const std::string & raw) override {
+        if (option("ai_no_log")) { choice = {}; return; }
         bool fresh = true;                       // 不与上一次上屏的同类记录合并
         for (const auto & g : segments) {
             if (fresh) history.push_back({g.text, type_of(g.kind)});
@@ -532,10 +555,11 @@ struct PipelineSession::Impl final : input::Extension {
         notify_commit();
     }
     void learn(logic::CommitRecord r) {          // 能不能学由上屏这一刻决定。受限输入框里的文字不留到回执
-        learned = Learned{std::move(r), std::exchange(choice, {}), option("ai_no_log"), option("suzu_pairs_off"), option("suzu_recent_off")};
+        learned = Learned{std::move(r), std::exchange(choice, {}), option("ai_no_log"), host->get_option("suzu_pairs_off"), host->get_option("suzu_recent_off")};
         if (learned->no_log) learned->rec.text.clear();
     }
     void committed_punct(const std::string & text) override {
+        if (option("ai_no_log")) return;
         record(text, "punct");
         notify_commit();
     }
@@ -553,10 +577,13 @@ struct PipelineSession::Impl final : input::Extension {
     int64_t undo_ms() const override { return proc ? proc->undo_seconds() * 1000 : Extension::undo_ms(); }
     void confirmed(uint64_t id) override {
         const auto it = commits.find(id);
-        if (it == commits.end() || !recent_ok) return;
+        if (it == commits.end() || it->second.acknowledged) return;
         Learned & l = it->second;
+        l.acknowledged = true;
+        const auto rec = std::exchange(l.rec, {});
+        if (!recent_ok) return;
         guarded([&] {
-            l.recent = recent.on_commit(l.rec, l.pairs_off, l.recent_off, l.no_log);
+            l.recent = recent.on_commit(rec, l.pairs_off, l.recent_off, l.no_log);
             if (!l.no_log && option("ai_no_log")) logic::shared().pairs.reset();   // 回执到时已换进受限输入框：词照记，但不能与那边的输入连起来
         });
     }
@@ -652,7 +679,20 @@ struct PipelineSession::Impl final : input::Extension {
         return o;
     }
 
+    void enter() {
+        auto & active = logic::shared().active;
+        const auto now = std::chrono::steady_clock::now();
+        if (active != &state || now >= expires_at) {
+            const bool switching = active || expires_at != std::chrono::steady_clock::time_point{};
+            active = &state;
+            if (switching) clear_context();
+        }
+        expires_at = now + privacy::kContextIdle;
+    }
+    std::chrono::steady_clock::time_point expires_at{};
+    bool learn_words = true;
     Output key(int code, int mods, bool skip_model) {
+        enter();
         refresh_tools();
         if (auto o = hotkey(code, mods)) return settle(std::move(*o));
         logic::KeyInfo k;
@@ -755,21 +795,35 @@ PipelineSession::PipelineSession(input::Core & core, logic::SessionState & state
 }
 PipelineSession::~PipelineSession() {
     const auto lk = lock();
+    if (logic::shared().active == &impl_->state) logic::shared().active = nullptr;
     if (impl_->proc) Impl::guarded([&] { impl_->proc->fini(); });
     if (impl_->state.formula_ctx.owner == impl_->host.get()) impl_->state.formula_ctx.clear();
     impl_.reset();
 }
 Output PipelineSession::key(int code, int mods, bool without_model) { const auto lk = lock(); return impl_->key(code, mods, without_model); }
-Output PipelineSession::select(uint64_t t, int i) { const auto lk = lock(); return impl_->settle(impl_->session.select(t, i)); }
+Output PipelineSession::select(uint64_t t, int i) { const auto lk = lock(); impl_->enter(); impl_->refresh_tools(); return impl_->settle(impl_->session.select(t, i)); }
 Output PipelineSession::highlight(uint64_t t, int i) { const auto lk = lock(); return impl_->session.highlight(t, i); }
 Output PipelineSession::forget(uint64_t t, int i) { const auto lk = lock(); return impl_->session.forget(t, i); }
 Output PipelineSession::act(uint64_t t, int i, const std::string & a) { const auto lk = lock(); return impl_->act(t, i, a); }
 std::vector<std::pair<std::string, std::string>> PipelineSession::list(size_t start, size_t limit) { const auto lk = lock(); return impl_->session.list(start, limit); }
 uint64_t PipelineSession::token_of(size_t index) { const auto lk = lock(); return impl_->session.token_of(index); }
 Output PipelineSession::set_caret(uint32_t pos) { const auto lk = lock(); return impl_->session.set_caret(pos); }
-Output PipelineSession::blur(input::Blur how) { const auto lk = lock(); return impl_->settle(impl_->session.blur(how)); }
+Output PipelineSession::blur(input::Blur how) {
+    const auto lk = lock();
+    Output out = impl_->settle(impl_->session.blur(how));
+    impl_->clear_context();
+    if (logic::shared().active == &impl_->state) logic::shared().active = nullptr;
+    return out;
+}
 Output PipelineSession::refresh(uint64_t id) { const auto lk = lock(); return impl_->session.refresh(id); }
 Output PipelineSession::view() const { const auto lk = lock(); return impl_->session.view(); }
+void PipelineSession::expire_context() {
+    const auto lk = lock();
+    impl_->clear_context();
+    impl_->commits.clear();
+    impl_->expires_at = {};
+    if (logic::shared().active == &impl_->state) logic::shared().active = nullptr;
+}
 void PipelineSession::receipt(uint64_t id, bool ok) { const auto lk = lock(); impl_->session.receipt(id, ok); }
 bool PipelineSession::option(const std::string & n) const {
     const auto lk = lock();

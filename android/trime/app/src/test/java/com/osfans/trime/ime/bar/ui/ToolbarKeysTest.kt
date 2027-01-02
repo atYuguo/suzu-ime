@@ -21,8 +21,8 @@ class ToolbarKeysTest : StringSpec({
     }
 
     "不认识的和重复的跳过，缺的按默认位置补上" {
-        ToolbarKeys.parse("-emoji,unknown,ascii,emoji").map { it.key } shouldBe
-            listOf(ToolbarKey.Emoji, ToolbarKey.Voice, ToolbarKey.Editor, ToolbarKey.Clipboard, ToolbarKey.Ascii, ToolbarKey.Hide)
+        ToolbarKeys.parse("-emoji,clipboard,unknown,ascii,emoji").map { it.key } shouldBe
+            listOf(ToolbarKey.Emoji, ToolbarKey.Voice, ToolbarKey.Editor, ToolbarKey.Ascii, ToolbarKey.Hide)
         ToolbarKeys.parse("-emoji").first { it.key == ToolbarKey.Emoji }.visible shouldBe false
     }
 })

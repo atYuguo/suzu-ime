@@ -13,7 +13,6 @@ import com.osfans.trime.R
 import com.osfans.trime.data.prefs.KeyboardPage
 import com.osfans.trime.ui.main.settings.AdvancedSettingsFragment
 import com.osfans.trime.ui.main.settings.CandidateSettingsFragment
-import com.osfans.trime.ui.main.settings.ClipboardSettingsFragment
 import com.osfans.trime.ui.main.settings.GeneralSettingsFragment
 import com.osfans.trime.ui.main.settings.GestureSettingsFragment
 import com.osfans.trime.ui.main.settings.KeyDisplaySettingsFragment
@@ -104,13 +103,7 @@ sealed class NavigationRoute : Parcelable {
     data object KeyboardShortcuts : NavigationRoute()
 
     @Serializable
-    data object Clipboard : NavigationRoute()
-
-    @Serializable
     data object Advanced : NavigationRoute()
-
-    @Serializable
-    data object Developer : NavigationRoute()
 
     @Serializable
     data object About : NavigationRoute()
@@ -195,14 +188,8 @@ sealed class NavigationRoute : Parcelable {
             fragment<ShortcutSettingsFragment, KeyboardShortcuts> {
                 label = ctx.getString(KeyboardPage.SHORTCUTS.title)
             }
-            fragment<ClipboardSettingsFragment, Clipboard> {
-                label = ctx.getString(R.string.clipboard)
-            }
             fragment<AdvancedSettingsFragment, Advanced> {
                 label = ctx.getString(R.string.advanced)
-            }
-            fragment<DeveloperFragment, Developer> {
-                label = ctx.getString(R.string.developer)
             }
             fragment<AboutFragment, About> {
                 label = ctx.getString(R.string.about)

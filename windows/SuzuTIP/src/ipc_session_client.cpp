@@ -1,6 +1,7 @@
 #include "ipc_session_client.h"
 
 #include "core_identity.h"
+#include "sensitive_buffer.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -241,6 +242,8 @@ uint32_t IpcSessionClient::NextRequestId() {
 
 void IpcSessionClient::Disconnect() {
   DropPending();
+  rebuilt_ = rebuilt_has_snap_ = false;
+  rebuilt_snap_ = {};
   FlushCommitFailure();
   if (pipe_.IsConnected() && session_id_ != 0) {
     std::vector<uint8_t> payload;
@@ -790,7 +793,7 @@ int32_t IpcSessionClient::FlushBeforeRequest() {
     return 0;
   }
   pending_context_ = false;
-  pending_text_.clear();
+  WipeText(pending_text_);
   if ((server_caps_ & kCapKeyHostEdit) != 0) {
     return PendingEditArg();  // 随请求带上，不多一次往返
   }
@@ -880,6 +883,9 @@ bool IpcSessionClient::CursorSwapOnce(const std::string& text,
         ok = true;
       }
     }
+    WipeText(req.text);
+    WipeText(payload);
+    WipeText(reply.payload);
   }
   pipe_.Close();
   session_id_ = 0;
@@ -904,7 +910,7 @@ void IpcSessionClient::NoteHostEdit(int32_t kind) {
   }
   // 早先读到的上文不覆盖这次编辑，不能再发
   pending_context_ = false;
-  pending_text_.clear();
+  WipeText(pending_text_);
   if (kind == kHostEditBackspace) {
     if (pending_backspaces_ < kHostEditMaxRepeat) ++pending_backspaces_;  // 再多核心也推算不了上文
   } else if (kind == kHostEditWord) {
@@ -922,10 +928,17 @@ void IpcSessionClient::SetPendingHostContext(int32_t source,
   if (!IsConnected()) {
     return;
   }
+  if (!pending_context_ || text_before_cursor != pending_text_) pending_deadline_ms_ = NowMs() + 5000;
   pending_context_ = true;
   pending_source_ = source;
   pending_secure_ = secure_input;
+  WipeText(pending_text_);
   pending_text_ = std::move(text_before_cursor);
+}
+
+void IpcSessionClient::ForgetPendingContext() noexcept {
+  pending_context_ = false;
+  WipeText(pending_text_);
 }
 
 void IpcSessionClient::DropPending() noexcept {
@@ -933,7 +946,7 @@ void IpcSessionClient::DropPending() noexcept {
   pending_delete_ = false;
   pending_unsure_ = false;
   pending_context_ = false;
-  pending_text_.clear();
+  WipeText(pending_text_);
 }
 
 int32_t IpcSessionClient::PendingEditArg() const noexcept {
@@ -1000,11 +1013,13 @@ void IpcSessionClient::FlushPending() {
   if (!FlushPendingEdits()) {
     return;  // 编辑没送到：上文留着，不能抢在编辑前面
   }
+  if (pending_context_ && NowMs() >= pending_deadline_ms_) ForgetPendingContext();
   if (pending_context_ && IsConnected()) {
     pending_context_ = false;
     std::string text;
     text.swap(pending_text_);
     SetHostContextNow(pending_source_, pending_secure_, text);
+    WipeText(text);
   }
 }
 
@@ -1013,7 +1028,7 @@ bool IpcSessionClient::SetHostContext(int32_t source,
                                       const std::string& text_before_cursor) {
   // 这次读到的上文比记下的新：记下的上文作废。编辑没送到时不推，免得之后补发的编辑盖掉这份新上文
   pending_context_ = false;
-  pending_text_.clear();
+  WipeText(pending_text_);
   if (!FlushPendingEdits()) {
     return false;
   }
@@ -1035,13 +1050,14 @@ bool IpcSessionClient::SetHostContextNow(int32_t source,
   req.text_before_cursor = secure_input ? std::string() : text_before_cursor;
 
   std::vector<uint8_t> payload;
-  if (EncodeSetHostContextRequest(req, payload) != ErrorCode::kOk) {
-    return false;
-  }
+  const auto status = EncodeSetHostContextRequest(req, payload);
+  WipeText(req.text_before_cursor);
   Frame reply;
-  return Exchange(MessageType::kSetHostContextRequest, payload,
-                  MessageType::kAckResponse, kKeyTimeoutMs,
-                  reply) == ExchangeResult::kOk;
+  const bool sent = status == ErrorCode::kOk &&
+                    Exchange(MessageType::kSetHostContextRequest, payload,
+                             MessageType::kAckResponse, kKeyTimeoutMs, reply) == ExchangeResult::kOk;
+  WipeText(payload);
+  return sent;
 }
 
 }  // namespace suzu::win::tip

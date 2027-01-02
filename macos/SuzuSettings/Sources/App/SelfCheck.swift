@@ -571,7 +571,7 @@ func checkRangeDownloader(in parent: URL) throws {
     configuration.protocolClasses = [FakeRangeServer.self]
     let size = 20 * 1_048_576
     var payload = Data(count: size)
-    payload.withUnsafeMutableBytes { buffer in
+    payload.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
         for index in stride(from: 0, to: size, by: 4096) { buffer[index] = UInt8(truncatingIfNeeded: index / 4096 &* 31) }
     }
     let destination = parent.appendingPathComponent("range-check-\(UUID().uuidString).bin")
@@ -586,7 +586,7 @@ func checkRangeDownloader(in parent: URL) throws {
         }
         let box = Box()
         let done = DispatchSemaphore(value: 0)
-        let downloader = RangeDownloader(url: URL(string: "https://range.test/model.gguf")!, size: Int64(size),
+        let downloader = RangeDownloader(url: URL(string: "suzu-fixture://range.test/model.gguf")!, size: Int64(size),
                                          configuration: configuration) { box.lastReport = max(box.lastReport, $0) }
         Task.detached {
             do { box.result = .success(try await downloader.run(to: destination)) } catch { box.result = .failure(error) }

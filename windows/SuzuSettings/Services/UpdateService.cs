@@ -48,7 +48,7 @@ public sealed record ReleaseInfo(
     string? AssetSha256);
 
 /// <summary>
-/// 更新状态，存在 %LOCALAPPDATA%\Suzu\state\update_state.json。设置应用与 SuzuServer 的后台检查共用；
+/// 更新状态，存在 %LOCALAPPDATA%\Suzu\state\update_state.nv.json。设置应用与 SuzuServer 的后台检查共用；
 /// SuzuServer 只读 lastNotifiedVersion。
 /// </summary>
 public sealed record UpdateState
@@ -67,8 +67,8 @@ public sealed record UpdateState
 /// </summary>
 public static class UpdateService
 {
-    public const string ReleasesApi = "https://api.github.com/repos/1zumiii/suzu-ime/releases?per_page=20";
-    public const string ReleasesPage = "https://github.com/1zumiii/suzu-ime/releases";
+    public const string ReleasesApi = "https://api.github.com/repos/atYuguo/suzu-ime/releases?per_page=20";
+    public const string ReleasesPage = "https://github.com/atYuguo/suzu-ime/releases";
     public static readonly TimeSpan CheckInterval = TimeSpan.FromHours(6);
     public static readonly TimeSpan SettingsLaunchCheckInterval = TimeSpan.FromHours(1);
     public static readonly TimeSpan NotifyInterval = TimeSpan.FromDays(3);
@@ -91,29 +91,22 @@ public static class UpdateService
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
-    /// <summary>
-    /// 实际查询的发布列表地址。正式构建固定为 GitHub。Debug 与测试命令行构建可用环境变量 SUZU_DEV_RELEASES_API
-    /// （只认本机地址，例如 http://127.0.0.1:8766/releases）换成本机的假发布服务，用于走一遍“检查更新 → 弹窗 → 下载安装”。
-    /// 这时更新状态写到 update_state.dev.json，不动真实的状态文件（SuzuServer 只读真实的那份）。
-    /// </summary>
-    public static string ReleasesApiUrl => DevReleasesApi() ?? ReleasesApi;
+    internal static bool IsRepositoryUrl(Uri uri) =>
+        uri.AbsoluteUri == ReleasesApi || uri.AbsoluteUri == ReleasesPage + "/latest" ||
+        (uri.IdnHost == "github.com" && uri.AbsolutePath.StartsWith("/atYuguo/suzu-ime/releases/download/", StringComparison.Ordinal)
+         && uri.Query.Length == 0 && uri.Fragment.Length == 0);
 
-    private static string? DevReleasesApi()
-    {
-#if DEBUG || SUZU_SETTINGS_TEST_CLI
-        string? dev = Environment.GetEnvironmentVariable("SUZU_DEV_RELEASES_API");
-        if (!string.IsNullOrWhiteSpace(dev) && Uri.TryCreate(dev, UriKind.Absolute, out Uri? u) &&
-            (u.Scheme == Uri.UriSchemeHttp || u.Scheme == Uri.UriSchemeHttps) && u.IsLoopback)
-        {
-            return dev;
-        }
-#endif
-        return null;
-    }
+    internal static bool IsTrustedAsset(ReleaseInfo release) =>
+        release.AssetSha256 is { Length: 64 } hash && hash.All(Uri.IsHexDigit) &&
+        !string.IsNullOrEmpty(release.TagName) && release.TagName.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_') &&
+        TagOfReleaseUrl(release.HtmlUrl) == release.TagName &&
+        SemVer.Parse(release.TagName) is { } version && version.ToString() == release.Version &&
+        release.AssetName == $"suzu-windows-v{version}-x64.exe" &&
+        release.AssetUrl == $"{RepoWeb}/releases/download/{release.TagName}/{release.AssetName}";
 
     public static string DefaultStatePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Suzu", "state",
-        DevReleasesApi() != null ? "update_state.dev.json" : "update_state.json");
+        "update_state.nv.json");
 
     public static string DownloadDir => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Suzu", "staging", "updates");
@@ -221,30 +214,16 @@ public static class UpdateService
 
     private static HttpClient CreateClient(SemVer? current)
     {
-        var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd($"Suzu-Windows/{current?.ToString() ?? "0.0.0"}");
+        var http = NetworkPolicy.Client(TimeSpan.FromSeconds(30), DownloadKind.Update);
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("Suzu-Windows/1.0");
         return http;
     }
 
-    /// <summary>
-    /// 先读公开发布页 releases/latest 的跳转得到最新正式版的 tag，本地比较版本号；只有发现新版本才调用 API 取更新说明与附件。
-    /// 未登录的 API 每个地址每小时 60 次，共用出口的用户很快用完：API 返回 403、429 时按命名规则拼出安装包地址，哈希读同名 .sha256。
-    /// 发布页读不到时退回只用 API。GitHub 整个连不上时改读 Cloudflare 镜像的清单；测试用的本机假发布服务不走镜像。
-    /// </summary>
+    // Always query the fork. Resource-route preferences do not apply to executables.
     public static async Task<ReleaseInfo?> FetchLatestAsync(SemVer? current, CancellationToken ct)
     {
-        if (DevReleasesApi() != null) return await FetchFromGitHubAsync(current, ct);
-        // 按应用级资源线路在 GitHub 与 Suzu 镜像间延迟竞速
-        return await ReleaseMirror.HedgedResourceAsync<ReleaseInfo?>(
-            c => FetchFromGitHubAsync(current, c),
-            async c => await ReleaseMirror.FetchAsync(current, c) ?? throw new HttpRequestException("镜像清单读取失败"),
-            ct);
-    }
-
-    private static async Task<ReleaseInfo?> FetchFromGitHubAsync(SemVer? current, CancellationToken ct)
-    {
         (string Tag, string Url)? page = null;
-        if (DevReleasesApi() == null)
+        if (NetworkPolicy.Internet)
         {
             try
             {
@@ -264,7 +243,7 @@ public static class UpdateService
         }
 
         using HttpClient http = CreateClient(current);
-        using var req = new HttpRequestMessage(HttpMethod.Get, ReleasesApiUrl);
+        using var req = new HttpRequestMessage(HttpMethod.Get, ReleasesApi);
         req.Headers.Accept.ParseAdd("application/vnd.github+json");
         using HttpResponseMessage resp = await http.SendAsync(req, ct);
         if (!resp.IsSuccessStatusCode)
@@ -285,22 +264,25 @@ public static class UpdateService
             }
             throw new HttpRequestException($"GitHub 返回 HTTP {code}，请稍后重试。");
         }
-        return SelectLatestWindowsRelease(await resp.Content.ReadAsStringAsync(ct));
+        ReleaseInfo? latest = SelectLatestWindowsRelease(await resp.Content.ReadAsStringAsync(ct));
+        if (latest == null) return null;
+        if (!IsTrustedAsset(latest)) throw new HttpRequestException("更新包来源或 SHA-256 摘要无效");
+        return latest;
     }
 
     // ---------------------------------------------------------------- API 限流时的备用路径
 
-    public const string RepoWeb = "https://github.com/1zumiii/suzu-ime";
-    private const string ReleaseTagPath = "/1zumiii/suzu-ime/releases/tag/";
+    public const string RepoWeb = "https://github.com/atYuguo/suzu-ime";
+    private const string ReleaseTagPath = "/atYuguo/suzu-ime/releases/tag/";
 
     /// <summary>发布页 releases/latest 跳转地址里的 tag；不是本仓库的发布页时返回 null。</summary>
     public static string? TagOfReleaseUrl(string? url)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? u) || u.Scheme != Uri.UriSchemeHttps || u.Host != "github.com") return null;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? u) || u.Scheme != Uri.UriSchemeHttps || u.Host != "github.com" || !u.IsDefaultPort || u.UserInfo.Length != 0 || u.Query.Length != 0 || u.Fragment.Length != 0) return null;
         string path = u.AbsolutePath;
         if (!path.StartsWith(ReleaseTagPath, StringComparison.Ordinal)) return null;
         string tag = Uri.UnescapeDataString(path[ReleaseTagPath.Length..]);
-        return tag.Length == 0 || tag.Contains('/') ? null : tag;
+        return tag.Length == 0 || !tag.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_') || tag is "." or ".." ? null : tag;
     }
 
     /// <summary>.sha256 文件（“哈希  文件名”）里的哈希。</summary>
@@ -321,14 +303,15 @@ public static class UpdateService
     /// <summary>releases/latest 跳转（不跟过去）里的 tag。发布页本身跳过草稿与预发布，也不计入 API 次数。</summary>
     public static async Task<(string Tag, string Url)?> LatestTagFromReleasePageAsync(SemVer? current, CancellationToken ct)
     {
-        using var noRedirect = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(30) };
-        noRedirect.DefaultRequestHeaders.UserAgent.ParseAdd($"Suzu-Windows/{current?.ToString() ?? "0.0.0"}");
+        using var noRedirect = NetworkPolicy.Client(TimeSpan.FromSeconds(30), DownloadKind.Update, redirects: false);
+        noRedirect.DefaultRequestHeaders.UserAgent.ParseAdd("Suzu-Windows/1.0");
         using var head = new HttpRequestMessage(HttpMethod.Head, $"{RepoWeb}/releases/latest");
         using HttpResponseMessage resp = await noRedirect.SendAsync(head, ct);
         int code = (int)resp.StatusCode;
-        string? loc = resp.Headers.Location?.ToString();
-        if (code < 300 || code > 399 || TagOfReleaseUrl(loc) is not { } tag) return null;
-        return (tag, loc!);
+        if (code < 300 || code > 399 || resp.Headers.Location is not { } location ||
+            !Uri.TryCreate(head.RequestUri, location, out Uri? target) ||
+            TagOfReleaseUrl(target.AbsoluteUri) is not { } tag) return null;
+        return (tag, target.AbsoluteUri);
     }
 
     /// <summary>API 限流时：取同名 .sha256 与安装包大小，下载地址走 github.com。没有 .sha256 就当作这一版没有 Windows 包。</summary>
@@ -348,61 +331,23 @@ public static class UpdateService
         catch (HttpRequestException)
         {
         }
-        return FallbackRelease(tag, pageUrl, sha, size);
+        var result = FallbackRelease(tag, pageUrl, sha, size);
+        return result != null && IsTrustedAsset(result) ? result : null;
     }
 
-    /// <summary>
-    /// 下载安装包到 %LOCALAPPDATA%\Suzu\staging\updates，有摘要时校验 SHA-256。
-    /// 从 GitHub 下载失败（连不上、中断、校验不符）时，同名安装包改从 Cloudflare 镜像重下一次，摘要缺了就用镜像清单的。
-    /// </summary>
-    public static async Task<string> DownloadAsync(
+    public static Task<string> DownloadAsync(
         ReleaseInfo release, SemVer? current, IProgress<double>? progress, CancellationToken ct)
     {
-        // 镜像地址：按当前镜像线路偏好（Cloudflare / EdgeOne）依次尝试
-        if (release.AssetUrl.StartsWith(ReleaseMirror.Base, StringComparison.Ordinal) ||
-            release.AssetUrl.StartsWith(ReleaseMirror.BackupBase, StringComparison.Ordinal))
-        {
-            return await ReleaseMirror.FirstOfAsync(ReleaseMirror.Alternates(release.AssetUrl),
-                url => DownloadFromAsync(release, url, release.AssetSha256, current, progress, ct), ct);
-        }
-
-        // 应用级线路偏好走镜像时，先走镜像，失败再兜底 GitHub（不再重复试镜像）
-        bool mirrorTried = false;
-        if (release.AssetUrl.StartsWith("https://github.com/", StringComparison.Ordinal) &&
-            NetworkRoutes.Shared.Snapshot.PrefersMirrorForResources &&
-            await ReleaseMirror.FetchAsync(current, ct) is { } preferredMirror &&
-            preferredMirror.AssetName == release.AssetName)
-        {
-            mirrorTried = true;
-            try
-            {
-                return await ReleaseMirror.FirstOfAsync(ReleaseMirror.Alternates(preferredMirror.AssetUrl),
-                    url => DownloadFromAsync(release, url, release.AssetSha256 ?? preferredMirror.AssetSha256, current, progress, ct), ct);
-            }
-            catch (Exception ex) when (!ct.IsCancellationRequested &&
-                                       ex is HttpRequestException or IOException or InvalidDataException or TaskCanceledException)
-            {
-            }
-        }
-
-        try
-        {
-            return await DownloadFromAsync(release, release.AssetUrl, release.AssetSha256, current, progress, ct);
-        }
-        catch (Exception ex) when (!ct.IsCancellationRequested &&
-                                   !mirrorTried &&
-                                   release.AssetUrl.StartsWith("https://github.com/", StringComparison.Ordinal) &&
-                                   ex is HttpRequestException or IOException or InvalidDataException or TaskCanceledException)
-        {
-            if (await ReleaseMirror.FetchAsync(current, ct) is not { } mirror || mirror.AssetName != release.AssetName) throw;
-            return await ReleaseMirror.FirstOfAsync(ReleaseMirror.Alternates(mirror.AssetUrl),
-                url => DownloadFromAsync(release, url, release.AssetSha256 ?? mirror.AssetSha256, current, progress, ct), ct);
-        }
+        if (!IsTrustedAsset(release))
+            throw new InvalidDataException("只允许从 atYuguo/suzu-ime 下载具有有效 SHA-256 的安装包");
+        return DownloadFromAsync(release, release.AssetUrl, release.AssetSha256!, current, progress, ct);
     }
 
     private static async Task<string> DownloadFromAsync(
-        ReleaseInfo release, string url, string? expectedSha256, SemVer? current, IProgress<double>? progress, CancellationToken ct)
+        ReleaseInfo release, string url, string expectedSha256, SemVer? current, IProgress<double>? progress, CancellationToken ct)
     {
+        using var transfer = new NetworkPolicy.Transfer(ct, DownloadKind.Update);
+        ct = transfer.Token;
         Directory.CreateDirectory(DownloadDir);
         string dest = Path.Combine(DownloadDir, Path.GetFileName(release.AssetName));
         string part = dest + ".part";
@@ -425,6 +370,7 @@ public static class UpdateService
                 int n;
                 while ((n = await src.ReadAsync(buf, ct)) > 0)
                 {
+                    if (!NetworkPolicy.Internet) throw new HttpRequestException("联网权限已关闭");
                     await dst.WriteAsync(buf.AsMemory(0, n), ct);
                     sha.AppendData(buf, 0, n);
                     received += n;
@@ -432,8 +378,7 @@ public static class UpdateService
                 }
             }
             if (received == 0) throw new InvalidDataException("下载的安装包不完整，请重试。");
-            if (expectedSha256 is { } expected &&
-                !string.Equals(Convert.ToHexString(sha.GetHashAndReset()), expected, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(Convert.ToHexString(sha.GetHashAndReset()), expectedSha256, StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidDataException("安装包校验失败，请重新下载。");
             }
@@ -447,19 +392,16 @@ public static class UpdateService
         }
     }
 
-    /// <summary>
-    /// 打开安装界面。.exe 是 0.1.29 起的安装程序（自己申请管理员权限，不重启电脑）；
-    /// .msi 交给 msiexec，必须带 /norestart：安装输入法不许重启电脑。
-    /// </summary>
-    public static void LaunchInstaller(string installerPath)
+    // Recheck the bytes at launch, including retry after the UAC dialog.
+    internal static void LaunchInstaller(string installerPath, ReleaseInfo release)
     {
-        bool isExe = installerPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
-        Process.Start(new ProcessStartInfo
-        {
-            FileName = isExe ? installerPath : "msiexec.exe",
-            Arguments = isExe ? "" : $"/i \"{installerPath}\" /norestart",
-            UseShellExecute = true,
-        });
+        if (!IsTrustedAsset(release) || installerPath != Path.Combine(DownloadDir, release.AssetName))
+            throw new InvalidDataException("安装程序来源无效。");
+        using var input = new FileStream(installerPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        string actual = Convert.ToHexString(SHA256.HashData(input));
+        if (!string.Equals(actual, release.AssetSha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("安装包校验失败，请重新下载。");
+        Process.Start(new ProcessStartInfo { FileName = installerPath, UseShellExecute = true });
     }
 
     // ---------------------------------------------------------------- 本机版本
@@ -514,7 +456,7 @@ public static class UpdateService
         ReleaseInfo? latest;
         try
         {
-            // GitHub 连不上时发布页与 API 各要等满 30 秒，再留时间读镜像清单
+            // 发布页和 GitHub API 各有独立的超时。
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             latest = await fetch(cur, cts.Token);
         }
@@ -547,11 +489,30 @@ public sealed class GitHubUpdater : IUpdater
     private readonly Lazy<SemVer?> _installed = new(UpdateService.InstalledVersion);
 
     public SemVer? InstalledVersion => _installed.Value;
-    public UpdateState LoadState() => UpdateService.LoadState(UpdateService.DefaultStatePath);
+    public UpdateState LoadState()
+    {
+        UpdateState state = UpdateService.LoadState(UpdateService.DefaultStatePath);
+        return state.CachedLatest is { } cached && !UpdateService.IsTrustedAsset(cached)
+            ? state with { CachedLatest = null } : state;
+    }
     public void SaveState(UpdateState state) => UpdateService.SaveState(UpdateService.DefaultStatePath, state);
     public Task<ReleaseInfo?> FetchLatestAsync(CancellationToken ct) => UpdateService.FetchLatestAsync(InstalledVersion, ct);
-    public Task<string> DownloadAsync(ReleaseInfo release, IProgress<double>? progress, CancellationToken ct) =>
-        UpdateService.DownloadAsync(release, InstalledVersion, progress, ct);
-    public void LaunchInstaller(string installerPath) => UpdateService.LaunchInstaller(installerPath);
-    public void OpenUrl(string url) => Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+    private (string Path, ReleaseInfo Release)? _download;
+    public async Task<string> DownloadAsync(ReleaseInfo release, IProgress<double>? progress, CancellationToken ct)
+    {
+        string path = await UpdateService.DownloadAsync(release, InstalledVersion, progress, ct);
+        _download = (path, release);
+        return path;
+    }
+    public void LaunchInstaller(string installerPath)
+    {
+        if (_download is not { } package || installerPath != package.Path)
+            throw new InvalidDataException("请先下载并校验此版本。");
+        UpdateService.LaunchInstaller(installerPath, package.Release);
+    }
+    public void OpenUrl(string url)
+    {
+        if (Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) && NetworkPolicy.MayOpen(uri))
+            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+    }
 }

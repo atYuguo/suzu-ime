@@ -657,7 +657,7 @@ struct ModelStatusMessage: View {
         if let error = store.error {
             Label(error, systemImage: "exclamationmark.triangle")
                 .foregroundStyle(Color(nsColor: .systemRed))
-                .textSelection(.enabled)
+                .textSelection(.disabled)
                 .fixedSize(horizontal: false, vertical: true)
         } else if let feedback = store.feedback {
             Label(feedback, systemImage: "checkmark.circle")

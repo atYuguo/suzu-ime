@@ -106,12 +106,7 @@ void YieldMemory::compact(int64_t now) {
             text += std::to_string(x.t) + "\t" + it->first + "\t" + x.top + "\t" + x.word + "\t" + std::to_string(x.n) + "\t!\n";
         it = r.counts.empty() && r.rejects.empty() ? rows_.erase(it) : std::next(it);
     }
-    const std::string tmp = path_ + ".tmp";
-    std::FILE * out = std::fopen(tmp.c_str(), "wb");
-    if (!out) return;
-    const bool ok = std::fwrite(text.data(), 1, text.size(), out) == text.size();
-    if (std::fclose(out) == 0 && ok) replace_file(tmp, path_);
-    else std::remove(tmp.c_str());
+    replace_text(path_, text);
 }
 
 void YieldMemory::clear() {

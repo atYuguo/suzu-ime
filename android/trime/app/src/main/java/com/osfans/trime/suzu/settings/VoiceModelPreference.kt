@@ -5,6 +5,8 @@
 
 package com.osfans.trime.suzu.settings
 
+import com.osfans.trime.suzu.ModelPermit
+
 import android.content.Context
 import androidx.preference.Preference
 import com.osfans.trime.R
@@ -23,7 +25,7 @@ internal class VoiceModelPreference(context: Context) : Preference(context) {
             when (VoiceModels.state.value) {
                 is VoiceModels.State.Downloading -> VoiceModels.cancelDownload()
                 VoiceModels.State.Ready -> confirmDelete()
-                else -> VoiceModels.download()
+                else -> ModelPermit.ask(context, title.toString() + " · " + VoiceModels.downloadMb() + " MB", VoiceModels::download)
             }
             true
         }

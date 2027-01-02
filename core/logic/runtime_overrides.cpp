@@ -226,17 +226,20 @@ std::unordered_map<std::string, std::string> RuntimeOverrides::parse_patch_yaml(
     return out;
 }
 
-uint64_t RuntimeOverrides::refresh(const std::string & user_dir, bool force) {
+uint64_t RuntimeOverrides::refresh(const std::string & user_dir, bool force, uint64_t * poll) {
     const uint64_t seq = notify_seq().load(std::memory_order_acquire);
     const int64_t now = steady_now_ms();
     std::lock_guard<std::mutex> lk(mu_);
 
+    if (poll) *poll = poll_;
     const bool dir_changed = (user_dir != user_dir_);
     const bool notified = (seq != seen_notify_);
     if (!force && !dir_changed && !notified && has_checked_ && (now - last_check_ms_) < kPollMs) {
         return version_;
     }
 
+    ++poll_;
+    if (poll) *poll = poll_;
     has_checked_ = true;
     last_check_ms_ = now;
     seen_notify_ = seq;

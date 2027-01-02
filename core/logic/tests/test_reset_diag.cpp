@@ -1,4 +1,4 @@
-// 上文清空的诊断字段（ime-230）：cut(click) 事件记清空前的历史字数等，连续清空时第二次是空操作
+// 过期上下文及派生缓存必须被丢弃，不能通过重置诊断留下副本。
 #include "test_util.h"
 
 #include <sstream>
@@ -25,19 +25,14 @@ TCASE("reset_diag") {
     p.init();
     st.history = {"今天", "天气"};
     st.hist_trust = CtxTrust::Valid;
+    st.typo_key = st.last_prep_ctx = "测试";
+    st.app_last_prep = "上文";
+    shared().filter_cache.emplace();
+    shared().filter_cache->key = "上文";
+    st.select_info = std::make_shared<SelectInfo>();
     host.set_option("ai_ctx_reset", true);
     host.set_option("ai_ctx_reset", true);   // 紧接着再清一次：已经空了
-    std::vector<std::string> cuts;   // 每个 cut(click) 事件一行
-    std::istringstream in(t::slurp(d / "input_log.jsonl"));
-    for (std::string line; std::getline(in, line);)
-        if (line.find("\"why\":\"click\"") != std::string::npos) cuts.push_back(line);
-    CHECK_EQ(cuts.size(), static_cast<size_t>(2));
-    if (cuts.size() < 2) return;
-    const std::string & a = cuts[0], & b = cuts[1];
-    CHECK(a.find("\"hl\":4") != std::string::npos);
-    CHECK(a.find("\"tr\":1") != std::string::npos);
-    CHECK(b.find("\"hl\":0") != std::string::npos);
-    CHECK(b.find("\"tr\":0") != std::string::npos || b.find("\"tr\":3") != std::string::npos);
-    CHECK(b.find("\"fc\":0") != std::string::npos);
-    CHECK(b.find("\"pp\":0") != std::string::npos);
+    CHECK(st.history.empty() && st.prev_hist.empty() && st.last_prep_ctx.empty());
+    CHECK(st.typo_key.empty() && !st.app_last_prep && !shared().filter_cache && !st.select_info);
+    CHECK(!file_exists((d / "input_log.jsonl").string()));
 }

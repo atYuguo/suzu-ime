@@ -508,7 +508,7 @@ class LabeledField(
         placeholderText = placeholder
         if (helper != null) helperText = helper
     }
-    val input = TextInputEditText(view.context).apply {
+    val input = PrivateEditText(view.context).apply {
         inputType = InputType.TYPE_CLASS_TEXT
         setText(value)
     }

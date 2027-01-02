@@ -7,6 +7,7 @@
 #include <new>
 #include <string>
 
+#include "logic/privacy_limits.h"
 #include "ai/ai_breaker.h"
 #include "ai/ctxlink_host.h"
 #include "api/core_internal.h"
@@ -56,8 +57,49 @@ std::string copy_str(const char * s) { return s ? std::string(s) : std::string()
 #define SUZU_HAS_FIELD(ptr, Type, member) \
     ((ptr)->struct_size >= offsetof(Type, member) + sizeof(((Type *)nullptr)->member))
 
+// 持有 core->ctx_mu 时才能使用 ctx_pending 里的指针。销毁会话先从集合移除。
+using Clock = std::chrono::steady_clock;
+void expire_locked(SuzuSession * s) {
+    s->ctx_source = SUZU_CONTEXT_NONE;
+    s->ctx_until = {};
+    std::string().swap(s->ctx_text);
+    suzu::input::ctxlink_update_host_context(s, s->secure_input, SUZU_CONTEXT_NONE, {});
+    suzu::input::rime_session_expire_context(s->core->rime.get(), s->rime.get());
+}
+
+void expire_idle(SuzuCore * core) {
+    std::unique_lock<std::mutex> lock(core->ctx_mu);
+    while (!core->ctx_stop) {
+        auto next = Clock::time_point::max();
+        for (auto it = core->ctx_pending.begin(); it != core->ctx_pending.end();) {
+            SuzuSession * s = *it;
+            if (s->ctx_until <= Clock::now()) {
+                expire_locked(s);
+                it = core->ctx_pending.erase(it);
+            } else {
+                if (s->ctx_until < next) next = s->ctx_until;
+                ++it;
+            }
+        }
+        if (core->ctx_pending.empty()) core->ctx_changed.wait(lock);
+        else core->ctx_changed.wait_until(lock, next);
+    }
+}
+
+void touch_locked(SuzuSession * s) {
+    if (s->ctx_inactive || s->secure_input) return;
+    const auto now = Clock::now();
+    if (s->ctx_until != Clock::time_point{} && now >= s->ctx_until) expire_locked(s);
+    s->ctx_until = now + suzu::privacy::kContextIdle;
+    auto * core = s->core;
+    if (!core->ctx_worker.joinable()) core->ctx_worker = std::thread(expire_idle, core);
+    // 期限只能往后推，已有定时等待时不必逐键唤醒。
+    if (core->ctx_pending.insert(s).second && core->ctx_pending.size() == 1) core->ctx_changed.notify_one();
+}
+
 void read_host_context(SuzuSession * s, int32_t & out_source, std::string & out_text) {
-    std::lock_guard<std::mutex> lock(s->ctx_mu);
+    std::lock_guard<std::mutex> lock(s->core->ctx_mu);
+    touch_locked(s);
     out_source = s->ctx_source;
     out_text = s->ctx_text;
 }
@@ -99,6 +141,10 @@ extern "C" SuzuStatus suzu_session_create(SuzuCore * core, SuzuSession ** out_se
 extern "C" void suzu_session_destroy(SuzuSession * session) {
     if (!session) return;
     if (session->core) {
+        {
+            std::lock_guard<std::mutex> lock(session->core->ctx_mu);
+            session->core->ctx_pending.erase(session);
+        }
         suzu::input::rime_session_destroy(session->core->rime.get(), session->rime.get());
     }
     delete session;
@@ -107,14 +153,16 @@ extern "C" void suzu_session_destroy(SuzuSession * session) {
 extern "C" SuzuStatus suzu_session_activate(SuzuSession * session, const SuzuHostInfo * host,
                                             const SuzuSnapshot ** out_snapshot) {
     if (!session || !host || !SUZU_HAS_FIELD(host, SuzuHostInfo, secure_input)) return SUZU_E_INVALID_ARGUMENT;
-    session->app_id = copy_str(host->app_id);
+    const auto app_id = copy_str(host->app_id);
     {
-        std::lock_guard<std::mutex> lock(session->ctx_mu);
+        std::lock_guard<std::mutex> lock(session->core->ctx_mu);
         session->secure_input = host->secure_input;
-        if (session->secure_input) {
+        session->ctx_inactive = false;
+        if (session->secure_input || session->app_id != app_id) {
             session->ctx_source = SUZU_CONTEXT_NONE;
-            session->ctx_text.clear();
+            session->ctx_text = {};
         }
+        session->app_id = app_id;
     }
     if (session->core && session->core->breaker) {
         session->core->breaker->on_activate();  // 卡住的任务退出了，就在这里解除闸门
@@ -130,6 +178,14 @@ extern "C" SuzuStatus suzu_session_activate(SuzuSession * session, const SuzuHos
 
 extern "C" SuzuStatus suzu_session_deactivate(SuzuSession * session, const SuzuSnapshot ** out_snapshot) {
     if (!session) return SUZU_E_INVALID_ARGUMENT;
+    {
+        std::lock_guard<std::mutex> lock(session->core->ctx_mu);
+        session->core->ctx_pending.erase(session);
+        session->ctx_until = {};
+        session->ctx_inactive = true;
+        session->ctx_source = SUZU_CONTEXT_NONE;
+        session->ctx_text = {};
+    }
     SnapshotData data =
         suzu::input::rime_session_deactivate(session->core->rime.get(), session->rime.get(), session);
     return emit(session, std::move(data), out_snapshot);
@@ -199,12 +255,22 @@ extern "C" SuzuStatus suzu_session_select_schema(SuzuSession * session, const ch
 
 extern "C" SuzuStatus suzu_session_set_host_context(SuzuSession * session, const SuzuHostContext * context) {
     if (!session || !context || !SUZU_HAS_FIELD(context, SuzuHostContext, generation)) return SUZU_E_INVALID_ARGUMENT;
-    std::lock_guard<std::mutex> lock(session->ctx_mu);
+    std::lock_guard<std::mutex> lock(session->core->ctx_mu);
     if (context->generation < session->ctx_generation) return SUZU_OK;  // 比已收到的旧，丢弃
     session->ctx_generation = context->generation;
-    session->ctx_source = session->secure_input ? SUZU_CONTEXT_NONE : context->source;
+    // 失焦后到达的异步结果不能带入下一个输入框。只接受支持的本机来源。
+    if (session->ctx_inactive) return SUZU_OK;
+    const bool known = context->source == SUZU_CONTEXT_AX || context->source == SUZU_CONTEXT_UIA || context->source == SUZU_CONTEXT_TSF;
+    if (known && context->text_before_cursor && *context->text_before_cursor) touch_locked(session);
+    session->ctx_source = session->secure_input || !known ? SUZU_CONTEXT_NONE : context->source;
     session->ctx_text =
         session->ctx_source == SUZU_CONTEXT_NONE ? std::string() : copy_str(context->text_before_cursor);
+    // 前端通常传 160 个 UTF-16 单元。再限制字节数，保留完整 UTF-8 结尾。
+    if (session->ctx_text.size() > 640) {
+        size_t off = session->ctx_text.size() - 640;
+        while (off < session->ctx_text.size() && (session->ctx_text[off] & 0xc0) == 0x80) ++off;
+        session->ctx_text = session->ctx_text.substr(off);
+    }
     suzu::input::ctxlink_update_host_context(session, session->secure_input, session->ctx_source, session->ctx_text);
     return SUZU_OK;
 }

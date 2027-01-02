@@ -185,18 +185,18 @@ TCASE("glyph_guard") {
     CHECK_EQ(g.count(), 2);
 }
 
-TCASE("archive") {
-    auto d = t::fresh_dir("archive");
+TCASE("history replacement fails closed") {
+    auto d = t::fresh_dir("replace");
     const std::string p = (d / "recent_words.tsv").string();
-    CHECK(archive_append(p, {"1\ta"}));
-    CHECK(!file_exists((d / "recent_words.archive.tsv").string()));   // 没开语料收集：不写
-    t::spit(d / "select_corpus.enabled", "");
-    CHECK(archive_append(p, {"1\ta", "2\tb"}));
-    CHECK_EQ(t::slurp(d / "recent_words.archive.tsv"), std::string("1\ta\n2\tb\n"));
-    t::spit(d / "x.jsonl", "abc");
-    const std::string rot = archive_rotate((d / "x.jsonl").string());
-    CHECK(rot.find(".part-") != std::string::npos && rot.size() > 6 && rot.substr(rot.size() - 6) == ".jsonl");
-    CHECK(!file_exists((d / "x.jsonl").string()));
-    CHECK_EQ(dir_of("/a/b/c.tsv"), std::string("/a/b"));
-    CHECK_EQ(dir_of("c.tsv"), std::string("."));
+    CHECK(replace_text(p, "1\ta\n"));
+    CHECK(append_text(p, "2\tb\n"));
+    CHECK(replace_text(p, "3\tc\n"));
+    t::spit(d / "recent_words.tsv.nv-tmp", "occupied");
+    CHECK(!replace_text(p, "4\td\n"));
+    std::vector<std::string> lines;
+    CHECK(read_lines(p, lines));
+    CHECK_EQ(lines.size(), size_t(1));
+    CHECK_EQ(lines.at(0), std::string("3\tc"));
+    CHECK(!file_exists((d / "recent_words.archive.tsv").string()));
+
 }

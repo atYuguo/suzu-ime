@@ -15,13 +15,13 @@ using logic::Cand;
 logic::RecentConfig read_recent_config(const logic::ConfigReader & sc) {
     const std::string ns = "recent_boost_filter";
     logic::RecentConfig cfg;
-    cfg.window_sec = static_cast<int64_t>(sc.get_int(ns + "/window_hours").value_or(72)) * 3600;
+    cfg.window_sec = std::clamp(sc.get_int(ns + "/window_hours").value_or(72), 1, 72) * 3600LL;
     // 首位留给词库和 AI 排序：选错的词逃过撤回后若能排首位，按空格又会上屏，越用越靠前。旧设置里的 1 当 2 用
     cfg.idx = std::max(2, sc.get_int(ns + "/idx").value_or(2));
     cfg.max_boost = sc.get_int(ns + "/max_boost").value_or(2);
     cfg.scan = sc.get_int(ns + "/scan").value_or(40);
     cfg.min_count = sc.get_int(ns + "/min_count").value_or(1);
-    cfg.max_records = sc.get_int(ns + "/max_records").value_or(3000);
+    cfg.max_records = std::clamp(sc.get_int(ns + "/max_records").value_or(3000), 0, 3000);
     cfg.unified = sc.get_string("llm_rerank/ranker").value_or("") == "unified";
     cfg.pairs = sc.get_bool(ns + "/pairs").value_or(true);
     cfg.min_pair = sc.get_double(ns + "/min_pair").value_or(1.5);

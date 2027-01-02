@@ -5,6 +5,8 @@
 
 package com.osfans.trime.ui.setup
 
+import com.osfans.trime.suzu.ModelPermit
+
 import com.osfans.trime.ui.common.themeColor
 import com.osfans.trime.ui.common.mdi
 import com.osfans.trime.ui.common.fillRadioCards
@@ -269,8 +271,16 @@ class SetupFragment : Fragment() {
 
     /** 已就绪直接启用，缺资产时下载后启用；下载期间改了选择或切回单模型则不启用。规则与模型页共用 */
     private fun use(p: PleromaCore.Preset) {
-        val outcome = PleromaActivation.shared.downloadAndUse(combinationOf(p), ::settled)
-        if (outcome !is PleromaActivation.Outcome.Downloading) settled(outcome)
+        val combination = combinationOf(p)
+        val missing = PleromaActivation.shared.missingOf(combination)
+        if (missing.isEmpty()) {
+            settled(PleromaActivation.shared.choose(combination))
+            return
+        }
+        ModelPermit.ask(requireContext(), missing.joinToString("、") { it.shortTitle }) { permit ->
+            val outcome = PleromaActivation.shared.downloadAndUse(combination, permit, ::settled)
+            if (outcome !is PleromaActivation.Outcome.Downloading) settled(outcome)
+        }
     }
 
     private fun settled(outcome: PleromaActivation.Outcome) {

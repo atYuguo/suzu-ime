@@ -420,7 +420,7 @@ private struct KeyCap: View {
             .padding(.vertical, 1)
             .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
             .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.secondary.opacity(0.25)))
-            .textSelection(.enabled)
+            .textSelection(.disabled)
     }
 }
 

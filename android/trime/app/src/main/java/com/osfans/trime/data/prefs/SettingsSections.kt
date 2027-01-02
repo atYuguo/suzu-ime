@@ -11,7 +11,6 @@ import androidx.preference.PreferenceCategory
 import androidx.preference.PreferenceScreen
 import com.osfans.trime.R
 import com.osfans.trime.data.prefs.AppPrefs.Advanced
-import com.osfans.trime.data.prefs.AppPrefs.Clipboard
 import com.osfans.trime.data.prefs.AppPrefs.General
 import com.osfans.trime.data.prefs.AppPrefs.Keyboard
 
@@ -39,7 +38,6 @@ enum class KeyboardPage(@StringRes val title: Int, val icon: String, val groups:
                 Keyboard.VIBRATION_DURATION,
                 Keyboard.VIBRATION_AMPLITUDE,
             ),
-            listOf(Keyboard.SPEAK_ON_KEYPRESS, Keyboard.SPEAK_ON_COMMIT),
         ),
     ),
     GESTURES(
@@ -56,7 +54,7 @@ enum class KeyboardPage(@StringRes val title: Int, val icon: String, val groups:
     ),
     SHORTCUTS(
         R.string.section_shortcuts, "apple_keyboard_command",
-        listOf(listOf(Keyboard.HOOK_CTRL_A, Keyboard.HOOK_CTRL_CV, Keyboard.HOOK_CTRL_ZY)),
+        listOf(listOf(Keyboard.HOOK_CTRL_A, Keyboard.HOOK_CTRL_ZY)),
     ),
 }
 
@@ -87,21 +85,6 @@ object SettingsSections {
                         Keyboard.KEY_VERTICAL_GAP,
                         Keyboard.LANDSCAPE_MODE,
                     ),
-                ),
-            )
-            is Clipboard -> listOf(
-                Section(
-                    R.string.section_records,
-                    listOf(
-                        Clipboard.CLIPBOARD_LISTENING,
-                        Clipboard.CLIPBOARD_LIMIT,
-                        Clipboard.CLIPBOARD_COMPARE_RULES,
-                        Clipboard.CLIPBOARD_OUTPUT_RULES,
-                    ),
-                ),
-                Section(
-                    R.string.section_paste,
-                    listOf(Clipboard.CLIPBOARD_SUGGESTION, Clipboard.CLIPBOARD_SUGGESTION_TIMEOUT, Clipboard.CLIPBOARD_RETURN_AFTER_PASTE),
                 ),
             )
             is Advanced -> listOf(

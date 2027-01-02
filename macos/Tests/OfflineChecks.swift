@@ -11,8 +11,9 @@ struct OfflineChecks {
         let root = URL(fileURLWithPath: args[2]).appendingPathComponent("\(getpid())")   // 控制通道的路径有长度限制
         do {
             defer { try? FileManager.default.removeItem(at: root) }
+            NetworkAccess.testPolicy.withLock { $0 = NetworkAccess(webDAV: true) }
             switch args[1] {
-            case "rules": try addresses(); try redirects(); try services(in: root); try invites(); try texts(); try waiting(); try clipboard(); try autoRules()
+            case "rules": try addresses(); try services(in: root); try invites(); try texts(); try waiting(); try autoRules()
             case "http": try http(); try finder(); try certificates(in: root)
             case "auto": try autoSync(in: root)
             default: try devices(in: root)
@@ -69,34 +70,18 @@ struct OfflineChecks {
         other.account = "bob"
         try check(other.secretKey != one.secretKey && other.identity != one.identity, "换账号要重新填密码")
 
-        var d = OfflineDraft(service: "webdav", address: " dav.example.com/dav ", account: " alice ", password: "x", allowsHTTP: true)
+        var d = OfflineDraft(service: "webdav", address: " dav.example.com/dav ", account: " alice ", password: "x")
         try check(d.problem(hasPassword: false) == nil && d.remote == one, "补全后的设置，https 不记 http 开关")
         d.password = ""
         try check(d.problem(hasPassword: false) != nil && d.problem(hasPassword: true) == nil, "没填密码")
         d.address = "http://192.168.1.2/dav"
-        try check(d.offersHTTP && d.problem(hasPassword: true) == nil && d.remote.allowsHTTP, "允许后可以用内网 http")
-        d.allowsHTTP = false
-        try check(d.problem(hasPassword: true) != nil && d.problem(hasPassword: true, beforeFinding: true) == nil, "没允许时不能保存")
-        d.address = "http://dav.example.com/dav"
-        d.allowsHTTP = true
-        try check(!d.offersHTTP && d.problem(hasPassword: true) != nil, "公网域名不给 http 开关，也不能保存")
-        d.address = "127.0.0.1:18080"
-        try check(d.offersHTTP && !d.usesHTTP, "内网地址没写协议时也给 http 开关")
-        d.address = "dav.example.com"
-        try check(!d.offersHTTP, "公网域名没写协议时不给")
+        try check(d.problem(hasPassword: true) != nil && d.remote.root == nil, "禁用内网 HTTP")
+        try Data(#"{"service":"webdav","address":"http://127.0.0.1/","account":"alice","allowsHTTP":true}"#.utf8).write(to: file)
+        try check(RemoteService.load(from: root) == nil, "拒绝已有的 HTTP 配置")
     }
 
     private static func invites() throws {
         for bad in ["", "hello", "K7M2Q-9XPTD-4HWRA-B6N3E"] { try check(OfflineInvite.parse(bad) == nil, "认不出的加入信息：\(bad)") }
-        let offer = OfflineOffer(service: "webdav", address: "http://192.168.1.20:5244/dav/", account: "alice", password: "p\"w\\d 密", code: "K7M2Q-9XPTD-4HWRA-B6N3E-Y8CFJ", allows_http: true)
-        try check(OfflineOffer.parse(offer.text) == offer, "经蓝牙传的设置原样读回")
-        // 其他平台写出的，多出来的项不影响
-        try check(OfflineOffer.parse(#"{"v":1,"service":"webdav","address":"https://dav.example.com/","account":"a","password":"b","code":"c","allows_http":false}"#)?.address == "https://dav.example.com/", "字段名各平台相同")
-        try check(offer.draft.problem(hasPassword: false) == nil && offer.draft.port == "5244" && offer.draft.remote.address == offer.address, "收到后不用再填")
-        for bad in ["", "{}", offer.text.replacingOccurrences(of: "\"code\"", with: "\"x\"")] { try check(OfflineOffer.parse(bad) == nil, "内容不全时不收") }
-        for (address, own) in [("http://127.0.0.1:18080/", true), ("http://localhost/", true), ("http://[::1]/", true), ("http://192.168.1.20/", false), ("https://dav.example.com/", false)] {
-            try check(RemoteAddress.isLoopback(URL(string: address)!) == own, "只有本机能用的地址：\(address)")
-        }
         // 只给同步码、抄错一个字符：由 suzu_offline_sync_core_test 和下面的两台设备覆盖
     }
 
@@ -134,14 +119,6 @@ struct OfflineChecks {
         let start = Date()
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { host.interrupt() }
         try check(host.handle(.init(action: "offline.step", run: 0), service).status == 4 && Date().timeIntervalSince(start) < 2, "中断时正在等的立刻返回")
-    }
-
-    @MainActor
-    private static func clipboard() throws {
-        let board = NSPasteboard(name: .init("izumiii.suzu.test.\(getpid())"))
-        defer { board.releaseGlobally() }
-        Clipboard.copySecret("秘密", to: board)
-        try check(board.string(forType: .string) == "秘密" && board.types?.contains(.init("org.nspasteboard.ConcealedType")) == true, "复制时标记为敏感内容")
     }
 
     // MARK: - 两台设备
@@ -209,25 +186,22 @@ struct OfflineChecks {
         let shared = try fixture(in: root), a = try Device(root.appendingPathComponent("a"), shared: shared), b = try Device(root.appendingPathComponent("b"), shared: shared)
         let dav = DavFolder(account: "alice", password: "pw"), server = TestServer(dav.answer)
         func puts() -> Int { server.requests.filter { $0.method == "PUT" }.count }
-        var draft = OfflineDraft(service: "webdav", address: "http://127.0.0.1:\(server.port)/dav/", account: "alice", password: "wrong", allowsHTTP: true)
+        var draft = OfflineDraft(service: "webdav", address: "https://fixture.invalid:\(server.port)/dav/", account: "alice", password: "wrong")
 
         // 密码不对：只登录一次，什么都不保存
         try check(a.actions.set(up: draft, .create(evenIfFound: false)) == .failed("账号或密码不对") && server.requests.count == 1, "密码不对")
         try check(try !a.state.joined && a.secrets.keys.isEmpty && RemoteService.load(from: a.dir) == nil, "没通过检查时什么都不保存")
 
         server.forget()
-        // 没写全的地址：补全后还要允许 http；测试连接什么都不保存
+        // 没写协议也只能通过 HTTPS 补全，测试连接只列目录
         draft.password = "pw"
         var short = draft
-        short.address = "127.0.0.1:\(server.port)"
-        short.allowsHTTP = false
-        try check(a.actions.locate(short, options: .init(idleTimeout: 1)).problem != nil, "没允许时不用 http 登录")
-        short.allowsHTTP = true
+        short.address = "fixture.invalid:\(server.port)"
         let located = a.actions.locate(short, options: .init(idleTimeout: 1))
-        try check(located.problem == nil && located.draft.address == "http://\(short.address)/" && located.draft.remote.allowsHTTP, "补全地址")
+        try check(located.problem == nil && located.draft.address == "https://\(short.address)/", "补全地址")
         try check(!server.requests.isEmpty && server.requests.allSatisfy { $0.headers["authorization"] == nil }, "找地址时不带账号")
         server.forget()
-        try check(a.actions.test(draft) == nil && dav.names.isEmpty, "测试连接")
+        try check(a.actions.test(draft) == nil && dav.names.isEmpty && server.requests.allSatisfy { $0.method == "PROPFIND" }, "测试连接仅列目录")
         try check(a.actions.test({ var d = draft; d.password = "wrong"; return d }()) == "账号或密码不对", "测试连接时密码不对")
         try check(try !a.state.joined && a.secrets.keys.isEmpty && RemoteService.load(from: a.dir) == nil, "测试连接什么都不保存")
 
@@ -236,7 +210,7 @@ struct OfflineChecks {
         try check(a.actions.set(up: draft, .create(evenIfFound: false)) == .failed("密码没能存入钥匙串") && (try !a.state.joined), "钥匙串存不进去时不开启")
         a.secrets.refuses = false
         try check(a.actions.set(up: draft, .create(evenIfFound: false)) == .done(note: nil), "新建")
-        try check(dav.names.isEmpty, "检查用的小文件删掉了")
+        try check(dav.names.isEmpty && puts() == 0, "建立同步前未上传任何内容")
         try a.type("xing", "星")
         try a.sync()
         try check(dav.names.count == 1 && (try a.state.phase) == .ok, "上传本机的内容")

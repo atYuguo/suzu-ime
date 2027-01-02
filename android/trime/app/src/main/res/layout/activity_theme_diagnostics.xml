@@ -56,19 +56,6 @@ SPDX-License-Identifier: GPL-3.0-or-later
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent">
 
-        <Button
-            android:id="@+id/copyButton"
-            style="?android:attr/buttonBarButtonStyle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="@android:string/copy" />
-
-        <Button
-            android:id="@+id/shareButton"
-            style="?android:attr/buttonBarButtonStyle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="@string/share" />
     </LinearLayout>
 
 </androidx.constraintlayout.widget.ConstraintLayout>

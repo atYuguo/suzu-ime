@@ -16,30 +16,30 @@ class AppUpdaterTest :
             """
             [
               {"tag_name": "Suzu-ime-v0.4.0", "draft": false, "prerelease": false, "body": "## 变化\n- **新功能**\n- 修复 `bug`",
-               "html_url": "https://github.com/1zumiii/suzu-ime/releases/tag/Suzu-ime-v0.4.0",
+               "html_url": "https://github.com/atYuguo/suzu-ime/releases/tag/Suzu-ime-v0.4.0",
                "assets": [
-                 {"name": "suzu-ime-v0.4.0-arm64-i8mm.apk", "size": 100, "digest": "sha256:aa", "browser_download_url": "https://x/i8mm.apk"},
-                 {"name": "suzu-ime-v0.4.0-arm64-i8mm.apk.sha256", "size": 1, "digest": "sha256:bb", "browser_download_url": "https://x/i8mm.sha"},
-                 {"name": "suzu-ime-v0.4.0-arm64.apk", "size": 200, "digest": "sha256:cc", "browser_download_url": "https://x/plain.apk"}
+                 {"name": "suzu-android-v0.4.0-arm64-i8mm.apk", "size": 100, "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "browser_download_url": "https://github.com/atYuguo/suzu-ime/releases/download/Suzu-ime-v0.4.0/suzu-android-v0.4.0-arm64-i8mm.apk"},
+                 {"name": "suzu-android-v0.4.0-arm64-i8mm.apk.sha256", "size": 1, "digest": "sha256:bb", "browser_download_url": "https://x/i8mm.sha"},
+                 {"name": "suzu-android-v0.4.0-arm64.apk", "size": 200, "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "browser_download_url": "https://github.com/atYuguo/suzu-ime/releases/download/Suzu-ime-v0.4.0/suzu-android-v0.4.0-arm64.apk"}
                ]},
               {"tag_name": "Suzu-ime-v0.5.0-rc1", "draft": false, "prerelease": true, "body": "", "assets": []},
               {"tag_name": "desktop-v0.3.1", "draft": false, "prerelease": false, "body": "", "assets": []},
-              {"tag_name": "suzu-ime-v0.2.0", "draft": false, "prerelease": false, "body": "",
-               "assets": [{"name": "suzu-ime-v0.2.0-arm64.apk", "size": 1, "digest": "sha256:dd", "browser_download_url": "https://x/old.apk"}]}
+              {"tag_name": "Suzu-ime-v0.2.0", "draft": false, "prerelease": false, "body": "",
+               "assets": [{"name": "suzu-android-v0.2.0-arm64.apk", "size": 1, "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "browser_download_url": "https://github.com/atYuguo/suzu-ime/releases/download/Suzu-ime-v0.2.0/suzu-android-v0.2.0-arm64.apk"}]}
             ]
             """.trimIndent()
 
         "picks the i8mm package on i8mm chips" {
             val r = AppUpdater.parseReleases(json, i8mm = true)
             r.map { it.version } shouldBe listOf("0.4.0")
-            r[0].apk.url shouldBe "https://x/i8mm.apk"
-            r[0].apk.sha256 shouldBe "aa"
+            r[0].apk.url shouldBe "https://github.com/atYuguo/suzu-ime/releases/download/Suzu-ime-v0.4.0/suzu-android-v0.4.0-arm64-i8mm.apk"
+            r[0].apk.sha256 shouldBe "aa".repeat(32)
         }
 
         "picks the universal package otherwise and skips prereleases and desktop tags" {
             val r = AppUpdater.parseReleases(json, i8mm = false)
             r.map { it.version } shouldBe listOf("0.4.0", "0.2.0")
-            r[0].apk.url shouldBe "https://x/plain.apk"
+            r[0].apk.url shouldBe "https://github.com/atYuguo/suzu-ime/releases/download/Suzu-ime-v0.4.0/suzu-android-v0.4.0-arm64.apk"
             r[0].apk.size shouldBe 200L
         }
 
@@ -52,10 +52,10 @@ class AppUpdaterTest :
         }
 
         "reads the tag from the latest-release redirect" {
-            AppUpdater.tagOfReleaseUrl("https://github.com/1zumiii/suzu-ime/releases/tag/Suzu-ime-v1.9.0") shouldBe "Suzu-ime-v1.9.0"
+            AppUpdater.tagOfReleaseUrl("https://github.com/atYuguo/suzu-ime/releases/tag/Suzu-ime-v1.9.0") shouldBe "Suzu-ime-v1.9.0"
             AppUpdater.tagOfReleaseUrl("https://github.com/other/repo/releases/tag/v9.0.0") shouldBe null
-            AppUpdater.tagOfReleaseUrl("https://github.com/1zumiii/suzu-ime/releases") shouldBe null
-            AppUpdater.tagOfReleaseUrl("http://github.com/1zumiii/suzu-ime/releases/tag/Suzu-ime-v1.9.0") shouldBe null
+            AppUpdater.tagOfReleaseUrl("https://github.com/atYuguo/suzu-ime/releases") shouldBe null
+            AppUpdater.tagOfReleaseUrl("http://github.com/atYuguo/suzu-ime/releases/tag/Suzu-ime-v1.9.0") shouldBe null
             AppUpdater.versionOfTag("Suzu-ime-v1.9.0") shouldBe "1.9.0"
             AppUpdater.versionOfTag("android-v0.4.0") shouldBe null
         }
@@ -64,16 +64,27 @@ class AppUpdaterTest :
             val hex = "ab".repeat(32)
             AppUpdater.sha256FromChecksumFile("${hex.uppercase()}  suzu-android-v1.9.0-arm64.apk\n") shouldBe hex
             AppUpdater.sha256FromChecksumFile("not-a-hash  x.apk") shouldBe null
-            val page = "https://github.com/1zumiii/suzu-ime/releases/tag/Suzu-ime-v1.9.0"
+            val page = "https://github.com/atYuguo/suzu-ime/releases/tag/Suzu-ime-v1.9.0"
             val plain = AppUpdater.fallbackRelease("Suzu-ime-v1.9.0", page, i8mm = false, sha256 = hex, size = 42L)!!
             plain.version shouldBe "1.9.0"
             plain.notes shouldBe ""
             plain.apk.name shouldBe "suzu-android-v1.9.0-arm64.apk"
-            plain.apk.url shouldBe "https://github.com/1zumiii/suzu-ime/releases/download/Suzu-ime-v1.9.0/suzu-android-v1.9.0-arm64.apk"
+            plain.apk.url shouldBe "https://github.com/atYuguo/suzu-ime/releases/download/Suzu-ime-v1.9.0/suzu-android-v1.9.0-arm64.apk"
             plain.apk.sha256 shouldBe hex
             plain.apk.size shouldBe 42L
             AppUpdater.fallbackRelease("Suzu-ime-v1.9.0", page, i8mm = true, sha256 = hex, size = 0L)!!.apk.name shouldBe
                 "suzu-android-v1.9.0-arm64-i8mm.apk"
+        }
+
+        "rejects upstream, mirror, mismatched package names and missing digests" {
+            for (bad in listOf(
+                json.replace("atYuguo", "1zumiii"),
+                json.replace("github.com", "mirror.suzu-ime.com"),
+                json.replace("suzu-android-v", "suzu-ime-v"),
+                json.replace("sha256:", "invalid:"),
+            )) {
+                AppUpdater.parseReleases(bad, i8mm = false).shouldBeEmpty()
+            }
         }
 
         "compares versions numerically" {

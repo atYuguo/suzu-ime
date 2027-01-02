@@ -18,10 +18,11 @@ internal static class OfflineTestCli
 
     public static int Run(string[] args)
     {
+        NetworkPolicy.TestState.Value = Path.Combine(Path.GetDirectoryName(args[1])!, "state");
         var secrets = new EnvironmentSecret();
-        var a = new OfflineActions(args[1], new OfflineCore(args[0]), secrets, new RemoteHttpOptions { IdleTimeout = TimeSpan.FromSeconds(5) });
+        var a = new OfflineActions(args[1], new OfflineCore(args[0]), secrets, new RemoteHttpOptions { LoopbackCertificate = Environment.GetEnvironmentVariable("SUZU_TEST_DAV_CERT"), IdleTimeout = TimeSpan.FromSeconds(5) });
         OfflineSetupResult SetUp(OfflineSetupKind kind, string code = "") =>
-            a.SetUp(new OfflineDraft("webdav", args[3], "alice", secrets.Read("") ?? "", true), kind, code);
+            a.SetUp(new OfflineDraft("webdav", args[3], "alice", secrets.Read("") ?? "", false), kind, code);
         OfflineOutcome? Task(OfflineKind kind, string slot = "") => a.Perform(new OfflineTask(kind, slot), force: args[^1] == "force");
         try
         {

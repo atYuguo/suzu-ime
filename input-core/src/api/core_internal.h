@@ -2,6 +2,10 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <set>
+#include <thread>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -28,6 +32,12 @@ struct SuzuCore {
     std::unique_ptr<suzu::input::EventQueue> events;
     std::unique_ptr<suzu::input::AiBreaker> breaker;
     suzu::input::RimeCoreStatePtr rime;
+    // 所有桌面输入框共用一个按截止时间唤醒的计时器。锁序为 ctx_mu → rime_mu → 业务层锁。
+    std::mutex ctx_mu;
+    std::condition_variable ctx_changed;
+    std::set<SuzuSession *> ctx_pending;
+    std::thread ctx_worker;
+    bool ctx_stop = false;
     std::atomic<uint64_t> swap_gen{0};   // 光标换词：每次请求或取消加一，进行中的旧请求见到不一致就放弃
     std::mutex swap_mu;                  // 光标换词：同一时刻只跑一个查询，排队的旧请求拿到锁后见代次已变直接返回
 };
@@ -39,9 +49,10 @@ struct SuzuSession {
     bool secure_input = false;
     std::string app_id;
 
-    // 宿主上文可由前端的后台线程推入，单独加锁
-    std::mutex ctx_mu;
+    // 后台可推入宿主上文，由 core->ctx_mu 保护。
     uint64_t ctx_generation = 0;
+    bool ctx_inactive = false;
+    std::chrono::steady_clock::time_point ctx_until{};
     int32_t ctx_source = SUZU_CONTEXT_NONE;
     std::string ctx_text;
 

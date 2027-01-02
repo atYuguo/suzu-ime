@@ -643,7 +643,7 @@ public sealed class GalleryMiniPreview : Grid
 
     private static CachedImage? LoadLocal(string path)
     {
-        if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
+        if (!NetworkPolicy.LocalPath(path) || !File.Exists(path)) return null;
         string key = $"file|{path}|{File.GetLastWriteTimeUtc(path).Ticks}";
         if (s_images.TryGetValue(key, out CachedImage? hit)) return hit;
         try

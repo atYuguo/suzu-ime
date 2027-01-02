@@ -33,12 +33,12 @@ struct OfflineCore: Sendable {
     }
 }
 
-/// 粘贴来的内容：整段加入信息，或只有同步码
+/// 手动输入的加入信息或同步码
 struct OfflineInvite: Equatable, Sendable {
     var service = "", address = "", account = ""
     let code: String
 
-    /// 抄错或没复制完整时返回 nil
+    /// 抄错或没输完整时返回 nil
     static func parse(_ text: String) -> OfflineInvite? {
         var out: UnsafeMutablePointer<CChar>?
         guard suzu_sync_offline_parse_invite(text, &out) == SUZU_OK, let out else { return nil }
@@ -89,7 +89,7 @@ final class OfflineRunner: @unchecked Sendable {
 
     init(service: RemoteService, root: URL, password: String, core: OfflineCore, options: RemoteHTTP.Options = .init()) {
         adapter = service.service
-        http = RemoteHTTP(root: root, account: service.account, password: password, allowsHTTP: service.allowsHTTP, options: options)
+        http = RemoteHTTP(root: root, account: service.account, password: password, options: options)
         self.core = core
     }
 
@@ -97,12 +97,14 @@ final class OfflineRunner: @unchecked Sendable {
     var isCancelled: Bool { http.isCancelled }
 
     func probe() -> OfflineProbe {
-        let name = "suzu-check-\(UUID().uuidString.lowercased()).tmp"
-        return withExtendedLifetime(self) { Self.take(suzu_remote_probe(adapter, remoteHTTP, name)) } ?? OfflineProbe(error: "other")
+        guard NetworkAccess.current.webDAV else { return OfflineProbe(error: "cancelled") }
+        // The native probe only lists the directory. No test file is created.
+        return withExtendedLifetime(self) { Self.take(suzu_remote_probe(adapter, remoteHTTP, "")) } ?? OfflineProbe(error: "other")
     }
 
     func run(_ task: OfflineTask, server: String, force: Bool = false) -> OfflineOutcome {
-        withExtendedLifetime(self) { Self.take(suzu_remote_run(adapter, remoteHTTP, remoteCore, task.json(force: force), server)) } ?? OfflineOutcome(failure: "other")
+        guard NetworkAccess.current.webDAV else { return OfflineOutcome(failure: "cancelled") }
+        return withExtendedLifetime(self) { Self.take(suzu_remote_run(adapter, remoteHTTP, remoteCore, task.json(force: force), server)) } ?? OfflineOutcome(failure: "other")
     }
 
     private static func take<T: Decodable>(_ s: UnsafeMutablePointer<CChar>) -> T? {

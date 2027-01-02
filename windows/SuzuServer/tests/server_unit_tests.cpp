@@ -923,7 +923,10 @@ void TestOfflineHost() {
 }
 
 // 启动后等 15 秒做第一次。设置程序由本程序扮演：记下收到的目录，返回“等用户处理”
-int RunOfflineAuto(const std::filesystem::path& dir) {
+int RunOfflineAuto(const std::filesystem::path& root) {
+  const auto dir = root / L"rime";
+  std::filesystem::create_directories(root / L"state");
+  std::ofstream(root / L"state" / L"allow-webdav.v1") << "1";
   std::error_code ec;
   std::filesystem::remove_all(dir, ec);
   std::filesystem::create_directories(dir / L"suzu_sync", ec);

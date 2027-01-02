@@ -62,7 +62,6 @@ typedef struct SuzuCoreApi {
   __typeof__(&suzu_sync_link_close) _Nullable suzu_sync_link_close;
   __typeof__(&suzu_sync_link_free) _Nullable suzu_sync_link_free;
   /* 离线同步（ime-303） */
-  __typeof__(&suzu_sync_send_offer) _Nullable suzu_sync_send_offer;
   __typeof__(&suzu_sync_accept_offers) _Nullable suzu_sync_accept_offers;
   __typeof__(&suzu_sync_offline_create) _Nullable suzu_sync_offline_create;
   __typeof__(&suzu_sync_offline_join) _Nullable suzu_sync_offline_join;

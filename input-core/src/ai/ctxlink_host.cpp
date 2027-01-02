@@ -107,7 +107,13 @@ void ctxlink_update_host_context(const SuzuSession * session, bool secure_input,
         auto & st = state();
         std::lock_guard<std::mutex> lock(st.mu);
         if (st.active_session != session) return;
-        if (st.secure_input != secure_input) ctxlink_end_composition();
+        if (st.secure_input != secure_input || (st.valid && (source == SUZU_CONTEXT_NONE || text.empty()))) {
+            st.fg_changed = true;
+            ctxlink_end_composition();
+#if defined(SUZU_HAS_AI)
+            suzu::shared_engine().forget_memo();
+#endif
+        }
         st.stale = false;   // 前端推来的新快照（为空也算）
         st.secure_input = secure_input;
         if (secure_input || source == SUZU_CONTEXT_NONE || text.empty()) {

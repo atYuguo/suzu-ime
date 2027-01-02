@@ -1,4 +1,7 @@
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
+using Windows.System;
+using Windows.UI.Core;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -11,6 +14,43 @@ namespace SuzuSettings.Views;
 /// </summary>
 public static class EditorFocus
 {
+    // Also covers generated editors (dialogs, number controls, lists). Intercept
+    // edit commands, never subscribe to or inspect the system data object.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Control, object> Protected = new();
+    public static void ProtectEditors()
+    {
+        FocusManager.GettingFocus += (_, e) =>
+        {
+            if (e.NewFocusedElement is not Control editor || !IsEditor(editor) ||
+                Protected.TryGetValue(editor, out _)) return;
+            Protected.Add(editor, new object());
+            editor.ContextFlyout = null;
+            editor.ContextRequested += (_, args) => args.Handled = true;
+            editor.PreviewKeyDown += (_, key) =>
+            {
+                static bool Down(VirtualKey k) =>
+                    InputKeyboardSource.GetKeyStateForCurrentThread(k).HasFlag(CoreVirtualKeyStates.Down);
+                if ((Down(VirtualKey.Control) && key.Key is VirtualKey.C or VirtualKey.X or VirtualKey.V or VirtualKey.Insert) ||
+                    (Down(VirtualKey.Shift) && key.Key is VirtualKey.Insert or VirtualKey.Delete))
+                    key.Handled = true;
+            };
+            switch (editor)
+            {
+                case TextBox box:
+                    box.SelectionFlyout = null;
+                    box.Paste += (_, args) => args.Handled = true;
+                    break;
+                case PasswordBox password:
+                    password.Paste += (_, args) => args.Handled = true;
+                    break;
+                case RichEditBox rich:
+                    rich.SelectionFlyout = null;
+                    rich.Paste += (_, args) => args.Handled = true;
+                    break;
+            }
+        };
+    }
+
     private static bool IsEditor(object? o) => o is TextBox or NumberBox or PasswordBox or RichEditBox;
 
     /// <summary>点在 root 里的空白处时，把焦点从输入框移到 rest。</summary>

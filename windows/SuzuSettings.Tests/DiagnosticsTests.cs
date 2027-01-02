@@ -80,12 +80,10 @@ public class RequestLogTests : IDisposable
     }
 
     [Fact]
-    public void DescribeTrimsLongErrorToOneLine()
+    public void DescribeOmitsAllErrorText()
     {
         string text = RequestLog.Describe("settings.write", 12, ControlStatus.Disconnected, 0, "line1\r\nline2" + new string('x', 400));
-        Assert.StartsWith("settings.write 12 ms status=Disconnected error=line1 line2", text);
-        Assert.DoesNotContain("\n", text);
-        Assert.EndsWith("…", text);
+        Assert.Equal("settings.write 12 ms status=Disconnected", text);
     }
 
     [Fact]

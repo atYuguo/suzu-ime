@@ -1,6 +1,28 @@
 import AppKit
 import SwiftUI
 
+/// Block AppKit's default field-editor actions as well as application menu items.
+/// This applies only to the settings process, never to the user's active host application.
+@MainActor
+private final class SettingsApplication: NSApplication {
+    static func blocked(_ action: Selector?) -> Bool {
+        guard let action else { return false }
+        let name = NSStringFromSelector(action).lowercased()
+        return name.hasPrefix("copy") || name.hasPrefix("paste") || name == "cut:" || name.hasPrefix("yank")
+    }
+
+    override func sendAction(_ action: Selector, to target: Any?, from sender: Any?) -> Bool {
+        guard !Self.blocked(action) else { return false }
+        return super.sendAction(action, to: target, from: sender)
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, event.modifierFlags.contains(.command),
+           let key = event.charactersIgnoringModifiers?.lowercased(), ["c", "x", "v"].contains(key) { return }
+        super.sendEvent(event)
+    }
+}
+
 // MARK: - App 入口与自检
 
 @MainActor
@@ -11,7 +33,12 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         installMainMenu(on: NSApp)
         let store = SettingsStore()
-        let hosting = NSHostingController(rootView: SettingsRootView(store: store))
+        NotificationCenter.default.addObserver(self, selector: #selector(filterMenu(_:)),
+                                               name: NSMenu.didBeginTrackingNotification, object: nil)
+        let hosting = NSHostingController(rootView: SettingsRootView(store: store)
+            .environment(\.openURL, OpenURLAction { url in
+                NetworkAccess.current.permitsLink(url) ? .systemAction : .discarded
+            }))
         let win = NSWindow(contentViewController: hosting)
         Self.dress(win)
         win.setContentSize(NSSize(width: 1180, height: 760))
@@ -22,6 +49,11 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate {
         SettingsScrollbars.shared.start(in: win)
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    @objc private func filterMenu(_ note: Notification) {
+        guard let menu = note.object as? NSMenu else { return }
+        for item in menu.items where SettingsApplication.blocked(item.action) { menu.removeItem(item) }
     }
 
     /// 窗口的样子，布局自检画图时也用
@@ -57,9 +89,6 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate {
         let application = submenu("Suzu 设置")
         application.addItem(withTitle: "关于 Suzu 设置", action: #selector(openAbout(_:)), keyEquivalent: "").target = self
         application.addItem(.separator())
-        let services = NSMenu(title: "服务")
-        application.addItem(withTitle: services.title, action: nil, keyEquivalent: "").submenu = services
-        application.addItem(.separator())
         application.addItem(withTitle: "隐藏 Suzu 设置", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         application.addItem(withTitle: "隐藏其他", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
             .keyEquivalentModifierMask = [.command, .option]
@@ -73,9 +102,6 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate {
         edit.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "z")
             .keyEquivalentModifierMask = [.command, .shift]
         edit.addItem(.separator())
-        edit.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        edit.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        edit.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
 
         let windows = submenu("窗口")
@@ -88,7 +114,6 @@ final class SettingsAppDelegate: NSObject, NSApplicationDelegate {
         let help = submenu("帮助")
         help.addItem(withTitle: "使用引导", action: #selector(openGuide(_:)), keyEquivalent: "?").target = self
         app.mainMenu = bar
-        app.servicesMenu = services
         app.windowsMenu = windows
         app.helpMenu = help
     }
@@ -167,7 +192,7 @@ struct SuzuSettingsMain {
         }
 
         SettingsScrollbars.useOverlayStyle()
-        let app = NSApplication.shared
+        let app = SettingsApplication.shared
         let delegate = SettingsAppDelegate()
         app.delegate = delegate
         withExtendedLifetime(delegate) {

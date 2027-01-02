@@ -148,9 +148,14 @@ target_compile_definitions(suzu_input_core PRIVATE SUZU_HAS_AI=1)
 
 # 离线同步的远端存储接口与搬运流程（ime-303）：不接触密钥，也不进输入法进程，由设置程序链接
 add_library(suzu_sync_remote STATIC EXCLUDE_FROM_ALL
+  src/sync/crypto.cpp third_party/monocypher/monocypher.c
   src/sync/remote/adapters.cpp src/sync/remote/webdav.cpp src/sync/remote/transfer.cpp src/sync/remote/probe.cpp
   src/sync/folder_protocol.cpp src/sync/folder_files.cpp src/util/json_lite.cpp)
 target_include_directories(suzu_sync_remote PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src" "${SUZU_REPO_ROOT}/core")
+target_include_directories(suzu_sync_remote PRIVATE third_party/monocypher)
+if(WIN32)
+  target_link_libraries(suzu_sync_remote PRIVATE bcrypt)
+endif()
 if(MSVC)
   target_compile_options(suzu_sync_remote PUBLIC /utf-8 /Zc:preprocessor)
 endif()
@@ -200,6 +205,7 @@ if(SUZU_INPUT_CORE_TESTS)
   # 新引擎经 C 接口的行为：旧用户词导入、受限输入、小黑屋、同步、重新部署
   add_executable(suzu_hollow_backend_test tests/hollow_backend_test.cpp)
   suzu_utf8_codepage(suzu_hollow_backend_test)
+  target_include_directories(suzu_hollow_backend_test PRIVATE src)
   target_link_libraries(suzu_hollow_backend_test PRIVATE suzu_input_core)
   if(MSVC)
     target_compile_options(suzu_hollow_backend_test PRIVATE /utf-8 /Zc:preprocessor)

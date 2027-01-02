@@ -66,12 +66,12 @@ abstract class PaddingPreferenceFragment : PreferenceFragmentCompat() {
             }
             is EditTextPreference -> {
                 val layout = TextInputLayout(ctx, null, com.google.android.material.R.attr.textInputOutlinedStyle)
-                val edit = TextInputEditText(layout.context)
+                val edit = PrivateEditText(layout.context)
                 layout.addView(edit)
                 if (preference is EditTextIntPreference) {
                     preference.bindEditText(edit)
                 } else {
-                    // 剪贴板规则等：每行一条，允许多行
+                    // 每行一条，允许多行
                     edit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
                     edit.maxLines = 6
                     edit.setText(preference.text)

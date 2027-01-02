@@ -45,7 +45,6 @@ class AppPrefs(
     val internal = Internal(shared)
     val general = General(shared).register()
     val keyboard = Keyboard(shared).register()
-    val clipboard = Clipboard(shared).register()
     val advanced = Advanced(shared).register()
 
     @Keep
@@ -159,8 +158,6 @@ class AppPrefs(
             const val VIBRATE_ON_KEY_REPEAT = "vibrate_on_key_repeat"
             const val VIBRATION_DURATION = "vibration_duration"
             const val VIBRATION_AMPLITUDE = "vibration_amplitude"
-            const val SPEAK_ON_KEYPRESS = "speak_on_keypress"
-            const val SPEAK_ON_COMMIT = "speak_on_commit"
             const val POPUP_ON_KEY_PRESS = "show_key_popup"
             const val SWIPE_TRAVEL = "key_swipe_travel"
             const val LONG_PRESS_TIMEOUT = "key_long_press_timeout"
@@ -169,7 +166,6 @@ class AppPrefs(
             const val SLIDE_STEP_SIZE = "key_slide_step_size"
 
             const val HOOK_CTRL_A = "hook_ctrl_a"
-            const val HOOK_CTRL_CV = "hook_ctrl_cv"
             const val HOOK_CTRL_ZY = "hook_ctrl_zy"
 
             const val MAX_SPAN_COUNT = "max_span_count"
@@ -389,8 +385,6 @@ class AppPrefs(
             defaultLabel = R.string.system_default,
         ) { vibrateOnKeyPress.getValue() }
 
-        val speakOnKeyPress = switch(R.string.speak_on_keypress, SPEAK_ON_KEYPRESS, false)
-        val speakOnCommit = switch(R.string.speak_on_commit, SPEAK_ON_COMMIT, false)
         val popupOnKeyPress = switch(R.string.popup_on_key_press, POPUP_ON_KEY_PRESS, false)
         val swipeTravel = int(
             R.string.key_swipe_travel,
@@ -470,58 +464,7 @@ class AppPrefs(
         )
 
         val hookCtrlA = switch(R.string.hook_ctrl_a, HOOK_CTRL_A, false)
-        val hookCtrlCV = switch(R.string.hook_ctrl_cv, HOOK_CTRL_CV, false)
         val hookCtrlZY = switch(R.string.hook_ctrl_zy, HOOK_CTRL_ZY, false)
-    }
-
-    class Clipboard(
-        shared: SharedPreferences,
-    ) : PreferenceDelegateOwner(shared, R.string.clipboard) {
-        companion object {
-            const val CLIPBOARD_LISTENING = "clipboard_listening"
-            const val CLIPBOARD_LIMIT = "clipboard_clipboard_limit"
-            const val CLIPBOARD_COMPARE_RULES = "clipboard_clipboard_compare"
-            const val CLIPBOARD_OUTPUT_RULES = "clipboard_clipboard_output"
-            const val CLIPBOARD_SUGGESTION = "clipboard_suggestion"
-            const val CLIPBOARD_SUGGESTION_TIMEOUT = "clipboard_suggestion_timeout"
-            const val CLIPBOARD_RETURN_AFTER_PASTE = "clipboard_return_after_paste"
-        }
-        val clipboardListening = switch(R.string.clipboard_listening, CLIPBOARD_LISTENING, true)
-        val clipboardLimit = int(
-            R.string.clipboard_limit,
-            CLIPBOARD_LIMIT,
-            10,
-        ) { clipboardListening.getValue() }
-        val clipboardCompareRules = editText(
-            R.string.clipboard_compare_rules,
-            CLIPBOARD_COMPARE_RULES,
-            "",
-            R.string.a_regular_expression_per_line,
-        ) { clipboardListening.getValue() }
-        val clipboardOutputRules = editText(
-            R.string.clipboard_output_rules,
-            CLIPBOARD_OUTPUT_RULES,
-            "",
-            R.string.a_regular_expression_per_line,
-        ) { clipboardListening.getValue() }
-        val clipboardSuggestion = switch(
-            R.string.clipboard_suggestion,
-            CLIPBOARD_SUGGESTION,
-            true,
-        ) { clipboardListening.getValue() }
-        val clipboardSuggestionTimeout = int(
-            R.string.clipboard_suggestion_timeout,
-            CLIPBOARD_SUGGESTION_TIMEOUT,
-            20,
-            0,
-            100,
-            "s",
-        ) { clipboardListening.getValue() && clipboardSuggestion.getValue() }
-        val clipboardReturnAfterPaste = switch(
-            R.string.clipboard_return_after_paste,
-            CLIPBOARD_RETURN_AFTER_PASTE,
-            true,
-        ) { clipboardListening.getValue() }
     }
 
     class Advanced(
@@ -552,7 +495,6 @@ class AppPrefs(
         sp.edit {
             listOf(
                 keyboard,
-                clipboard,
             ).forEach { category ->
                 category.preferenceDelegates.forEach {
                     it.value.putValueTo(this@edit)

@@ -19,7 +19,6 @@ import kotlinx.serialization.json.longOrNull
 import timber.log.Timber
 import java.io.File
 import java.net.HttpURLConnection
-import java.net.URL
 
 data class RemoteFile(val name: String, val url: String, val sha256: String, val size: Long)
 
@@ -141,7 +140,7 @@ object SuzuModels {
                 vocabSize = o.num("vocab_size") ?: 0,
                 topGate = o.str("top_gate"),
             )
-            val ok = ID.matches(m.id) && m.title.length in 1..60 && m.title.none { it.isISOControl() } &&
+            val ok = ID.matches(m.id) && m.id !in setOf(".", "..") && m.title.length in 1..60 && m.title.none { it.isISOControl() } &&
                 REPO.matches(m.repo) && !m.repo.contains("..") && REVISION.matches(m.revision) && FILE.matches(m.filename) &&
                 SHA.matches(m.weightsSha) && SHA.matches(m.vocabSha) &&
                 m.weightsSize in 1..MAX_MODEL_BYTES && m.vocabSize in 1..MAX_MODEL_BYTES &&
@@ -170,6 +169,7 @@ object SuzuModels {
     /** 在后台线程调用：拉取最新名录，成功则更新列表与缓存 */
     fun refresh() {
         loadCache()
+        if (!NetworkAccess.online) return
         // 延迟竞速：先读 GitHub，1 秒还没结果再加读 Suzu 镜像上的同一份名录；读到的不是有效名录（拦截页等）算失败
         val text = runCatching {
             ReleaseMirror.hedgedBlocking(
@@ -184,10 +184,7 @@ object SuzuModels {
     }
 
     private fun fetchCatalog(url: String): String {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 10_000
-            readTimeout = 10_000
-        }
+        val conn = ReadHttp.open(url, ReadHttp.Source.CATALOG, timeout = 10_000)
         return try {
             check(conn.responseCode == HttpURLConnection.HTTP_OK)
             conn.inputStream.use { input ->

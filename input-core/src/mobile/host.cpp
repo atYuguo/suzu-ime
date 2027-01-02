@@ -318,8 +318,10 @@ std::vector<std::string> Host::dictionaries() {
 bool Host::backup(const std::string & dict) {
     const std::string & ud = impl_->core.user_data_dir;
     const std::string id = sync::installation_id(ud);
-    if (id.empty()) return false;
-    const std::string path = (std::filesystem::u8path(sync::sync_dir(ud)) / id / std::filesystem::u8path(dict + ".userdb.txt")).u8string();
+    if (id.empty() || dict.empty() || dict.find_first_of("/\\:") != std::string::npos) return false;
+    const auto file = std::filesystem::u8path(sync::sync_dir(ud)) / id / std::filesystem::u8path(dict + ".userdb.txt");
+    if (!sync::local_snapshot(file)) return false;
+    const std::string path = file.u8string();
     return impl_->on_engine([&](hollow::Engine & e) { return e.backup(dict, path, id); }).value_or(false);
 }
 int Host::restore(const std::string & file) {

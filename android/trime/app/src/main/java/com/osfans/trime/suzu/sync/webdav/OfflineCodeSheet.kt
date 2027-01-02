@@ -5,17 +5,11 @@
 
 package com.osfans.trime.suzu.sync.webdav
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.graphics.Typeface
-import android.os.Build
-import android.os.PersistableBundle
 import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.bottomsheet.BottomSheetDialog
@@ -66,29 +60,11 @@ internal class OfflineCodeSheet(
             message = ctx.getString(R.string.suzu_webdav_code_note),
             body = body,
             cancel = ctx.getString(android.R.string.cancel),
-            confirm =
-                SheetButton(ctx.getString(android.R.string.copy)) {
-                    scope.launch {
-                        SecretClip.copy(app, SuzuOffline.secret(app) { it.core.code() } ?: return@launch)
-                        Toast.makeText(app, R.string.suzu_webdav_copied, Toast.LENGTH_LONG).show()
-                    }
-                },
-        ).also { it.show() }
-    }
-}
-
-/** 复制同步码和加入信息。标成敏感内容，系统不显示预览，Suzu 自己的剪贴板记录也不收 */
-internal object SecretClip {
-    const val LABEL = "suzu-secret"
-
-    fun copy(
-        ctx: Context,
-        text: String,
-    ) {
-        val clip = ClipData.newPlainText(LABEL, text)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+            confirm = SheetButton(ctx.getString(android.R.string.ok)),
+        ).also {
+            it.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            it.setOnDismissListener { code.text = hidden }
+            it.show()
         }
-        (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(clip)
     }
 }

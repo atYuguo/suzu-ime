@@ -5,6 +5,8 @@
 
 package com.osfans.trime.suzu.settings
 
+import com.osfans.trime.suzu.ModelPermit
+
 import android.content.Context
 import android.view.Gravity
 import android.widget.LinearLayout
@@ -200,7 +202,7 @@ class PleromaPrefs(
         // 只缺 Ennoia 时不用换组合
         val other = usablePresets.size > 1 && missing.any { !it.refiner }
         return InferenceCardPreference.Mask(title, size, combining?.percent, enabled, other) {
-            if (combining != null) PleromaDownloads.stop() else if (p != null) startDownload(p)
+            if (combining != null) PleromaDownloads.stop() else if (p != null) confirmDownload(p)
         }
     }
 
@@ -308,19 +310,15 @@ class PleromaPrefs(
         p ?: return
         val missing = missingOf(p)
         if (missing.isEmpty() || missing.any { !it.canDownload }) return
-        ctx.settingsSheet(
-            icon = "download",
-            title = ctx.getString(R.string.suzu_pleroma_confirm_title),
-            message = ctx.getString(R.string.suzu_pleroma_confirm_message, missing.joinToString("、") { it.shortTitle }, mb(missing)),
-            cancel = ctx.getString(android.R.string.cancel),
-            confirm = SheetButton(ctx.getString(R.string.suzu_download_and_use)) { startDownload(p) },
-        ).show()
+        ModelPermit.ask(ctx, missing.joinToString("、") { it.shortTitle } + " · " + mb(missing) + " MB") { permit ->
+            startDownload(p, permit)
+        }
     }
 
     /** 下载完成时由 [PleromaActivation] 决定是否写入：期间改了选择或切回单模型就不写 */
-    private fun startDownload(p: Pair) {
+    private fun startDownload(p: Pair, permit: ModelPermit) {
         val app = ctx.applicationContext
-        activation.downloadAndUse(p) { outcome ->
+        activation.downloadAndUse(p, permit) { outcome ->
             if (outcome is PleromaActivation.Outcome.Applied && draft == outcome.combination) draft = null
             report(outcome, app)
         }

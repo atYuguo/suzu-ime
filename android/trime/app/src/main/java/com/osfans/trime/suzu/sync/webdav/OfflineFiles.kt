@@ -60,8 +60,6 @@ internal data class RemoteService(
     /** 用户确认过的地址，不含同步用的文件夹 */
     val address: String,
     val account: String,
-    /** 允许用 http 连内网。每台设备各自确认 */
-    val allowsHttp: Boolean = false,
 ) {
     val base: HttpUrl? get() = RemoteAddress.normalize(address)
     val root: HttpUrl? get() = base?.let(RemoteAddress::root)
@@ -78,14 +76,14 @@ internal data class RemoteService(
     fun save(files: OfflineFiles): Boolean =
         files.write(
             FILE,
-            JSONObject().put("service", service).put("address", address).put("account", account).put("allowsHTTP", allowsHttp),
+            JSONObject().put("service", service).put("address", address).put("account", account),
         )
 
     companion object {
         private const val FILE = "remote.json"
 
         fun load(files: OfflineFiles): RemoteService? =
-            files.read(FILE)?.let { RemoteService(it.optString("service"), it.optString("address"), it.optString("account"), it.optBoolean("allowsHTTP")) }
+            files.read(FILE)?.let { RemoteService(it.optString("service"), it.optString("address"), it.optString("account")) }
 
         fun remove(files: OfflineFiles) = files.remove(FILE)
     }
@@ -164,7 +162,7 @@ internal class KeystoreSecrets(
 
 /** 自动同步的记录。时间都是毫秒 */
 internal data class OfflineAuto(
-    val on: Boolean = true,
+    val on: Boolean = false,
     /** 上次完整同步，0 为还没有 */
     val last: Long = 0,
     /** 上次失败的代号，成功后清空 */
@@ -194,7 +192,7 @@ internal data class OfflineAuto(
         files.write(
             FILE,
             JSONObject()
-                .put("on", on).put("last", last).put("failure", failure).put("failures", failures)
+                .put("nv_auto", on).put("last", last).put("failure", failure).put("failures", failures)
                 .put("notBefore", notBefore).put("needsUser", needsUser).put("day", day).put("uploads", uploads),
         )
 
@@ -238,7 +236,7 @@ internal data class OfflineAuto(
         fun load(files: OfflineFiles): OfflineAuto {
             val o = files.read(FILE) ?: return OfflineAuto()
             return OfflineAuto(
-                o.optBoolean("on", true), o.optLong("last"), o.optString("failure"), o.optInt("failures"),
+                o.optBoolean("nv_auto", false), o.optLong("last"), o.optString("failure"), o.optInt("failures"),
                 o.optLong("notBefore"), o.optBoolean("needsUser"), o.optString("day"), o.optInt("uploads"),
             )
         }

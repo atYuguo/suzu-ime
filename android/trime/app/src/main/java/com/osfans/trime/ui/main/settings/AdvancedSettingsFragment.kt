@@ -15,12 +15,13 @@ import androidx.fragment.app.activityViewModels
 import androidx.lifecycle.lifecycleScope
 import androidx.preference.Preference
 import androidx.preference.PreferenceScreen
-import androidx.preference.SwitchPreferenceCompat
 import com.osfans.trime.data.prefs.AppPrefs
 import com.osfans.trime.data.prefs.PreferenceDelegate
 import com.osfans.trime.data.prefs.PreferenceDelegateFragment
 import com.osfans.trime.suzu.settings.SettingsDeploy
-import com.osfans.trime.suzu.SuzuFeatures
+import com.osfans.trime.ui.common.settingsSheet
+import com.osfans.trime.ui.common.SheetButton
+import android.os.Build
 import com.osfans.trime.ui.main.MainViewModel
 import com.osfans.trime.util.addCategory
 import com.osfans.trime.util.toast
@@ -39,8 +40,6 @@ class AdvancedSettingsFragment : PreferenceDelegateFragment(AppPrefs.defaultInst
 
     private val maintenanceControls = mutableListOf<Preference>()
 
-    // 诊断记录：用户目录里的 .enabled 文件。原生管线在部署时读取，所以改完重新部署一次。
-    // 部署期间这几个开关都不可用（离开页面再回来也一样），部署结束或超时后恢复，见 SettingsDeploy
     override fun onPreferenceUiCreated(screen: PreferenceScreen) {
         screen.addCategory(screen.context.getString(R.string.suzu_cat_setup)) {
             addPreference(
@@ -72,31 +71,38 @@ class AdvancedSettingsFragment : PreferenceDelegateFragment(AppPrefs.defaultInst
                 },
             )
         }
-        screen.addCategory(screen.context.getString(R.string.suzu_cat_diagnostics)) {
-            for (d in SuzuFeatures.Diag.entries) {
-                addPreference(
-                    SwitchPreferenceCompat(context).also(maintenanceControls::add).apply {
-                        isPersistent = false
-                        isIconSpaceReserved = false
-                        title = d.title
-                        summary = context.getString(R.string.suzu_diag_local_only, d.summary)
-                        isChecked = SuzuFeatures.isOn(d)
-                        isEnabled = !SettingsDeploy.running.value
-                        setOnPreferenceChangeListener { _, v ->
-                            if (SettingsDeploy.running.value) return@setOnPreferenceChangeListener false
-                            if (!SuzuFeatures.set(d, v as Boolean)) {
-                                context.toast(context.getString(R.string.suzu_diag_toggle_failed, d.title))
-                                return@setOnPreferenceChangeListener false
-                            }
-                            val app = context.applicationContext
-                            SettingsDeploy.start(viewModel.rime) { ok ->
-                                if (!ok) app.toast(app.getString(R.string.suzu_redeploy_failed))
-                            }
-                            true
-                        }
-                    },
-                )
-            }
+        screen.addCategory(screen.context.getString(R.string.nv_privacy)) {
+            addPreference(
+                Preference(context).apply {
+                    setTitle(R.string.nv_erase)
+                    setSummary(R.string.nv_erase_summary)
+                    setOnPreferenceClickListener {
+                        val ctx = context
+                        ctx.settingsSheet(
+                            icon = "delete_outline",
+                            title = ctx.getString(R.string.nv_erase),
+                            message = ctx.getString(R.string.nv_erase_warning),
+                            destructive = true,
+                            confirm = SheetButton(ctx.getString(R.string.nv_erase_confirm)) {
+                                val app = ctx.applicationContext
+                                val stores = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                                    listOf(app, app.createDeviceProtectedStorageContext())
+                                } else listOf(app)
+                                val ok = stores.map { storage ->
+                                    listOf("clipboard.db", "collection.db").map { name ->
+                                        runCatching {
+                                            !storage.getDatabasePath(name).exists() || storage.deleteDatabase(name)
+                                        }.getOrDefault(false)
+                                    }.all { it }
+                                }.all { it }
+                                ctx.toast(if (ok) R.string.nv_erased else R.string.nv_erase_failed)
+                            },
+                            cancel = ctx.getString(android.R.string.cancel),
+                        ).show()
+                        true
+                    }
+                },
+            )
         }
     }
 

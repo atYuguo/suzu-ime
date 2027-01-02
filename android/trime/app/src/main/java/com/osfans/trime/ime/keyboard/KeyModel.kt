@@ -27,9 +27,6 @@ enum class Nav(val rimeName: String, val repeats: Boolean = false) {
 
 enum class EditorOp(val label: String, val letter: Char) {
     SelectAll("全选", 'a'),
-    Cut("剪切", 'x'),
-    Copy("复制", 'c'),
-    Paste("粘贴", 'v'),
     Undo("撤销", 'z'),
 }
 
@@ -80,9 +77,7 @@ sealed interface KeyCommand {
 
     data object ToggleAscii : KeyCommand
 
-    data object PasteClipboard : KeyCommand
 
-    data object OpenClipboard : KeyCommand
 
     data object OpenSettings : KeyCommand
 
@@ -271,8 +266,6 @@ fun KeyCommand.defaultLabel(state: KeyState): String = when (this) {
         Nav.End -> "行尾"
     }
     KeyCommand.ToggleAscii -> if (state.asciiMode) "西文" else "中文"
-    KeyCommand.PasteClipboard -> "粘贴"
-    KeyCommand.OpenClipboard -> "剪贴"
     is KeyCommand.OpenSymbols -> group.label
     is KeyCommand.T9Pick -> state.t9Options.getOrNull(slot).orEmpty()
     else -> ""

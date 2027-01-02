@@ -109,7 +109,7 @@ extension SuzuInputController {
 
         menu.addItem(NSMenuItem.separator())
 
-        let syncItem = NSMenuItem(title: "同步用户数据", action: #selector(triggerSync), keyEquivalent: "")
+        let syncItem = NSMenuItem(title: "在本机备份用户数据", action: #selector(triggerSync), keyEquivalent: "")
         syncItem.target = self
         syncItem.isEnabled = state.canSync
         menu.addItem(syncItem)

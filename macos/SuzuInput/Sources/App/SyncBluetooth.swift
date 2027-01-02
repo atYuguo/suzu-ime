@@ -38,6 +38,7 @@ final class SyncBluetooth: NSObject, CBPeripheralManagerDelegate, @unchecked Sen
 
     func start(core: CoreHandle, sync: OpaquePointer) {
         queue.async { [self] in
+            guard NetworkAccess.current.bluetooth else { leave(); return }
             self.core = core
             self.sync = sync
             open()
@@ -50,7 +51,7 @@ final class SyncBluetooth: NSObject, CBPeripheralManagerDelegate, @unchecked Sen
     func detach() { queue.sync { leave() } }
 
     private func open() {
-        guard manager == nil, !stopping, let core, let sync else { return }
+        guard NetworkAccess.current.bluetooth, manager == nil, !stopping, let core, let sync else { return }
         guard core.library.api.pointee.suzu_sync_link_open != nil else { set(.unsupported); return }
         set(.starting)
         manager = CBPeripheralManager(delegate: self, queue: queue)
@@ -98,7 +99,7 @@ final class SyncBluetooth: NSObject, CBPeripheralManagerDelegate, @unchecked Sen
 
     private func transmit(_ link: SyncLink, _ data: Data, to central: CBCentral) -> Int32 {
         queue.sync {
-            guard links[central.identifier] === link, let manager, let output else { return -1 }
+            guard NetworkAccess.current.bluetooth, links[central.identifier] === link, let manager, let output else { return -1 }
             return manager.updateValue(data, for: output, onSubscribedCentrals: [central]) ? 1 : 0
         }
     }
@@ -135,7 +136,7 @@ final class SyncBluetooth: NSObject, CBPeripheralManagerDelegate, @unchecked Sen
 
     func peripheralManager(_ m: CBPeripheralManager, didAdd service: CBService, error: Error?) {
         if let error { bleLog.error("add service: \(error.localizedDescription)"); return }
-        guard m === manager, !stopping else { return }
+        guard NetworkAccess.current.bluetooth, m === manager, !stopping else { return }
         m.startAdvertising([CBAdvertisementDataServiceUUIDsKey: [Self.serviceID], CBAdvertisementDataLocalNameKey: Self.macName])
     }
 
@@ -147,7 +148,7 @@ final class SyncBluetooth: NSObject, CBPeripheralManagerDelegate, @unchecked Sen
     func peripheralManager(_ m: CBPeripheralManager, central: CBCentral, didSubscribeTo characteristic: CBCharacteristic) {
         guard m === manager else { return }
         subscribed.insert(central.identifier)
-        guard !stopping, let core, let sync else { return }
+        guard NetworkAccess.current.bluetooth, !stopping, let core, let sync else { return }
         links.removeValue(forKey: central.identifier)?.close(down: true)
         m.setDesiredConnectionLatency(.low, for: central)
         let link = SyncLink(core: core, send: { [self] link, data in transmit(link, data, to: central) },
@@ -167,6 +168,7 @@ final class SyncBluetooth: NSObject, CBPeripheralManagerDelegate, @unchecked Sen
     }
 
     func peripheralManager(_ m: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
+        guard NetworkAccess.current.bluetooth else { leave(); return }
         for r in requests where r.characteristic.uuid == Self.inputID {
             if let v = r.value { links[r.central.identifier]?.receive(v) }
         }

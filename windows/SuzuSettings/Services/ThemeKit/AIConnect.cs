@@ -21,7 +21,7 @@ public sealed class AIConnect(string program, string home, string? codexTool)
 {
     public const string ServerName = "suzu-theme";
     public const string About = "让 AI 助手通过 MCP 设计主题。";
-    private const string Repository = "https://github.com/1zumiii/suzu-ime";
+    private const string Repository = "https://github.com/atYuguo/suzu-ime";
 
     public static string DefaultProgram => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "SuzuMcp.exe"));
 
@@ -130,7 +130,7 @@ public sealed class AIConnect(string program, string home, string? codexTool)
 
     private string Codex(params string[] arguments)
     {
-        if (codexTool == null || !File.Exists(codexTool)) throw new ThemeFailure("未找到 Codex 命令行工具。可在“更多”中复制命令并手动添加。");
+        if (codexTool == null || !File.Exists(codexTool)) throw new ThemeFailure("未找到 Codex 命令行工具。");
         var start = new ProcessStartInfo(codexTool, arguments)
         {
             CreateNoWindow = true, UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
@@ -147,13 +147,13 @@ public sealed class AIConnect(string program, string home, string? codexTool)
             if (!run.WaitForExit(30_000))
             {
                 run.Kill();
-                throw new ThemeFailure("Codex 没有响应。可在“更多”中复制命令并手动添加。");
+                throw new ThemeFailure("Codex 没有响应。");
             }
-            return run.ExitCode == 0 ? text.GetAwaiter().GetResult() : throw new ThemeFailure("Codex 未能应用更改。可在“更多”中复制命令并手动添加。");
+            return run.ExitCode == 0 ? text.GetAwaiter().GetResult() : throw new ThemeFailure("Codex 未能应用更改。");
         }
         catch (System.ComponentModel.Win32Exception)
         {
-            throw new ThemeFailure("无法运行 Codex 命令行工具。可在“更多”中复制命令并手动添加。");
+            throw new ThemeFailure("无法运行 Codex 命令行工具。");
         }
     }
 
@@ -217,5 +217,5 @@ public sealed class AIConnect(string program, string home, string? codexTool)
         throw Unreadable(file);
     }
 
-    private static ThemeFailure Unreadable(string file) => new($"无法解析 {file}，原配置未修改。可在“更多”中复制配置并手动添加。");
+    private static ThemeFailure Unreadable(string file) => new($"无法解析 {file}，原配置未修改。");
 }

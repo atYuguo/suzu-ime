@@ -53,7 +53,6 @@ struct FilterConfig {
     int sentence_keep = 2;   // 覆盖全串的整句候选最多显示几条，不分字数；0 为不限
     std::string badge = "◇";
     bool badge_dim = true;
-    bool debug_latency = false;
     std::optional<std::string> dict;   // translator/dictionary
     UnifiedParams uni;
 

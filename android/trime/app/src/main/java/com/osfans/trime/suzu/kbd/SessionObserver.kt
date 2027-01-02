@@ -9,6 +9,7 @@ interface SessionObserver {
     fun onStartInput(editor: EditorSpec) {}
     fun onSelection(newStart: Int, newEnd: Int, composing: Boolean, jumped: Boolean) {}
     fun onCandidates(available: Boolean) {}
+    fun onContextExpired() {}
     fun onCommitted(text: String) {}
     fun onFinishInputView() {}
 

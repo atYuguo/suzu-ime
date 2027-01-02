@@ -8,15 +8,8 @@ package com.osfans.trime.ui.main.log
 import android.content.Context
 import android.util.AttributeSet
 import android.widget.HorizontalScrollView
-import androidx.core.content.ContextCompat
 import androidx.core.text.buildSpannedString
 import androidx.core.text.color
-import androidx.lifecycle.findViewTreeLifecycleOwner
-import androidx.lifecycle.lifecycleScope
-import com.osfans.trime.R
-import com.osfans.trime.util.Logcat
-import kotlinx.coroutines.flow.launchIn
-import kotlinx.coroutines.flow.onEach
 import com.osfans.trime.ui.common.themeColor
 import splitties.views.dsl.core.add
 import splitties.views.dsl.core.lParams
@@ -38,8 +31,6 @@ constructor(
     context: Context,
     attributeSet: AttributeSet? = null,
 ) : HorizontalScrollView(context, attributeSet) {
-    private var logcat: Logcat? = null
-
     private val logAdapter = LogAdapter()
 
     private val recyclerView =
@@ -55,11 +46,6 @@ constructor(
         )
     }
 
-    override fun onDetachedFromWindow() {
-        logcat?.shutdownLogFlow()
-        super.onDetachedFromWindow()
-    }
-
     fun append(content: String) {
         logAdapter.append(
             buildSpannedString {
@@ -67,38 +53,6 @@ constructor(
             },
         )
     }
-
-    fun setLogcat(logcat: Logcat) {
-        this.logcat = logcat
-        logcat.initLogFlow()
-        logcat.logFlow
-            .onEach(::buildColoredString)
-            .launchIn(findViewTreeLifecycleOwner()!!.lifecycleScope)
-    }
-
-    private fun buildColoredString(str: String) {
-        val color =
-            ContextCompat.getColor(
-                context,
-                when (str.codePointAt(19).toChar()) {
-                    'V' -> R.color.grey_700
-                    'D' -> R.color.grey_700
-                    'I' -> R.color.blue_500
-                    'W' -> R.color.yellow_800
-                    'E' -> R.color.red_400
-                    'F' -> R.color.red_A700
-                    else -> R.color.colorPrimary
-                },
-            )
-        logAdapter.append(
-            buildSpannedString {
-                color(color) { append(str) }
-            },
-        )
-    }
-
-    val currentLog: String
-        get() = logAdapter.fullLogString()
 
     fun clear() {
         logAdapter.clear()

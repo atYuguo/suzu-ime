@@ -18,6 +18,7 @@ final class SuzuInputController: NSObject, SuzuFrontendController {
     private(set) var session: SessionHandle?
     var reader: HostContextReader?
     private var generation: UInt64 = 0
+    private var contextExpiry: DispatchSourceTimer?
     var activation = UUID()
     var snapshot: Snapshot?
     var candidates: CandidatePage?
@@ -77,6 +78,7 @@ final class SuzuInputController: NSObject, SuzuFrontendController {
         // 换核心期间被激活的控制器没拿到会话，换完后的第一个键补上
         if SuzuApp.active !== self || session == nil { start(client) }
         if event.type == .keyDown { typed = true; noteEnglishActivity() }
+        if event.type == .keyDown || event.type == .leftMouseDown { extendContextLifetime() }
         host = client
         guard !updatePrivacy(), let session else { return false }
         if VoiceInput.shared.handle(event, in: self) {
@@ -176,6 +178,7 @@ final class SuzuInputController: NSObject, SuzuFrontendController {
             }
         }
         clearMarkedText()
+        session = nil
         snapshot = nil
         candidates = nil
         host = nil
@@ -232,15 +235,55 @@ final class SuzuInputController: NSObject, SuzuFrontendController {
         if !secure { startReader() }
     }
 
+    // End the AX text snapshots, caret baseline and swap offer after 29 s without user
+    // activity. AX polling, focus notifications and inference callbacks never extend this.
+    private func extendContextLifetime() {
+        if contextExpiry == nil {
+            let timer = DispatchSource.makeTimerSource(queue: .main)
+            timer.setEventHandler { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, SuzuApp.active === self else { return }
+                    self.clearInactiveSnapshot()
+                    self.reader?.suspendText()
+                    self.caretObserver?.stop()
+                    self.caretObserver = nil
+                    self.contextExpiry?.cancel()
+                    self.contextExpiry = nil
+                }
+            }
+            timer.activate()
+            contextExpiry = timer
+            reader?.resumeText()
+            if reader != nil { syncCursorSwap() }
+        }
+        contextExpiry?.schedule(deadline: .now() + .seconds(29), leeway: .milliseconds(50))
+    }
+
+    /// Forget the last committed string as well as surrounding text. Leave an
+    /// unfinished composition under the user's control.
+    private func clearInactiveSnapshot() {
+        dismissSwap()
+        guard snapshot?.composing != true else { return }
+        snapshot = nil
+        candidates = nil
+        SuzuApp.panel.hide()
+    }
+
     private func startReader() {
         guard reader == nil, let session, let appID,
               let frontmost = NSWorkspace.shared.frontmostApplication,
               frontmost.bundleIdentifier == appID else { return }
+        extendContextLifetime()
         let current = activation
         reader = HostContextReader(session: session, pid: frontmost.processIdentifier, generation: generation, privacyChanged: {
             Task { @MainActor in
                 guard let active = SuzuApp.active, active.activation == current else { return }
                 active.updatePrivacy()
+            }
+        }, fieldChanged: {
+            Task { @MainActor in
+                guard let active = SuzuApp.active, active.activation == current else { return }
+                active.clearInactiveSnapshot()
             }
         }, fieldFocused: {
             Task { @MainActor in
@@ -255,7 +298,7 @@ final class SuzuInputController: NSObject, SuzuFrontendController {
     /// 组字期间只暂停（见 apply）。激活、设置变化、发起换词时调用
     func syncCursorSwap() {
         guard SuzuApp.active === self else { return }
-        let usable = SuzuApp.cursorSwapEnabled && !secure && !CursorSwapper.unsupported(appID) && AXIsProcessTrusted()
+        let usable = contextExpiry != nil && reader != nil && SuzuApp.cursorSwapEnabled && !secure && !CursorSwapper.unsupported(appID) && AXIsProcessTrusted()
         if usable {
             startCaretObserver()
         } else {
@@ -275,12 +318,16 @@ final class SuzuInputController: NSObject, SuzuFrontendController {
         }, focusChanged: { [weak self] in
             // 同一 App 里换了输入框：旧焦点上的换词作废，换词面板收起
             guard let self, SuzuApp.active === self, self.activation == current else { return }
-            self.dismissSwap()
+            self.reader?.invalidate()
+            self.clearInactiveSnapshot()
+            self.noteHostEdit(SUZU_HOST_EDIT_OTHER)
         })
         caretObserver?.setPaused(snapshot?.composing == true)
     }
 
     private func stopReader() {
+        contextExpiry?.cancel()
+        contextExpiry = nil
         caretObserver?.stop()
         caretObserver = nil
         if let reader {
@@ -300,6 +347,9 @@ final class SuzuInputController: NSObject, SuzuFrontendController {
         secure = nowSecure
         if nowSecure {
             VoiceInput.shared.leave(self, commit: false)
+            dismissSwap()
+            caretObserver?.stop()
+            caretObserver = nil
             if eventIsSecure { stopReader() } else { reader?.invalidate() }
             SuzuApp.panel.hide()
             anchor = PanelAnchor()
@@ -344,7 +394,7 @@ final class SuzuInputController: NSObject, SuzuFrontendController {
         let commitBase = next.commitText == nil ? nil : reader?.freezeCommitBase()
         let inlineInterval = Self.signposter.beginInterval("inline_apply")
         inline.apply(commit: next.commitText, composition: composition,
-                     insert: InlineDiag.insert(client, appID: appID, frontMarked: inline.marked?.text.utf16.count ?? 0, next: next),
+                     insert: client.insertText(_:replacementRange:),
                      mark: client.setMarkedText(_:selectionRange:replacementRange:)) { [weak self] style, range in
             self?.markStyle(style, range) as? [NSAttributedString.Key: Any]
         }
@@ -545,9 +595,9 @@ enum SuzuApp {
             logger.error("Configuration rejected: \(detail ?? "-")")
             reportUpdateFailure(detail)
         case SUZU_EVENT_SYNC_SUCCEEDED:
-            active?.showNotice("已同步用户数据", duration: 1.5)
+            active?.showNotice("已备份到本机", duration: 1.5)
         case SUZU_EVENT_SYNC_FAILED:
-            active?.showNotice("用户数据同步失败，请检查日志", duration: 2.5)
+            active?.showNotice("本机备份失败", duration: 2.5)
         default:
             break
         }
@@ -580,6 +630,15 @@ enum SuzuApp {
     }
 
     static func observeHostChanges() {
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
+            Subscriptions.add(NSWorkspace.shared.notificationCenter, forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { active?.finish(commit: false) }
+            }
+        }
+        Subscriptions.add(DistributedNotificationCenter.default(), forName: Notification.Name("com.apple.screenIsLocked"),
+                          object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { active?.finish(commit: false) }
+        }
         Subscriptions.add(NSWorkspace.shared.notificationCenter, forName: NSWorkspace.didActivateApplicationNotification,
                                                           object: nil, queue: .main) { _ in
             Task { @MainActor in

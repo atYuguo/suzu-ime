@@ -1,6 +1,5 @@
 import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 @MainActor
 private final class GalleryPager: ObservableObject {
@@ -20,12 +19,12 @@ struct GalleryView: View {
     @ObservedObject var online: OnlineGallery
 
     /// 右上角“在线”开关：打开时整页改为浏览在线画廊
-    @AppStorage(OnlineGallery.modeKey) private var onlineMode = true
+    @ObservedObject private var access = NetworkPermissions.shared
+    @AppStorage(OnlineGallery.modeKey) private var showOnline = false
+    private var onlineMode: Bool { access.policy.internet && showOnline }
     @State private var filter: GalleryFilter = .all
     @State private var showSaveSheet = false
     @State private var task: ThemeTask?
-    @State private var isDropTargeted = false
-    @State private var draggingId: String?
     /// 已显示的本地卡片数。卡片按滚动位置分批准备（缩略图和官方标识），备好一批才显示一批
     /// 分批显示的进度。放在 ObservableObject 里：在 .task 的 await 之后改 @State，
     /// SwiftUI 有时要等到下一个鼠标或键盘事件才重绘，首屏就一直停在转圈
@@ -71,7 +70,14 @@ struct GalleryView: View {
                                     author: library.displayAuthor(for: item),
                                     isVerified: library.isVerifiedOfficial(item),
                                     isActive: library.activeThemeId == item.id,
-                                    isDragging: draggingId == item.id,
+                                    canMoveEarlier: index > 0,
+                                    canMoveLater: index + 1 < all.count,
+                                    move: { offset in
+                                        let target = index + offset
+                                        guard all.indices.contains(target) else { return }
+                                        library.moveItem(fromId: item.id, toId: all[target].id)
+                                        library.persistOrder()
+                                    },
                                     busy: library.busy || store.themeBusy || store.skinBusy,
                                     onApply: { library.apply(item, to: store) },
                                     onToggleFavorite: { library.toggleFavorite(item) },
@@ -92,19 +98,6 @@ struct GalleryView: View {
                                         pager.want = max(wantLimit, min(all.count, limit + Self.batchSize))
                                     }
                                 }
-                                .onDrag {
-                                    if let stale = draggingId, stale != item.id { library.persistOrder() }
-                                    draggingId = item.id
-                                    return NSItemProvider(object: NSString(string: "suzu-theme:\(item.id)"))
-                                }
-                                .onDrop(
-                                    of: [UTType.text, UTType.plainText],
-                                    delegate: GalleryReorderDropDelegate(
-                                        targetId: item.id,
-                                        draggingId: $draggingId,
-                                        library: library
-                                    )
-                                )
                             case .online(let theme):
                                 OnlineThemeCard(
                                     theme: theme,
@@ -169,36 +162,6 @@ struct GalleryView: View {
         }
         .task(id: onlineMode) {
             if onlineMode && online.phase == .idle { await online.load() }
-        }
-        .overlay {
-            if isDropTargeted && draggingId == nil {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 14)
-                        .fill(accent.opacity(0.10))
-                    RoundedRectangle(cornerRadius: 14)
-                        .strokeBorder(accent, style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
-                    VStack(spacing: 8) {
-                        Image(systemName: "arrow.down.doc")
-                            .font(.system(size: 30, weight: .medium))
-                            .foregroundStyle(accent)
-                        Text("松开以导入主题包")
-                            .font(.pageHeadline)
-                            .foregroundStyle(.primary)
-                        Text("支持多个 .zip 文件")
-                            .font(.pageCaption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(24)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
-                }
-                .padding(14)
-                .allowsHitTesting(false)
-            }
-        }
-        .onDrop(of: [.fileURL, .text], isTargeted: $isDropTargeted, perform: handleDrop)
-        .onChange(of: isDropTargeted) { _, targeted in
-            // 卡片拖到卡片之外松手、或拖出窗口后，拖动状态没有回调可清；拖动经过空白处离开时补一次收尾
-            if !targeted, draggingId != nil { finishReorder() }
         }
         .saveThemeSheet($showSaveSheet, library, store)
         .themeTasks($task, library, store)
@@ -309,44 +272,6 @@ struct GalleryView: View {
         return out
     }
 
-    private func finishReorder() {
-        draggingId = nil
-        library.persistOrder()
-    }
-
-    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        if draggingId != nil {   // 画廊卡片自己的拖动落在空白处：结束排序，不当作导入
-            finishReorder()
-            return true
-        }
-        let valid = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
-        guard !valid.isEmpty else { return false }
-        let group = DispatchGroup()
-        let lock = NSLock()
-        nonisolated(unsafe) var collected: [URL] = []
-        for provider in valid {
-            group.enter()
-            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                defer { group.leave() }
-                let url: URL?
-                if let data = item as? Data {
-                    url = URL(dataRepresentation: data, relativeTo: nil)
-                } else {
-                    url = item as? URL
-                }
-                if let url {
-                    lock.lock()
-                    collected.append(url)
-                    lock.unlock()
-                }
-            }
-        }
-        group.notify(queue: .main) {
-            library.importArchives(from: collected, applySingle: true, to: store)
-        }
-        return true
-    }
-
     private var emptyTitle: String {
         switch filter {
         case .all: return String(localized: "还没有主题")
@@ -370,36 +295,6 @@ struct GalleryView: View {
     }
 }
 
-private struct GalleryReorderDropDelegate: DropDelegate {
-    let targetId: String
-    @Binding var draggingId: String?
-    let library: ThemeLibraryStore
-
-    /// 只接收画廊卡片自己的拖动；外部拖进来的文字或文件交给外层的导入处理。
-    func validateDrop(info: DropInfo) -> Bool {
-        draggingId != nil
-    }
-
-    func dropEntered(info: DropInfo) {
-        guard let sourceId = draggingId, sourceId != targetId else { return }
-        withAnimation(.easeInOut(duration: 0.18)) {
-            library.moveItem(fromId: sourceId, toId: targetId)
-        }
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        guard draggingId != nil else { return nil }
-        return DropProposal(operation: .move)
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        guard draggingId != nil else { return false }
-        draggingId = nil
-        library.persistOrder()
-        return true
-    }
-}
-
 private struct GalleryThemeCard: View {
     let item: GalleryThemeItem
     let media: GalleryPreviewMedia
@@ -408,7 +303,9 @@ private struct GalleryThemeCard: View {
     let author: String
     let isVerified: Bool
     let isActive: Bool
-    let isDragging: Bool
+    let canMoveEarlier: Bool
+    let canMoveLater: Bool
+    let move: (Int) -> Void
     let busy: Bool
     let onApply: () -> Void
     let onToggleFavorite: () -> Void
@@ -507,6 +404,9 @@ private struct GalleryThemeCard: View {
                 }
                 Spacer(minLength: 0)
                 Menu {
+                    Button("向前移动") { move(-1) }.disabled(!canMoveEarlier)
+                    Button("向后移动") { move(1) }.disabled(!canMoveLater)
+                    Divider()
                     // 主题包只读
                     if item.meta.source == .custom {
                         Button("重命名…", action: onRename)
@@ -520,7 +420,10 @@ private struct GalleryThemeCard: View {
                     Button("导出主题包…", action: onExport)
                     if item.meta.source == .custom {
                         // 自制外观：打开画廊仓库，按投稿说明分享
-                        Button("去画廊分享…") { NSWorkspace.shared.open(OnlineGallery.shareURL) }
+                        Button("去画廊分享…") {
+                            if NetworkAccess.current.permitsLink(OnlineGallery.shareURL) { NSWorkspace.shared.open(OnlineGallery.shareURL) }
+                        }
+                        .disabled(!NetworkAccess.current.internet)
                     }
                     Button("在 Finder 中显示", action: onReveal)
                     Divider()
@@ -550,7 +453,6 @@ private struct GalleryThemeCard: View {
                 .strokeBorder(isActive ? accent.opacity(0.75) : SyzygyTheme.galleryCardBorder(hovered: hovered),
                               lineWidth: isActive ? 1.5 : 1)
         )
-        .opacity(isDragging ? 0.55 : 1.0)
         .onHover { hovered = $0 }
         .animation(.easeOut(duration: 0.15), value: hovered)
     }

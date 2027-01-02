@@ -53,14 +53,14 @@ int main(int argc, char ** argv) {
     CHECK(sync::installation_id(ua) == id && sync::installation_value(ua, "distribution_version") == "2.5");
     CHECK(sync::installation_value(ua, "install_time") == [&] { const size_t i = first.find("install_time: \"") + 15; return first.substr(i, first.find('"', i) - i); }());
 
-    // 旧引擎写的文件：id、同步目录和用户自己加的项都留着
+    // 旧引擎写的文件保留 id 和自定义项，明文同步限定在本机目录
     const fs::path b = root / "old";
     const std::string ub = b.u8string(), away = (root / "网盘").u8string();
     write_text(b / "installation.yaml", "backup_config_files: false\r\ndistribution_code_name: Suzu\r\ndistribution_version: 2.3.0\r\n"
                "installation_id: \"my-mac\"\r\nrime_version: 1.18.0\r\nsync_dir: '" + away + "'\r\n# 备注\r\nmine: 1\r\n");
     CHECK(settings::ensure_installation(ub, "铃", "Suzu", "2.4"));
     const std::string t = read_text(b / "installation.yaml");
-    CHECK(sync::installation_id(ub) == "my-mac" && sync::sync_dir(ub) == away);
+    CHECK(sync::installation_id(ub) == "my-mac" && fs::u8path(sync::sync_dir(ub)) == b / "sync" && sync::installation_value(ub, "sync_dir") != away);
     CHECK(has(t, "backup_config_files: false\n") && has(t, "rime_version: 1.18.0\n") && has(t, "# 备注\n") && has(t, "mine: 1\n") && has(t, "update_time: "));
     write_text(b / "x.custom.yaml", "patch: {}\n");
     settings::backup_config_files(ub);

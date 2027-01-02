@@ -13,40 +13,34 @@ using namespace suzu::input::sync::remote::testing;
 
 namespace {
 
-// 保存设置前的检查：每一步不通时说得出是哪一步，查完不留文件
+// 仅检查列目录能力，不能发送写入或删除请求。
 int check_probe() {
     int failed = 0;
     const auto want = [&](bool ok, const char * what) {
         if (!ok) std::fprintf(stderr, "FAIL [保存前检查] %s\n", what), failed++;
     };
-    using Step = Probe::Step;
-    struct Case { Fault fault; Step step; Error error; const char * what; };
-    for (const Case & c : {Case{Fault::WrongPassword, Step::List, Error::Auth, "密码不对"}, {Fault::NotDav, Step::List, Error::BadAddress, "不是 WebDAV"},
-                           {Fault::Full, Step::Write, Error::Full, "空间不足"}, {Fault::GetFails, Step::Read, Error::Other, "读不回来"},
-                           {Fault::PutTruncated, Step::Read, Error::Other, "读回的不一样"}, {Fault::NoParent, Step::Write, Error::NotFound, "上级目录不存在"}}) {
+    for (auto fault : {Fault::WrongPassword, Fault::NotDav}) {
         FakeDav dav;
-        dav.exists = c.fault != Fault::NoParent;
-        dav.fault = c.fault;
-        const Probe p = probe(*open_webdav(dav.http()), "suzu-check-1.tmp");
-        want(!p.ok() && p.step == c.step && p.failure.error == c.error, c.what);
-        dav.fault = Fault::None;
-        want(dav.files.empty(), "没有通过时也不留文件");
+        dav.exists = true;
+        dav.fault = fault;
+        const Probe p = probe(*open_webdav(dav.http()), "unused");
+        want(!p.ok() && p.failure.error == (fault == Fault::WrongPassword ? Error::Auth : Error::BadAddress), "列目录失败时给出错误");
     }
     FakeDav dav;
-    want(probe(*open_webdav(dav.http()), "suzu-check-1.tmp").ok() && dav.exists && dav.files.empty(), "空目录通过，查完不留文件");
+    int calls = 0;
+    const Http real = dav.http();
+    auto store = open_webdav([&](const HttpRequest & r) {
+        ++calls;
+        want(r.method == "PROPFIND" && r.body.find("unused") == std::string::npos, "连接检查必须只读");
+        return real(r);
+    });
+    want(probe(*store, "unused").ok() && !dav.exists && calls == 1, "空目录不创建测试文件");
+    dav.exists = true;
     dav.files["0123456789abcdef-0000000000000001.szsync"] = {"x", 1};
     dav.files["fedcba9876543210.moved"] = {"x", 1};
-    const Probe found = probe(*open_webdav(dav.http()), "suzu-check-1.tmp");
-    want(found.ok() && found.spaces == std::vector<std::string>{"0123456789abcdef"}, "认出已有的同步，只剩换码标记的不算");
-    dav.fault = Fault::ListHides;
-    dav.hidden = {"suzu-check-1.tmp"};
-    want(probe(*open_webdav(dav.http()), "suzu-check-1.tmp").ok(), "列表有延迟不算失败");
-    dav.fault = Fault::None;
-    const Http http = dav.http();
-    const Probe left = probe(*open_webdav([&](const HttpRequest & r) { return r.method == "DELETE" ? HttpResponse{500, Error::None, {}, {}} : http(r); }), "suzu-check-1.tmp");
-    want(left.ok() && left.left_over, "清理失败单独提示");
-    int asked = 0;
-    want(probe(*open_webdav(http), "suzu-check-2.tmp", [&] { return ++asked > 1; }).failure.error == Error::Cancelled && !dav.files.count("suzu-check-2.tmp"), "取消后不再写入");
+    const Probe found = probe(*store, "unused");
+    want(found.ok() && found.spaces == std::vector<std::string>{"0123456789abcdef"}, "认出已有的同步");
+    want(probe(*store, "unused", [] { return true; }).failure.error == Error::Cancelled && calls == 2, "取消后不再请求");
     return failed;
 }
 

@@ -9,6 +9,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 
 #include "suzu_core.h"
@@ -22,7 +23,10 @@ inline constexpr int64_t kMaxSnapshotBytes = 64ll << 20;
 std::string installation_value(const std::string & user_dir, const std::string & key);
 // installation.yaml 里的 installation_id；没有时为空（Rime 部署过一次后才有）
 std::string installation_id(const std::string & user_dir);
-// installation.yaml 里的 sync_dir；没有时为 <用户目录>/sync（与 Rime 的默认值相同）
+// 禁止配置文件把明文备份定向到外部位置。目录或其中的设备、文件是链接时拒绝访问。
+bool local_item(const std::filesystem::path & path);
+bool local_snapshot(const std::filesystem::path & path);
+
 std::string sync_dir(const std::string & user_dir);
 
 // 收到的快照规范化：换行统一成 LF，#@/db_name 换成 db_name。不是 Rime 用户词典快照时返回 false，*err 为原因

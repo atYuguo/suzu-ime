@@ -11,8 +11,8 @@ namespace SuzuSettings.Views;
 
 /// <summary>
 /// 把 <see cref="ReleaseNotes"/> 解析出的块画成原生控件，排版对齐 macOS 的 ReleaseNotesView：
-/// 标题分级加粗，列表带圆点或序号，引用左侧一条强调色竖线，代码块与表格带浅色底板，图片居中（GIF 自动播放）。
-/// 文字都可选中复制。
+/// 标题分级加粗，列表带圆点或序号，引用左侧一条强调色竖线，代码块与表格带浅色底板。
+/// 远程资源仅显示说明文字。
 /// </summary>
 public static class ReleaseNotesView
 {
@@ -97,7 +97,7 @@ public static class ReleaseNotesView
                         FontFamily = new FontFamily("Cascadia Mono, Consolas"),
                         FontSize = 13,
                         TextWrapping = TextWrapping.Wrap,
-                        IsTextSelectionEnabled = true,
+                        IsTextSelectionEnabled = false,
                     },
                 };
             case ReleaseNotes.Rule:
@@ -157,36 +157,8 @@ public static class ReleaseNotesView
         };
     }
 
-    /// <summary>
-    /// 远程图片：不超过可用宽度，按 width 属性限宽（百分比随弹窗宽度变化），居中。加载失败时换成说明文字。
-    /// </summary>
-    private static FrameworkElement BuildImage(ReleaseNotes.Image img)
-    {
-        var host = new Grid();
-        var image = new Image
-        {
-            Source = new BitmapImage(new Uri(img.Url)),   // AutoPlay 默认开：GIF 自动循环播放
-            Stretch = Stretch.Uniform,
-            HorizontalAlignment = HorizontalAlignment.Center,
-        };
-        AutomationProperties.SetName(image, img.Alt);
-        if (img.Width is double w)
-        {
-            if (img.WidthIsPercent) host.SizeChanged += (_, e) => image.MaxWidth = Math.Max(1, e.NewSize.Width * w / 100);
-            else image.MaxWidth = w;
-        }
-        image.ImageFailed += (_, _) =>
-        {
-            host.Children.Clear();
-            if (img.Alt.Trim().Length == 0) return;
-            RichTextBlock alt = Rich(img.Alt.Trim());
-            alt.Foreground = Brush("TextFillColorSecondaryBrush");
-            alt.HorizontalAlignment = HorizontalAlignment.Center;
-            host.Children.Add(alt);
-        };
-        host.Children.Add(image);
-        return host;
-    }
+    // Never let remote release notes trigger WinUI network loads or tracking pixels.
+    private static FrameworkElement BuildImage(ReleaseNotes.Image img) => Rich(img.Alt.Trim());
 
     private static FrameworkElement BuildTable(ReleaseNotes.Table t)
     {
@@ -231,29 +203,19 @@ public static class ReleaseNotesView
         };
     }
 
-    /// <summary>一段带行内格式的文字。链接用 Hyperlink（系统浏览器打开），行内代码用等宽字体。</summary>
+    /// <summary>一段带行内格式的文字。外链只取文字，行内代码用等宽字体。</summary>
     private static RichTextBlock Rich(string markdown)
     {
         var para = new Paragraph();
         foreach (ReleaseNotes.Span span in ReleaseNotes.Inline(markdown))
         {
             Inline run = MakeRun(span);
-            if (span.Link is { } link && Uri.TryCreate(link, UriKind.Absolute, out Uri? uri))
-            {
-                var hyper = new Hyperlink { NavigateUri = uri };
-                ToolTipService.SetToolTip(hyper, link);
-                hyper.Inlines.Add(run);
-                para.Inlines.Add(hyper);
-            }
-            else
-            {
-                para.Inlines.Add(run);
-            }
+            para.Inlines.Add(run);
         }
         var block = new RichTextBlock
         {
             TextWrapping = TextWrapping.Wrap,
-            IsTextSelectionEnabled = true,
+            IsTextSelectionEnabled = false,
             LineHeight = 22,
         };
         block.Blocks.Add(para);

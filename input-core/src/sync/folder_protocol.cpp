@@ -71,6 +71,11 @@ bool parse_bundle_name(const std::string & name, std::string * space, std::strin
     return true;
 }
 
+bool sync_file_name(const std::string & name) {
+    return parse_bundle_name(name, nullptr, nullptr) ||
+           (name.size() == kId + 6 && is_id(name, 0) && name.compare(kId, 6, ".moved") == 0);
+}
+
 std::string to_json(const Task & v) {
     return std::string("{\"task\":\"") + kKinds[v.kind] + "\",\"slot\":" + json::quote(v.slot) + ",\"force\":" + b(v.force) + "}";
 }
@@ -86,7 +91,7 @@ std::string to_json(const Report & v) {
 
 std::string to_json(const Step & v) {
     return "{\"error\":" + json::quote(v.error) + ",\"busy\":" + b(v.busy) + ",\"moved\":" + b(v.moved) + ",\"refetch\":" + lines(v.refetch) +
-           ",\"upload\":" + lines(v.upload) + ",\"erase\":" + lines(v.erase) + ",\"blocked\":" + lines(v.blocked) + "}";
+           ",\"upload\":" + lines(v.upload) + ",\"sealed\":" + lines(v.sealed) + ",\"erase\":" + lines(v.erase) + ",\"blocked\":" + lines(v.blocked) + "}";
 }
 
 bool from_json(const std::string & text, Task * out) {
@@ -124,6 +129,7 @@ bool from_json(const std::string & text, Step * out) {
     out->moved = flag(f, "moved");
     out->refetch = list(f, "refetch");
     out->upload = list(f, "upload");
+    out->sealed = list(f, "sealed");
     out->erase = list(f, "erase");
     out->blocked = list(f, "blocked");
     return true;

@@ -27,6 +27,8 @@
 #include "server_log.h"
 #include "util/json_lite.h"
 
+#include "network_policy.h"
+
 namespace suzu::win::server {
 
 namespace json = suzu::input::json;
@@ -183,6 +185,7 @@ void OfflineAutoSync::Loop() {
     }
 
     std::error_code ec;
+    if (!network_policy::AllowedIn(dir.parent_path().parent_path() / L"state", network_policy::kWebDav)) continue;
     if (!std::filesystem::exists(dir / L"offline_remote.json", ec)) continue;   // 没有开启
 
     const long long s = SleptMs();

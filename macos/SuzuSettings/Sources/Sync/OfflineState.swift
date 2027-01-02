@@ -141,8 +141,7 @@ enum OfflineText {
     }
 
     static func probe(_ p: OfflineProbe) -> String {
-        if p.step == "list" || !["other", "forbidden"].contains(p.error) { return reason(p.error) }
-        return p.step == "write" ? String(localized: "能登录，但不能写入文件") : String(localized: "能写入文件，但读回的内容不对")
+        reason(p.error)
     }
 
     /// 删掉这些设备的文件会失去什么。本机关掉的类别和读不了的内容都没有合并过

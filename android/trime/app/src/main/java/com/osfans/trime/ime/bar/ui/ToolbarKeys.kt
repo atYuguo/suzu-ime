@@ -16,7 +16,6 @@ enum class ToolbarKey(val id: String, val command: KeyCommand, val icon: String,
     Ascii("ascii", KeyCommand.ToggleAscii, "translate", R.string.toolbar_keys_ascii),
     Voice("voice", KeyCommand.OpenVoice, "microphone_outline", R.string.suzu_voice_title),
     Editor("editor", KeyCommand.OpenEditor, "cursor_text", R.string.toolbar_keys_editor),
-    Clipboard("clipboard", KeyCommand.OpenClipboard, "clipboard_text_outline", R.string.clipboard),
     Emoji("emoji", KeyCommand.OpenSymbols(SymbolGroup.Emoji), "emoticon_outline", R.string.toolbar_keys_emoji),
     Hide("hide", KeyCommand.Hide, "keyboard_close", R.string.toolbar_keys_hide),
 }

@@ -35,7 +35,7 @@ struct FakeDaemon {
     }
     std::thread th;
 
-    void start() {
+    bool start() {
         listen_fd = socket(AF_INET, SOCK_STREAM, 0);
         int one = 1;
         setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
@@ -43,12 +43,16 @@ struct FakeDaemon {
         a.sin_family = AF_INET;
         a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         a.sin_port = 0;
-        bind(listen_fd, (sockaddr *)&a, sizeof a);
         socklen_t n = sizeof a;
-        getsockname(listen_fd, (sockaddr *)&a, &n);
+        if (listen_fd < 0 || bind(listen_fd, (sockaddr *)&a, sizeof a) != 0 ||
+            getsockname(listen_fd, (sockaddr *)&a, &n) != 0 || listen(listen_fd, 4) != 0) {
+            std::perror("loopback test socket");
+            if (listen_fd >= 0) ::close(listen_fd);
+            return false;
+        }
         port = ntohs(a.sin_port);
-        listen(listen_fd, 4);
         th = std::thread([this] { loop(); });
+        return true;
     }
     void shutdown_all() {
         stop = true;
@@ -224,13 +228,14 @@ TCASE("daemon_backend") {
     t::spit(dir / "llm_token", "tok123\n");
     FakeDaemon d;
     d.version = "3";
-    d.start();
+    if (!d.start()) { CHECK(!"cannot start loopback test daemon"); return; }
     sc::daemon_set_endpoint(dir.string(), d.port);
 
     std::this_thread::sleep_for(std::chrono::milliseconds(600));   // 过了退避期，is_ready 的 300 ms 缓存也过期
     o = ai.score("上文", cands, true);
     CHECK(o.ok);
     CHECK_EQ(o.rank.size(), (size_t)3);
+    if (o.rank.empty()) { d.shutdown_all(); return; }
     CHECK_EQ(o.rank[0], std::string("近天"));   // 假守护进程按候选序号给分
     CHECK_EQ(o.scores.size(), (size_t)3);
     CHECK_NEAR(o.scores["近天"], 2.0, 1e-9);
@@ -351,7 +356,18 @@ TCASE("daemon_backend") {
     CHECK(batch.state == AsyncScoreOutcome::State::Ready);
     CHECK_EQ(d.rpc_count.load(), calls + 1);
     CHECK(ai.score_async("测试上下文", cands, "scope-2", false).state == AsyncScoreOutcome::State::Unavailable);
+    const auto original_model = sc::model_path();
     sc::set_model_path("/m/other.gguf");
+    CHECK(ai.score_async("测试上下文", cands, "scope-1", false).state == AsyncScoreOutcome::State::Unavailable);
+
+    sc::set_model_path(original_model);
+    sc::set_app_context("旧输入框");
+    ai.fix_note(&w, {"今天"}, false);
+    auto old_request = sc::lookup_request("前文", 1);
+    ai.forget_memo();
+    ai.lookup_put(old_request, 0, 1, {"迟到的结果"});
+    CHECK(!ai.llm_context() && !ai.lookup_take() && !sc::lookup_wait(old_request, 1, &res));
+    CHECK(!sc::fix_take(w, &taken));
     CHECK(ai.score_async("测试上下文", cands, "scope-1", false).state == AsyncScoreOutcome::State::Unavailable);
 
     // 守护进程卡住：等到时限，原因 timeout，计数加一；之后进入退避，立即返回 down

@@ -5,6 +5,8 @@
 
 package com.osfans.trime.ui.main.settings
 
+import com.osfans.trime.suzu.LocalDocuments
+
 import android.os.Bundle
 import android.widget.LinearLayout
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,7 +33,7 @@ import kotlinx.coroutines.withContext
 class ProfileSettingsFragment : PaddingPreferenceFragment() {
     private val viewModel: MainViewModel by activityViewModels()
 
-    private val exportSettings = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+    private val exportSettings = registerForActivityResult(LocalDocuments.Create("application/json")) { uri ->
         if (uri == null) return@registerForActivityResult
         val ctx = requireContext()
         viewLifecycleOwner.lifecycleScope.launch {
@@ -40,7 +42,7 @@ class ProfileSettingsFragment : PaddingPreferenceFragment() {
         }
     }
 
-    private val importSettings = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    private val importSettings = registerForActivityResult(LocalDocuments.Open()) { uri ->
         if (uri == null) return@registerForActivityResult
         val ctx = requireContext()
         viewLifecycleOwner.lifecycleScope.launch {

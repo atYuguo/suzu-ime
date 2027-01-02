@@ -94,7 +94,7 @@ struct LearnedWordsView: View {
                     .font(.system(size: 30, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(.primary)
-                Text("已学习词汇")
+                Text("已学习的动态短语")
                     .font(.pageCaption)
                     .foregroundStyle(.secondary)
             }
@@ -296,7 +296,7 @@ struct LearnedWordsView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(field.label)
                     .font(.pageBody.weight(.medium))
-                Text(field.helpText)
+                Text("关闭后停止学习基础用户词库中的拼音和词频，以及动态短语。最近使用优先、个人词对和纠错记忆由各自的开关控制。")
                     .font(.pageCaption)
                     .foregroundStyle(.secondary)   // 不固定高度：窗口按最窄时量最小高度，会折成一字一行，把整页撑出窗口
             }

@@ -5,6 +5,7 @@
 #include <set>
 #include <utility>
 
+#include "sync/crypto.h"
 #include "sync/folder_files.h"
 
 namespace suzu::input::sync::remote {
@@ -54,6 +55,7 @@ private:
 
     // 读一个文件放进镜像。changed：与原来的镜像不同
     Result fetch(const std::string & name, bool * changed = nullptr) {
+        if (!sync_file_name(name)) return {Error::Untrusted, "invalid_name", 0};
         std::string data, old;
         const Result r = call([&] { return store_.get(name, &data); });
         const bool had = folder::read_file(in(name), &old);
@@ -137,8 +139,12 @@ private:
                 continue;
             }
             bool changed = false;
-            for (const auto & name : s.upload) {
-                if (!upload(name, &changed)) return;
+            if (s.sealed.size() != s.upload.size()) {
+                fail({Error::Untrusted, "missing_seal", 0});
+                return;
+            }
+            for (size_t i = 0; i < s.upload.size(); ++i) {
+                if (!upload(s.upload[i], s.sealed[i], &changed)) return;
                 if (changed) break;
             }
             for (const auto & name : s.erase) {
@@ -150,9 +156,11 @@ private:
     }
 
     // 上传前直接读一次远端的这个文件，与核心看过的不同就先交给核心判断（*changed），可能是克隆机写的
-    bool upload(const std::string & name, bool * changed) {
+    bool upload(const std::string & name, const std::string & digest, bool * changed) {
+        if (!sync_file_name(name)) return fail({Error::Untrusted, "invalid_name", 0});
         std::string data;
         if (!folder::read_file(dir_ / "out" / fs::u8path(name), &data)) return fail({Error::Other, "local_read", 0});
+        if (to_hex(blake2b(data, 32)) != digest) return fail({Error::Untrusted, "changed_payload", 0});
         // 平时同步时，这次任务开头刚读过本机的包，不再下载一遍
         if (task_.kind != Task::Sync || name != plan_.own || unread(name)) {
             if (const Result r = fetch(name, changed); r.error != Error::None && r.error != Error::NotFound) return fail(r);

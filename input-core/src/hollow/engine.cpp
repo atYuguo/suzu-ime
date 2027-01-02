@@ -185,8 +185,8 @@ bool has_word(const WordIndex & words, const std::string & code, const std::stri
 
 // ------------------------------------------------------------------ 引擎
 
-Engine::Engine(std::shared_ptr<const Assets> assets, logic::SessionState & state, logic::AiBackend * ai)
-    : assets_(std::move(assets)), state_(state), ai_(ai), core_(assets_->words, assets_->spelling, assets_->options) {
+Engine::Engine(std::shared_ptr<const Assets> assets, logic::AiBackend * ai)
+    : assets_(std::move(assets)), ai_(ai), core_(assets_->words, assets_->spelling, assets_->options) {
     core_.set_scorer(assets_->grammar);
     core_.set_table(assets_->code.table, assets_->mixed_pinyin);
     if (!core_.words().open(file(assets_->dict + ".words.tsv"), &error_)) error_ = error_.empty() ? "用户词文件不可用" : error_;
@@ -298,13 +298,14 @@ void read_snapshots(Recovery & r) {
     if (id.empty()) return;
     const fs::path root = fs::u8path(sync::sync_dir(r.user_dir)), dir = root / fs::u8path(id);
     std::error_code ec;
-    if (!fs::is_directory(dir, ec)) {            // 连不上时只等这一次
+    if (!sync::local_item(root) || !sync::local_item(dir)) { r.reached = false; return; }
+    if (!fs::is_directory(dir, ec)) {
         r.reached = fs::is_directory(root, ec);
         return;
     }
     for (auto & d : r.dicts) {
         const fs::path path = dir / fs::u8path(d.name + ".userdb.txt");
-        if (!fs::is_regular_file(path, ec) || (!d.wanted && snapshot_tick(path.u8string()) <= r.tick)) continue;
+        if (!sync::local_snapshot(path) || !fs::is_regular_file(path, ec) || (!d.wanted && snapshot_tick(path.u8string()) <= r.tick)) continue;
         d.found = parse_snapshot(read_file(path), d.prefix);
     }
 }
@@ -326,7 +327,7 @@ void Engine::recover(const Recovery & r, std::set<std::string> & seen) {
 
 std::optional<SyncJob> Engine::begin_sync(const std::string & sync_dir, const std::string & own_id) {
     // 用户词文件用不了时，内存里的不全：不能拿它覆盖本机的快照
-    if (own_id.empty() || !core_.words().persistent()) return std::nullopt;
+    if (own_id.empty() || !core_.words().persistent() || !sync::local_item(fs::u8path(sync_dir))) return std::nullopt;
     SyncJob job;
     job.sync_dir = sync_dir;
     job.own_id = own_id;
@@ -347,7 +348,7 @@ void read_peers(SyncJob & job) {
             const std::string peer = d.path().filename().u8string();
             if (peer == job.own_id) continue;
             const fs::path f = d.path() / fs::u8path(leaf);
-            if (!fs::is_regular_file(f, ec)) continue;
+            if (!sync::local_snapshot(f) || !fs::is_regular_file(f, ec)) continue;
             const std::string text = read_file(f), hash = std::to_string(hash64(text.data(), text.size())) + ":";
             const std::string mark = peer + "/" + leaf;
             const auto seen = job.marks.find(mark);
@@ -391,8 +392,10 @@ bool Engine::exchange_words(const LegacyWords * remote, std::string * before, st
 
 bool write_own(SyncJob & job) {
     const fs::path dir = fs::u8path(job.sync_dir) / fs::u8path(job.own_id);
-    for (const auto & d : job.dicts)
-        if (!d.own.empty()) job.ok = write_file((dir / fs::u8path(d.name + ".userdb.txt")).u8string(), d.own) && job.ok;
+    for (const auto & d : job.dicts) {
+        const auto file = dir / fs::u8path(d.name + ".userdb.txt");
+        if (!d.own.empty()) job.ok = sync::local_snapshot(file) && write_file(file.u8string(), d.own) && job.ok;
+    }
     if (job.changed) write_marks(job.marks_file, job.marks);
     return job.ok;
 }
@@ -491,7 +494,7 @@ session::Env env_of(Engine & e, bool * late) {
 
 }  // namespace
 
-Session::Session(std::shared_ptr<Engine> engine) : engine_(std::move(engine)), s_(engine_->core(), engine_->state(), env_of(*engine_, &late_)) {
+Session::Session(std::shared_ptr<Engine> engine) : engine_(std::move(engine)), s_(engine_->core(), state_, env_of(*engine_, &late_)) {
     for (const auto & [name, on] : engine_->kept()) s_.set_option(name, on);
     for (const auto & [name, on] : engine_->assets().switches) s_.set_option(name, on);
     last_ = s_.view().view;

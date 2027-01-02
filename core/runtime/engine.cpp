@@ -1,4 +1,5 @@
 #include "runtime/engine.h"
+#include "logic/privacy_limits.h"
 
 #include "lexicon/lexicon_sources.h"
 
@@ -1427,7 +1428,15 @@ void Engine::worker_main() {
         if (refine_loaded_) adopt_refine_locked();
         if (forget_memo_) {
             forget_memo_ = false;
+            cache_.clear();
+            lattice_snap_cache_.clear();
+            lattice_snap_ctx_.clear();
+            last_prepared_.clear();
+            clear_prep_track_locked();
             lk.unlock();
+            lattice_word_cache_.clear();
+            lattice_word_ctx_.clear();
+            if (model_) model_->reset();
             if (refine_) refine_->forget();
             lk.lock();
             continue;
@@ -1556,6 +1565,18 @@ void Engine::worker_main() {
             warming_ = more;
             continue;
         }
+        // 上文过期独立于模型卸载。保留模型权重，避免下一键重新装载。
+        if (state_ == EngineState::Ready && last_use_ms_ != cleared_use_ms_) {
+            const auto left = last_use_ms_ + privacy::kContextIdle.count() * 1000.0 - now_ms();
+            if (left <= 0) {
+                forget_context_locked();
+                continue;
+            }
+            if (cfg_.idle_unload_sec <= 0 || cfg_.idle_unload_sec > privacy::kContextIdle.count()) {
+                cv_.wait_for(lk, std::chrono::duration<double, std::milli>(left));
+                continue;
+            }
+        }
         // 空闲：按需等到空闲卸载的时刻
         if (state_ == EngineState::Ready && cfg_.idle_unload_sec > 0) {
             double due = last_use_ms_ + cfg_.idle_unload_sec * 1000.0;
@@ -1610,9 +1631,9 @@ void Engine::do_load(const EngineConfig & cfg) {
     model_.reset();
     refine_.reset();
     const ModelPlan plan = model_plan(cfg);
-    if (plan.fused) log_event("loading fusion: A=%s B=%s weight_a=%.3f schedule=%d threads=%d", plan.model.c_str(),
-                              plan.model_b.c_str(), cfg.weight_a, cfg.fusion_schedule, cfg.n_threads);
-    else log_event("loading model: %s threads=%d", plan.model.c_str(), cfg.n_threads);
+    if (plan.fused) log_event("loading fusion: weight_a=%.3f schedule=%d threads=%d",
+                              cfg.weight_a, cfg.fusion_schedule, cfg.n_threads);
+    else log_event("loading model: threads=%d", cfg.n_threads);
     const Clock::time_point t0 = Clock::now();
     ModelOptions mo;
     mo.identify_model = cfg.identify_model;
@@ -1718,7 +1739,7 @@ void Engine::do_load(const EngineConfig & cfg) {
             failed_gen_ = gen;
             fusion_error_ = err;
             fusion_loaded_.clear();
-            log_event("ERROR: load failed: %s", err.c_str());
+            log_event("ERROR: model load failed");
         } else {
             // 进程退出时先停工作线程、释放模型，再析构静态对象，免得正在算的解码访问已析构的内存。
             static std::once_flag exit_hook;
@@ -1848,7 +1869,7 @@ void Engine::start_lexicon_load_locked(const EngineConfig & cfg, uint64_t gen) {
         }
         if (!ok) {
             std::lock_guard<std::mutex> lk(mu_);
-            log_event("WARN: %s", err.c_str());
+            log_event("WARN: lexicon load failed");
             return;
         }
         std::shared_ptr<const Vocab> vocab;
@@ -1903,6 +1924,10 @@ void Engine::do_unload(const char * why, bool keep_pool) {
     }
     refine_ready_ = warming_ = false;
     refine_loaded_.reset();
+    seen_ = {};
+    seen_last_ = {};
+    prepare_seen_ = {};
+    prepare_ctx_.clear();
     vocab_.reset();
     lexicon_.reset();
     cache_.clear();

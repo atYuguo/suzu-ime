@@ -92,11 +92,10 @@ bool write_own(SyncJob & job);
 
 class Engine {
 public:
-    Engine(std::shared_ptr<const Assets> assets, logic::SessionState & state, logic::AiBackend * ai);
+    Engine(std::shared_ptr<const Assets> assets, logic::AiBackend * ai);
 
     const Assets & assets() const { return *assets_; }
     Core & core() { return core_; }
-    logic::SessionState & state() { return state_; }
     logic::AiBackend * ai() const { return ai_; }
 
     // 用户切换过、要跨重启保留的开关
@@ -124,7 +123,6 @@ public:
 private:
     std::string file(const std::string & name) const;
     std::shared_ptr<const Assets> assets_;
-    logic::SessionState & state_;
     logic::AiBackend * ai_;
     Core core_;
     std::map<std::string, bool> kept_;
@@ -150,6 +148,7 @@ public:
     uint64_t token_of(size_t index) { return s_.token_of(index); }
     void page(bool backward);
     void leave(Blur how);
+    void expire_context() { s_.expire_context(); }
     void set_caret(int raw_pos);                               // 位置按整段编码的字节计
     bool late() const { return late_; }                        // 这次排序有模型请求超时，后台算完后值得重排
     uint64_t query_id() const { return last_.query_id; }
@@ -174,6 +173,7 @@ private:
     std::shared_ptr<Engine> engine_;
     bool unranked_ = false;
     bool late_ = false;                                        // 会话创建时就可能写到
+    logic::SessionState state_;  // 每个输入框独享上文和派生结果，与词典生命周期分离。
     session::PipelineSession s_;
     Snapshot last_;
     bool handled_ = false;

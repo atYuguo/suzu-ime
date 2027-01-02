@@ -74,7 +74,7 @@ public static class Program
         // SuzuServer 定时调起的无界面更新检查（正式版也有）：到时间才联网，要提醒时退出码为 10
         if (args.Length >= 1 && args[0] == "--background-update-check")
         {
-            Services.NetworkRoutes.Shared.BindDefault();
+            if (!Services.NetworkPolicy.Internet) return 0;
             return Services.UpdateService.RunBackgroundCheckAsync(
                 Services.UpdateService.DefaultStatePath,
                 Services.UpdateService.InstalledVersion(),
@@ -84,6 +84,7 @@ public static class Program
         // SuzuServer 在后台启动，做完一次 WebDAV 自动同步就退出（正式版也有）。不建立界面，退出码见 OfflineBackground
         if (args.Length == 2 && args[0] == "--sync-offline")
         {
+            if (!Services.NetworkPolicy.WebDav) return (int)Services.Offline.OfflineBackground.Skipped;
             return (int)new Services.Offline.OfflineActions(args[1], new Services.Offline.OfflineCore((string?)null),
                 new Services.Offline.CredentialSecrets()).Background();
         }

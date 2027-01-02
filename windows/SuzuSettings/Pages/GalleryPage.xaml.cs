@@ -382,7 +382,7 @@ public sealed partial class GalleryPage : Page
             if (item.Meta.Source == GalleryThemeSource.Custom)
             {
                 var shareItem = new MenuFlyoutItem { Text = "去画廊分享…" };
-                shareItem.Click += async (_, _) => await Launcher.LaunchUriAsync(OnlineGallery.ShareUrl);
+                shareItem.Click += async (_, _) => { if (NetworkPolicy.MayOpen(OnlineGallery.ShareUrl)) await Launcher.LaunchUriAsync(OnlineGallery.ShareUrl); };
                 menu.Items.Insert(at++, shareItem);
             }
             var revealItem = new MenuFlyoutItem { Text = "在资源管理器中显示" };
@@ -594,7 +594,7 @@ public sealed partial class GalleryPage : Page
     {
         try
         {
-            if (Directory.Exists(folder))
+            if (NetworkPolicy.LocalPath(folder) && Directory.Exists(folder))
                 Process.Start(new ProcessStartInfo("explorer.exe", $"\"{folder}\"") { UseShellExecute = true });
         }
         catch (Exception)

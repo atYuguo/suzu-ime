@@ -291,10 +291,9 @@ final class CaretTracker: @unchecked Sendable {
         guard first else { return }
         executor.run { [self] in
             finishContextRequest()
+            baseline = nil
             source.onEvent = nil
             source.stop()
-            let s = stats
-            Self.log.debug("caret stop notifications=\(s.notifications) coalesced=\(s.coalesced) skipped=\(s.skippedForInput) queries=\(s.queries) failures=\(s.failures) suspensions=\(s.suspensions) reads=\(s.contextReads) moves=\(s.moves) discarded=\(s.discarded) writes=\(s.writes) replaced=\(s.replaced) abandoned=\(s.abandoned) restored=\(s.restored) expired=\(s.expired) slowestMs=\(s.slowestMs)")
         }
     }
 

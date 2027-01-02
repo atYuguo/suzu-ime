@@ -1,6 +1,6 @@
 import Foundation
 
-/// 下载镜像清单（download.suzu-ime.com/latest.json）的解析
+/// 资源镜像与联网策略。应用更新没有镜像后备路径。
 enum MirrorChecks {
     private struct Failure: LocalizedError {
         let detail: String
@@ -13,20 +13,6 @@ enum MirrorChecks {
 
     static func run() throws {
         let hex = String(repeating: "c3", count: 32)
-        func manifest(_ version: String, _ name: String, _ sha: String = hex) -> Data {
-            let macos = #"{"version":"\#(version)","files":{"mirror-macos":{"name":"\#(name)","sha256":"\#(sha)"},"#
-            return Data((macos + #""mirror-windows":{"name":"suzu-windows-\#(version)-x64.exe","sha256":"\#(hex)"}}}"#).utf8)
-        }
-        let release = AppUpdater.mirrorRelease(from: manifest("v2.1.0", "suzu-macos-v2.1.0.pkg", hex.uppercased()))
-        try check(release?.version == SemanticVersion(major: 2, minor: 1, patch: 0), "Mirror manifest version")
-        try check(release?.assetURL.absoluteString == "https://download.suzu-ime.com/suzu-macos-v2.1.0.pkg", "Mirror asset URL")
-        try check(release?.assetSHA256 == hex, "Mirror sha256 lowercased")
-        try check(release?.htmlURL.absoluteString == "https://github.com/1zumiii/suzu-ime/releases/tag/Suzu-ime-v2.1.0",
-                  "Mirror release page stays on GitHub")
-        try check(AppUpdater.mirrorRelease(from: manifest("v2.1.0", "suzu-macos-v2.0.0.pkg")) == nil, "Reject mismatched file name")
-        try check(AppUpdater.mirrorRelease(from: manifest("v2.1.0", "../evil.pkg")) == nil, "Reject path in file name")
-        try check(AppUpdater.mirrorRelease(from: manifest("v2.1.0", "suzu-macos-v2.1.0.pkg", "abc")) == nil, "Reject bad sha256")
-        try check(AppUpdater.mirrorRelease(from: Data("{}".utf8)) == nil, "Reject empty manifest")
         try check(ReleaseMirror.isCancellation(URLError(.cancelled)) && !ReleaseMirror.isCancellation(URLError(.timedOut)),
                   "Cancellation does not switch to the mirror")
 
@@ -34,13 +20,34 @@ enum MirrorChecks {
         try check(ReleaseMirror.alternates(blob).map(\.absoluteString) == [
             "https://download.suzu-ime.com/blob/\(hex)", "https://mirror.suzu-ime.com/blob/\(hex)",
         ], "Mirror lines: Cloudflare then EdgeOne")
-        let github = URL(string: "https://github.com/1zumiii/suzu-ime/releases")!
+        let github = URL(string: "https://github.com/atYuguo/suzu-ime/releases")!
         try check(ReleaseMirror.alternates(github) == [github], "Non-mirror URLs have no alternates")
 
-        let noted = Data(#"{"version":"v2.1.0","title":"Suzu 2.1","notes":"新功能\n- 镜像","files":{"mirror-macos":{"name":"suzu-macos-v2.1.0.pkg","sha256":"\#(hex)"}}}"#.utf8)
-        let withNotes = AppUpdater.mirrorRelease(from: noted)
-        try check(withNotes?.notes == "新功能\n- 镜像" && withNotes?.title == "Suzu 2.1", "Mirror manifest carries notes")
-        try check(release?.notes == "" && release?.title == "Suzu-ime-v2.1.0", "Old manifest without notes")
+        let policy = NetworkAccess()
+        try check(!policy.internet && !policy.bluetooth && !policy.webDAV && !policy.permitsLink(github), "All connections default off")
+        let updater = ReadOnlyHTTP(.update)
+        try check(updater.accepts(URLRequest(url: AppUpdater.githubReleasesAPI)), "Only fork releases")
+        try check(!updater.accepts(URLRequest(url: github)) && !updater.accepts(URLRequest(url: AppUpdater.githubReleasesAPI), redirect: true), "No alternate or redirected metadata")
+        let ordinary = ReadOnlyHTTP(.resource)
+        var request = URLRequest(url: blob)
+        try check(ordinary.accepts(request), "GET resource")
+        request.httpMethod = "HEAD"
+        try check(ordinary.accepts(request), "HEAD resource")
+        for method in ["PUT", "POST", "PATCH", "PROPFIND", "DELETE"] {
+            request.httpMethod = method
+            try check(!ordinary.accepts(request), "Reject \(method)")
+        }
+        request.httpMethod = "GET"
+        request.httpBody = Data([1])
+        try check(!ordinary.accepts(request), "No GET body")
+        request.httpBody = nil
+        request.setValue("token", forHTTPHeaderField: "Authorization")
+        try check(!ordinary.accepts(request), "No stored credentials")
+        let permit = ReadOnlyHTTP.ModelPermit()
+        let model = ReadOnlyHTTP.$modelPermit.withValue(permit) { ReadOnlyHTTP(.model) }
+        try check(model.allowed && model.accepts(URLRequest(url: blob)) && !model.accepts(URLRequest(url: AppUpdater.githubReleasesAPI)), "Model-only consent")
+        permit.end()
+        try check(!model.allowed, "One-off model consent revoked")
 
         try hedgedChecks()
         try networkRouteChecks()
@@ -104,7 +111,7 @@ enum MirrorChecks {
                   "Skip launch check within 1 hour")
         try check(AppUpdater.shouldAutoCheck(state: st, now: t0.addingTimeInterval(3601), interval: AppUpdater.settingsLaunchCheckInterval),
                   "Due launch check after 1 hour")
-        let page = URL(string: "https://github.com/1zumiii/suzu-ime/releases/tag/Suzu-ime-v0.3.1")!
+        let page = URL(string: "https://github.com/atYuguo/suzu-ime/releases/tag/Suzu-ime-v0.3.1")!
         let hotfix = GitHubReleaseInfo(tagName: "Suzu-ime-v0.3.1", version: SemanticVersion(major: 0, minor: 3, patch: 1),
                                        title: "v0.3.1", notes: "", htmlURL: page, assetName: "suzu-macos-v0.3.1.pkg",
                                        assetURL: page, assetSize: 100, assetSHA256: nil, publishedAt: nil)

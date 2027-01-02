@@ -30,10 +30,10 @@ import splitties.views.dsl.core.verticalMargin
 import splitties.views.dsl.core.wrapContent
 import splitties.views.imageDrawable
 
-class ClipboardSuggestionUi(
+class FixSuggestionUi(
     override val ctx: Context,
     private val scope: ThemeScope,
-    iconRes: Int = R.drawable.ic_clipboard_24,   // 选错修正建议也用这个样式，换个图标
+    iconRes: Int,
 ) : Ui {
     private val icon =
         imageView {

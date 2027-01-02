@@ -24,7 +24,6 @@ constexpr char kNotReachable[] = "没有连上对方，请确认对方是 3.0 �
 struct Service::Want {
     Mode mode = Mode::Sync;
     bool as_host = false;
-    bool offer = false;    // 只传 offers_ 里的那份
     bool done = false;
     std::string err;   // 非空表示什么都没开始
 };
@@ -134,44 +133,14 @@ bool Service::sync_now(const std::string & peer_id, std::string * err) {
     return true;
 }
 
-bool Service::send_offer(const std::string & peer_id, const std::string & text, std::string * err) {
-    if (text.empty() || text.size() > kMaxOffer || !have_id_ || !store_.find(peer_id)) {
-        if (err) *err = "没有配对这台设备";
-        return false;
-    }
-    if (!linked(peer_id)) {
-        if (err) *err = kNotReachable;
-        return false;
-    }
-    uint64_t seq = 0;
-    {
-        std::lock_guard<std::mutex> lk(mu_);
-        seq = ++offer_seq_;
-        offers_[peer_id] = {seq, text};
-    }
-    spawn([this, peer_id, seq] {
-        std::string e = kNotReachable;
-        via_link(peer_id, Mode::Sync, false, &e, seq);
-        if (!take_offer(peer_id, seq).empty()) offered(peer_id, e);   // 没轮到发就结束了
-    });
-    return true;
-}
-
-std::string Service::take_offer(const std::string & peer_id, uint64_t seq) {
-    std::lock_guard<std::mutex> lk(mu_);
-    const auto it = offers_.find(peer_id);
-    if (it == offers_.end() || (seq && it->second.first != seq)) return {};
-    std::string text = std::move(it->second.second);
-    offers_.erase(it);
-    return text;
-}
-
-void Service::offered(const std::string & peer_id, const std::string & err) {
-    emit_("offered", "{\"peer\":" + json::quote(peer_id) + ",\"ok\":" + b(err.empty()) + ",\"error\":" + json::quote(err) + "}");
+// 兼容旧前端的调用，但 WebDAV 凭据和同步码不允许通过蓝牙分发。
+bool Service::send_offer(const std::string &, const std::string &, std::string * err) {
+    if (err) *err = "请在目标设备上单独配置 WebDAV";
+    return false;
 }
 
 bool Service::handle(Stream & s, bool initiator, Mode mode, const std::string & expect_peer, bool as_host,
-                     std::string * connect_error, bool * did_sync, bool offer_only) {
+                     std::string * connect_error, bool * did_sync) {
     s.set_timeout(15000);
     Handshake h = initiator ? handshake_initiator(s, id_, me_, mode) : handshake_responder(s, id_, me_);
     if (!h.ok) {
@@ -215,7 +184,7 @@ bool Service::handle(Stream & s, bool initiator, Mode mode, const std::string & 
     }
     h.channel->set_recv_limit(kMaxFrame);   // 已配对设备：放开到词典快照的大小
     s.set_timeout(60000);
-    return run_sync(h, initiator, offer_only, did_sync);
+    return run_sync(h, initiator, did_sync);
 }
 
 bool Service::wait_decision(const std::string & peer_id) {
@@ -297,11 +266,8 @@ bool Service::run_pair(Handshake & h, bool initiator, bool as_host) {
     return in_step;
 }
 
-bool Service::run_sync(Handshake & h, bool initiator, bool offer_only, bool * did_sync) {
+bool Service::run_sync(Handshake & h, bool initiator, bool * did_sync) {
     SessionPrefs prefs;
-    prefs.offer = take_offer(h.peer_id);   // 不管这次是谁发起的，有等着发的就一起带上
-    prefs.offer_only = offer_only;
-    prefs.accept_offers = accept_offers_;
     // 同一时间一次会话。拿不到锁时不排队等：两台设备同时点“立即同步”时双方各占着自己的锁等对方，会一直卡到超时。
     // 回 'Z'（正忙）让发起方马上收到结果；发起方先发、应答方先收，所以应答方先读掉对方的意愿帧再回
     const auto pass = gate_->try_enter();
@@ -310,14 +276,12 @@ bool Service::run_sync(Handshake & h, bool initiator, bool offer_only, bool * di
         std::string body;
         if (!initiator) h.channel->recv(&t, &body);
         h.channel->send('Z', "对方正在和别的设备同步，请稍后再试");
-        if (!prefs.offer.empty()) offered(h.peer_id, "正在同步，请稍后再试");
-        if (initiator && !offer_only)
+        if (initiator)
             emit_("synced", "{\"peer\":" + json::quote(h.peer_id) + ",\"ok\":false,\"error\":\"正在和别的设备同步，请稍后再试\"}");
         return false;
     }
     auto p = store_.find(h.peer_id);
     if (!p) {
-        if (!prefs.offer.empty()) offered(h.peer_id, "没有配对这台设备");
         return false;
     }
     prefs.userdb = p->userdb;
@@ -332,12 +296,6 @@ bool Service::run_sync(Handshake & h, bool initiator, bool offer_only, bool * di
         emit_("sync_progress", "{\"peer\":" + json::quote(h.peer_id) + ",\"stage\":" + json::quote(stage) + "}");
     };
     SessionResult r = run_session(*h.channel, initiator, host_, h.peer_id, prefs);
-    if (!prefs.offer.empty())
-        offered(h.peer_id, r.offer_unsupported ? "对方的 Suzu 需要更新" : r.offer_sent && (r.ok || !r.offer_only) ? "" : r.error.empty() ? "连接中断" : r.error);
-    if (!r.offer.empty())
-        emit_("offer", "{\"peer\":" + json::quote(h.peer_id) + ",\"name\":" + json::quote(h.peer.name.empty() ? p->name : h.peer.name) +
-                           ",\"text\":" + json::quote(r.offer) + "}");
-    if (r.offer_only && !r.unpaired) return r.ok;   // 没有同步内容，不更新记录
     if (did_sync) *did_sync = r.ok;
     if (r.bad_base) remove_peer_snapshot(user_dir_, h.peer_id);   // 下次收整份
     if (r.busy && !initiator) return false;   // 对方发起后又说自己正忙：本机没要求同步，不记录、不提示
@@ -537,7 +495,7 @@ bool Service::link_serve(Link & l) {
             bool did_sync = false;
             const bool ok = say('K') && respond(&did_sync);
             std::unique_lock<std::mutex> lk(mu_);
-            const bool same = l.want && l.want->mode == Mode::Sync && (l.want->offer ? !offers_.count(l.id) : did_sync);
+            const bool same = l.want && l.want->mode == Mode::Sync && did_sync;
             lk.unlock();
             if (same) link_done(l, "");
             return ok;
@@ -554,7 +512,7 @@ bool Service::link_serve(Link & l) {
     std::string err;
     if (w->mode == Mode::Unpair) ok = handshake_initiator(s, id_, me_, Mode::Unpair).ok;
     else if (w->mode == Mode::Pair) ok = handle(s, true, Mode::Pair, std::string(), w->as_host);
-    else ok = handle(s, true, Mode::Sync, l.id, false, &err, nullptr, w->offer);
+    else ok = handle(s, true, Mode::Sync, l.id, false, &err);
     link_done(l, err);
     return ok && err.empty();
 }
@@ -577,7 +535,7 @@ bool Service::linked(const std::string & peer_id) {
     return false;
 }
 
-bool Service::via_link(const std::string & peer_id, Mode mode, bool as_host, std::string * err, uint64_t offer) {
+bool Service::via_link(const std::string & peer_id, Mode mode, bool as_host, std::string * err) {
     std::unique_lock<std::mutex> lk(mu_);
     // 结果先报出去，连接稍后才放开。这时又点了一次，等它一下
     if (mode == Mode::Sync)
@@ -586,10 +544,6 @@ bool Service::via_link(const std::string & peer_id, Mode mode, bool as_host, std
                 if ((*it)->id == peer_id && !(*it)->s->closed()) return !(*it)->want;
             return true;
         });
-    if (offer) {
-        const auto it = offers_.find(peer_id);
-        if (it == offers_.end() || it->second.first != offer) return true;   // 已经随别的会话发走了
-    }
     for (auto it = links_.rbegin(); it != links_.rend(); ++it) {   // 有两条时用新的
         const auto l = *it;
         if (peer_id.empty() || l->id != peer_id || l->s->closed()) continue;
@@ -600,7 +554,6 @@ bool Service::via_link(const std::string & peer_id, Mode mode, bool as_host, std
         auto w = std::make_shared<Want>();
         w->mode = mode;
         w->as_host = as_host;
-        w->offer = offer != 0;
         l->want = w;
         l->wanted = true;
         l->s->poke();

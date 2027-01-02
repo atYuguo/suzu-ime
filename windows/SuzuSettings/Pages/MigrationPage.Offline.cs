@@ -6,7 +6,6 @@ using SuzuSettings.Services;
 using SuzuSettings.Services.Offline;
 using SuzuSettings.ViewModels;
 using SuzuSettings.Views;
-using Windows.ApplicationModel.DataTransfer;
 
 namespace SuzuSettings.Pages;
 
@@ -14,85 +13,36 @@ namespace SuzuSettings.Pages;
 public sealed partial class MigrationPage
 {
     private int _offlineTicks;
-    private bool _showsParts, _showsDevices, _couldOffer;
-    private SyncOffer? _received;   // 另一台设备发来的 WebDAV 设置，等别的弹窗关了再问
+    private bool _showsParts, _showsDevices;
 
     private OfflineViewModel? Offline => ViewModel?.Offline;
 
     private void OpenOffline()
     {
         if (Offline is not { } vm || RemoteAdapter.All.Count == 0) return;
+        if (!NetworkPolicy.WebDav) { RenderOffline(); return; }
         vm.Changed += OnOfflineChanged;
         vm.Blocked += OnOfflineBlocked;
-        if (Sync is { } sync)
-        {
-            sync.OfferReceived += OnOfferReceived;
-            sync.OfferSent += OnOfferSent;
-        }
         RenderOffline();
         _ = vm.RefreshAsync();
     }
 
     private void CloseOffline()
     {
-        _received = null;
         if (Offline is not { } vm) return;
         vm.Changed -= OnOfflineChanged;
         vm.Blocked -= OnOfflineBlocked;
-        if (Sync is not { } sync) return;
-        sync.OfferReceived -= OnOfferReceived;
-        sync.OfferSent -= OnOfferSent;
     }
 
     /// <summary>页面的计时器每秒来一次，这里每 5 秒读一次。</summary>
     private void TickOffline()
     {
-        _ = ShowReceivedAsync();
-        if (++_offlineTicks % 5 == 0 && RemoteAdapter.All.Count > 0) _ = Offline?.RefreshAsync();
+        if (NetworkPolicy.WebDav && ++_offlineTicks % 5 == 0 && RemoteAdapter.All.Count > 0) _ = Offline?.RefreshAsync();
     }
 
     private void OnOfflineChanged(object? sender, EventArgs e)
     {
         RenderOffline();
-        if (Offline?.CanOffer != _couldOffer) Render();   // 设备卡片上的“更多”
-    }
-
-    // ------------------------------------------------------------------ 经蓝牙传设置
-
-    /// <summary>设备卡片右下角的“更多”，里面是发送 WebDAV 设置，对方确认后就能加入。本机已加入时才有。</summary>
-    private Button? PeerMore(SyncViewModel sync, SyncPeer p)
-    {
-        _couldOffer = Offline?.CanOffer == true;
-        if (!_couldOffer || Offline is not { } vm) return null;
-        MenuFlyoutItem send = Item("发送 WebDAV 设置", () => _ = SendOfferAsync(sync, vm, p));
-        send.IsEnabled = sync.IsLinked(p) && !sync.State.Busy.Contains(p.Id);
-        return More(new MenuFlyout { Items = { send } }, true);
-    }
-
-    private static async Task SendOfferAsync(SyncViewModel sync, OfflineViewModel vm, SyncPeer p)
-    {
-        if (await vm.MakeOfferAsync() is { } text) await sync.SendOfferAsync(p.Id, text);
-    }
-
-    private void OnOfferSent(bool ok, string text)
-    {
-        if (ok) Offline?.Tell(text);
-        else Offline?.Fail(text);
-    }
-
-    private void OnOfferReceived(SyncOffer offer)
-    {
-        _received = offer;
-        _ = ShowReceivedAsync();
-    }
-
-    private async Task ShowReceivedAsync()
-    {
-        if (_received is not { } got || _dialogOpen || XamlRoot == null || Offline is not { } vm) return;
-        _received = null;
-        if (await vm.CheckOfferAsync(got) is not { } offer) return;
-        if (_dialogOpen) _received ??= got;   // 检查的时候又开了别的弹窗，等它关了再来
-        else await SetUpOfflineAsync(OfflineSetupKind.Join, offer, got.Name);
     }
 
     // ------------------------------------------------------------------ 画界面
@@ -102,7 +52,12 @@ public sealed partial class MigrationPage
         s_theme = PageTheme;
         OfflineHost.Children.Clear();
         if (Offline is not { } vm || RemoteAdapter.All.Count == 0) return;
-        if (vm.State == null && Sync?.Available == false) return;   // 上面已经说明连不上服务
+        if (!NetworkPolicy.WebDav)
+        {
+            OfflineHost.Children.Add(SectionTitle("WebDAV 同步"));
+            OfflineHost.Children.Add(Card(Caption("已关闭。可在「高级与诊断」中单独允许 WebDAV 端到端加密同步。")));
+            return;
+        }
         OfflineHost.Children.Add(SectionTitle("WebDAV 同步"));
         OfflineHost.Children.Add(Card(vm.State switch
         {
@@ -216,9 +171,6 @@ public sealed partial class MigrationPage
         var menu = new MenuFlyout();
         if (s.Phase != OfflinePhase.Moved)
         {
-            MenuFlyoutItem copy = Item("复制加入信息", () => _ = CopyInviteAsync(vm));
-            copy.IsEnabled = vm.Service != null;
-            menu.Items.Add(copy);
             menu.Items.Add(Item("查看同步码…", () => _ = ShowCodeAsync(vm)));
             menu.Items.Add(new MenuFlyoutSeparator());
             menu.Items.Add(Item("更换同步码…", () => _ = AskOfflineAsync("更换同步码？",
@@ -237,10 +189,10 @@ public sealed partial class MigrationPage
 
     // ------------------------------------------------------------------ 弹窗
 
-    private async Task SetUpOfflineAsync(OfflineSetupKind kind, OfflineOffer? offer = null, string from = "")
+    private async Task SetUpOfflineAsync(OfflineSetupKind kind)
     {
         if (Offline is not { } vm || XamlRoot == null || _dialogOpen) return;
-        var panel = new OfflineSetupPanel(vm, kind, PageTheme, offer, from);
+        var panel = new OfflineSetupPanel(vm, kind, PageTheme);
         while (true)
         {
             ContentDialog dialog = AppDialog.CreateForm(this, null, panel, "开启");
@@ -251,7 +203,7 @@ public sealed partial class MigrationPage
 
             // 一次只能开一个弹窗，所以先收起设置，问完再打开
             ContentDialog ask = AppDialog.Create(this, "这里已经有 Suzu 同步，要加入吗？",
-                "加入时要粘贴另一台设备上的加入信息。仍然新建的话，两边的内容不会互相同步。");
+                "加入时要输入另一台设备上的同步码。仍然新建的话，两边的内容不会互相同步。");
             ask.PrimaryButtonText = "加入已有同步";
             ask.SecondaryButtonText = "仍然新建";
             ask.CloseButtonText = "取消";
@@ -322,32 +274,10 @@ public sealed partial class MigrationPage
         card.AddRow(codeRow);
         root.Children.Add(card);
         ContentDialog dialog = AppDialog.Create(this, DialogSheet.Header("\uE8D7", "同步码", "用于在新设备上加入当前 WebDAV 同步", null, PageTheme), root);
-        dialog.PrimaryButtonText = "复制";
         dialog.CloseButtonText = "完成";
         dialog.DefaultButton = ContentDialogButton.Close;
-        if (await ShowOfflineAsync(dialog) != ContentDialogResult.Primary) return;
-        if (await vm.SecretAsync(c => c.Code()) is { } s && CopySecret(s)) vm.Tell("已复制");
-    }
-
-    private static async Task CopyInviteAsync(OfflineViewModel vm)
-    {
-        if (vm.Service is not { } service) return;
-        if (await vm.SecretAsync(c => c.Invite(service)) is { } s && CopySecret(s)) vm.Tell("已复制，请像密码一样保管，可以存进密码管理器");
-    }
-
-    /// <summary>不进剪贴板历史，也不同步到别的设备。</summary>
-    private static bool CopySecret(string text)
-    {
-        try
-        {
-            var data = new DataPackage();
-            data.SetText(text);
-            return Clipboard.SetContentWithOptions(data, new ClipboardContentOptions { IsAllowedInHistory = false, IsRoamable = false });
-        }
-        catch (System.Runtime.InteropServices.COMException)
-        {
-            return false;   // 别的程序正占着剪贴板
-        }
+        await ShowOfflineAsync(dialog);
+        code.Text = masked;
     }
 
     // ------------------------------------------------------------------ 小部件

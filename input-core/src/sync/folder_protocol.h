@@ -20,6 +20,8 @@ std::string bundle_name(const std::string & space, const std::string & slot);
 std::string moved_name(const std::string & space);
 bool parse_bundle_name(const std::string & name, std::string * space, std::string * slot);
 
+bool sync_file_name(const std::string & name);
+
 struct Task {
     enum Kind {
         Sync,
@@ -54,6 +56,8 @@ struct Step {
     std::vector<std::string> upload;     // 依次上传 out/ 里的这些文件
     std::vector<std::string> erase;      // 从远端删除
     std::vector<std::string> blocked;    // 这些槽位的内容还没合并，等用户决定，没有继续
+    // 与 upload 对应，由持有密钥的核心认证。仅通过本机进程间通信传递。
+    std::vector<std::string> sealed;
     bool done() const { return refetch.empty() && upload.empty() && erase.empty(); }
 };
 

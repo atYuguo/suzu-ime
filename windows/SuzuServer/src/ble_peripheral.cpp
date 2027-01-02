@@ -6,6 +6,8 @@
 
 #include "ble_common.h"
 
+#include "network_policy.h"
+
 namespace suzu::win::server {
 
 using namespace ble;
@@ -39,6 +41,7 @@ struct BlePeripheral::Client : std::enable_shared_from_this<Client> {
   bool Closed() const { return WaitForSingleObject(closed.h, 0) == WAIT_OBJECT_0; }
 
   int32_t Send(const uint8_t* data, int32_t size) {
+    if (!network_policy::Allowed(network_policy::kBluetooth)) return -1;
     if (writing.exchange(true)) return 0;
     try {
       const auto op = output.NotifyValueAsync(MakeBuffer(data, size), subscriber);
@@ -202,6 +205,7 @@ void BlePeripheral::Subscribers() {
 }
 
 void BlePeripheral::Packet(const std::wstring& id, const uint8_t* data, int32_t size) {
+  if (!network_policy::Allowed(network_policy::kBluetooth)) return;
   std::lock_guard<std::mutex> lk(mu_);   // 核心收包不会反过来回调这里
   if (stopping_) return;
   const auto it = clients_.find(id);

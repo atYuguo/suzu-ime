@@ -5,6 +5,10 @@
 
 package com.osfans.trime.suzu.voice
 
+import com.osfans.trime.suzu.NetworkAccess
+
+import com.osfans.trime.suzu.ModelPermit
+
 import com.osfans.trime.data.base.DataManager
 import com.osfans.trime.suzu.RemoteFile
 import com.osfans.trime.suzu.SuzuAssets
@@ -111,10 +115,11 @@ object VoiceModels {
     private fun missing() = speech.filterNot { it.installed } + if (languageModel() == null) language else emptyList()
 
     @Synchronized
-    fun download() {
+    internal fun download(permit: ModelPermit) {
         if (job?.isCompleted == false) return
         _state.value = State.Downloading(0)
-        job = scope.launch {
+        job = scope.launch(permit) {
+            permit.bind(checkNotNull(coroutineContext[Job]))
             _state.value = try {
                 install()
                 State.Ready
@@ -130,7 +135,7 @@ object VoiceModels {
 
     @Synchronized
     fun cancelDownload() {
-        job?.cancel()
+        NetworkAccess.cancelDownload(job)
     }
 
     /** 语音占用的空间（MB），不含和打字共用的 PG200 */

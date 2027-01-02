@@ -16,7 +16,7 @@ public class UpdateServiceTests
       {"tag_name":"Suzu-ime-v1.2.2","name":"","draft":true,"prerelease":false,"html_url":"https://x/draft",
        "assets":[{"name":"suzu-windows-v0.1.29-preview-x64.msi","size":1,"browser_download_url":"https://x/d.msi"}]},
       {"tag_name":"Suzu-ime-v1.2.1","name":"Suzu IME v1.2.1","draft":false,"prerelease":false,
-       "html_url":"https://github.com/1zumiii/suzu-ime/releases/tag/Suzu-ime-v1.2.1","body":" 说明 ",
+       "html_url":"https://github.com/atYuguo/suzu-ime/releases/tag/Suzu-ime-v1.2.1","body":" 说明 ",
        "assets":[
          {"name":"suzu-android-v1.2.1-arm64.apk","size":5,"browser_download_url":"https://x/a.apk"},
          {"name":"suzu-macos-v0.2.1-preview.pkg","size":5,"browser_download_url":"https://x/m.pkg"},
@@ -54,10 +54,10 @@ public class UpdateServiceTests
     }
 
     [Theory]
-    [InlineData("https://github.com/1zumiii/suzu-ime/releases/tag/Suzu-ime-v1.9.0", "Suzu-ime-v1.9.0")]
+    [InlineData("https://github.com/atYuguo/suzu-ime/releases/tag/Suzu-ime-v1.9.0", "Suzu-ime-v1.9.0")]
     [InlineData("https://github.com/other/repo/releases/tag/v9.0.0", null)]
-    [InlineData("https://github.com/1zumiii/suzu-ime/releases", null)]
-    [InlineData("http://github.com/1zumiii/suzu-ime/releases/tag/Suzu-ime-v1.9.0", null)]
+    [InlineData("https://github.com/atYuguo/suzu-ime/releases", null)]
+    [InlineData("http://github.com/atYuguo/suzu-ime/releases/tag/Suzu-ime-v1.9.0", null)]
     [InlineData(null, null)]
     public void Reads_tag_from_latest_release_redirect(string? url, string? tag)
     {
@@ -73,11 +73,11 @@ public class UpdateServiceTests
         Assert.Null(UpdateService.Sha256FromChecksumFile(""));
 
         ReleaseInfo? r = UpdateService.FallbackRelease(
-            "Suzu-ime-v1.9.0", "https://github.com/1zumiii/suzu-ime/releases/tag/Suzu-ime-v1.9.0", hex, 42);
+            "Suzu-ime-v1.9.0", "https://github.com/atYuguo/suzu-ime/releases/tag/Suzu-ime-v1.9.0", hex, 42);
         Assert.NotNull(r);
         Assert.Equal("1.9.0", r!.Version);
         Assert.Equal("suzu-windows-v1.9.0-x64.exe", r.AssetName);
-        Assert.Equal("https://github.com/1zumiii/suzu-ime/releases/download/Suzu-ime-v1.9.0/suzu-windows-v1.9.0-x64.exe", r.AssetUrl);
+        Assert.Equal("https://github.com/atYuguo/suzu-ime/releases/download/Suzu-ime-v1.9.0/suzu-windows-v1.9.0-x64.exe", r.AssetUrl);
         Assert.Equal(hex, r.AssetSha256);
         Assert.Equal(42, r.AssetSize);
         Assert.Equal("", r.Notes);

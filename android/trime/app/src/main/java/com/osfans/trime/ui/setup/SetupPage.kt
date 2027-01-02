@@ -104,7 +104,7 @@ enum class SetupPage(val required: Boolean) {
                 if (SuzuAssets.state(downloadAsset) is SuzuAssets.State.Downloading) {
                     SuzuAssets.cancel(downloadAsset)
                 } else {
-                    SuzuAssets.start(model)
+                    SuzuAssets.requestModel(activity, model)
                 }
             }
             Ai -> startAi(activity)

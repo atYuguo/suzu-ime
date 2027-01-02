@@ -159,6 +159,12 @@ extern "C" void suzu_core_destroy(SuzuCore * core) {
 #if defined(SUZU_HAS_AI)
     suzu::shared_engine().set_late_result_observer(nullptr);
 #endif
+    {
+        std::lock_guard<std::mutex> guard(core->ctx_mu);
+        core->ctx_stop = true;
+        core->ctx_changed.notify_one();
+    }
+    if (core->ctx_worker.joinable()) core->ctx_worker.join();
     suzu::input::rime_core_shutdown(core->rime.get());
 #if defined(SUZU_HAS_AI)
     suzu::shared_engine().set_wait_observer(nullptr);

@@ -454,9 +454,6 @@ public sealed partial class MainWindow : Window
     private void OpenSection(NavRow item, bool entrance = true)
     {
         PageGlyph.Glyph = item.Glyph;
-        // 切页后整窗点不动时，最后几行能看出切到哪页、当时有没有对话框开着
-        DiagnosticsLog.Write("nav", $"{item.Tag}｜{Services.PopupGuard.Describe(this)}");
-        Services.ClickWatch.Page = item.Tag?.ToString() ?? "";
         if (item != NavAppearance) _lastPage = item.Tag?.ToString() ?? _lastPage;
         _entrance = entrance;
         _ = ViewModel.SelectSectionAsync(item.Tag?.ToString());

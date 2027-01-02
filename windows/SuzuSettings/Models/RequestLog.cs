@@ -5,14 +5,13 @@ namespace SuzuSettings.Models;
 
 /// <summary>
 /// 记录设置程序发给服务端的请求：慢的（≥ SlowMs）和失败的写进诊断日志；
-/// 同时在内存里留着正在进行的请求和最近几条请求，界面卡住时一并写进卡顿记录。
+/// 仅在内存中短暂保留请求状态。
 /// 不记请求内容，只记动作名、耗时和结果。
 /// </summary>
 public static class RequestLog
 {
     public const long SlowMs = 1000;
     private const int RecentCapacity = 16;
-    private const int MaxDetailChars = 300;
 
     private static readonly ConcurrentDictionary<long, (string Action, long StartMs)> InFlight = new();
     private static readonly Queue<string> Recent = new();
@@ -51,12 +50,6 @@ public static class RequestLog
     {
         string text = $"{action} {elapsedMs} ms status={status}";
         if (actionStatus != 0) text += $" action_status={actionStatus}";
-        if (!string.IsNullOrWhiteSpace(errorDetail))
-        {
-            string detail = errorDetail.ReplaceLineEndings(" ").Trim();
-            if (detail.Length > MaxDetailChars) detail = detail[..MaxDetailChars] + "…";
-            text += $" error={detail}";
-        }
         return text;
     }
 

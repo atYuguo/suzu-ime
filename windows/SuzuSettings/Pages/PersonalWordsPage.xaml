@@ -40,7 +40,7 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel VerticalAlignment="Center">
                             <TextBlock Text="{x:Bind ViewModel.Switch.Label, Mode=OneWay}" Style="{StaticResource CardTitleStyle}" />
-                            <TextBlock Text="{x:Bind ViewModel.Switch.Help, Mode=OneWay}" Style="{StaticResource CardDescriptionStyle}" />
+                            <TextBlock Text="关闭后停止学习基础用户词库（拼音和词频）和动态短语。最近用词、词对和纠错习惯由各自开关控制。" TextWrapping="Wrap" Style="{StaticResource CardDescriptionStyle}" />
                         </StackPanel>
                         <ToggleSwitch Grid.Column="1" MinWidth="0" OnContent="" OffContent="" VerticalAlignment="Center"
                                       IsOn="{x:Bind ViewModel.Switch.ShownOn, Mode=TwoWay}"

@@ -4,6 +4,8 @@
 
 package com.osfans.trime.suzu.kbd.android
 
+import com.osfans.trime.suzu.SuzuAppContext
+
 import com.osfans.trime.suzu.SuzuFix
 import com.osfans.trime.suzu.SuzuPredict
 import com.osfans.trime.suzu.kbd.EditorSpec
@@ -30,6 +32,11 @@ object SuzuFixBridge : SessionObserver {
     override fun onCommitted(text: String) {
         SuzuFix.onCommit(text)
         SuzuPredict.onCommit(text)
+    }
+
+    override fun onContextExpired() {
+        SuzuAppContext.clear()
+        onFinishInputView()
     }
 
     override fun onFinishInputView() {

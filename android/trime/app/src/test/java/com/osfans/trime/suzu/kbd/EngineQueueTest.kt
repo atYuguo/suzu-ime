@@ -7,7 +7,6 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 
@@ -18,7 +17,7 @@ class EngineQueueTest : StringSpec({
             var field = 1
             val done = StringBuilder()
             val gate = ReadyGate { }
-            val queue = EngineQueue(backgroundScope, { field }, { currentTime }, { gate.await() })
+            val queue = EngineQueue(backgroundScope, { field }, { gate.await() })
             queue.add { done.append('-') }                    // 不是按键的不用等
             queue.add(key = true) { done.append('a') }
             advanceTimeBy(3_000)
@@ -33,20 +32,20 @@ class EngineQueueTest : StringSpec({
         }
     }
 
-    "平时换输入框不丢刚按的键，出错的一件不影响后面的" {
+    "切换输入框时立即丢弃旧按键，出错的一件不影响后面的" {
         runTest {
             var field = 1
             val done = StringBuilder()
             var errors = 0
             val scope = CoroutineScope(backgroundScope.coroutineContext + CoroutineExceptionHandler { _, _ -> errors++ })
-            val queue = EngineQueue(scope, { field }, { currentTime }, { })
+            val queue = EngineQueue(scope, { field }, { })
             queue.add(key = true) { done.append('a') }
             queue.add(sessionScoped = true) { done.append('x') }
             queue.add { error("坏了") }
-            queue.add(key = true) { done.append('b') }
             field = 2
+            queue.add(key = true) { done.append('b') }
             runCurrent()
-            done.toString() shouldBe "ab"
+            done.toString() shouldBe "b"
             errors shouldBe 1
         }
     }

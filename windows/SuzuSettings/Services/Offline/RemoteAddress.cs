@@ -1,9 +1,7 @@
-using System.Net;
-using System.Net.Sockets;
 
 namespace SuzuSettings.Services.Offline;
 
-/// <summary>WebDAV 地址的规则（ime-303），照 macOS 的 RemoteAddress.swift：补全、来源、内网判断、拼网址。</summary>
+/// <summary>WebDAV 地址的规则（ime-303），照 macOS 的 RemoteAddress.swift：补全、来源、HTTPS 校验、拼网址。</summary>
 public static class RemoteAddress
 {
     /// <summary>用户的目录下固定用这个文件夹。</summary>
@@ -23,7 +21,7 @@ public static class RemoteAddress
         if (!IsHost(SplitAuthority(authority).Host)) return null;
         if (slash >= 0 && Segments(s[slash..]) == null) return null;
         if (!s.EndsWith('/')) s += "/";
-        return Uri.TryCreate(s, UriKind.Absolute, out Uri? u) && IsHttp(u) && u.Host.Length > 0 ? u : null;
+        return Uri.TryCreate(s, UriKind.Absolute, out Uri? u) && u.Scheme == Uri.UriSchemeHttps && u.Host.Length > 0 ? u : null;
     }
 
     /// <summary>主机名的每一段只能有文字、数字、连字符和下划线。Uri 自己不查逗号之类的符号。方括号里的 IPv6 交给 Uri 判断。</summary>
@@ -77,8 +75,6 @@ public static class RemoteAddress
         return colon > authority.LastIndexOf(']') ? (authority[..colon], authority[(colon + 1)..]) : (authority, "");
     }
 
-    public static bool IsHttp(Uri u) => u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp;
-
     /// <summary>只写了主机和端口。</summary>
     public static bool IsBare(Uri u) => u.AbsolutePath == "/";
 
@@ -123,54 +119,4 @@ public static class RemoteAddress
         return result;
     }
 
-    // ------------------------------------------------------------------ 内网
-
-    /// <summary>是不是直接写成 IP 的地址。只认标准写法，三段或整个数字的写法不算。</summary>
-    public static IPAddress? ParseIp(string text)
-    {
-        string s = text.StartsWith('[') && text.EndsWith(']') ? text[1..^1] : text;
-        if (!IPAddress.TryParse(s, out IPAddress? ip)) return null;
-        return ip.AddressFamily == AddressFamily.InterNetwork && ip.ToString() != s ? null : ip;
-    }
-
-    /// <summary>只有本机能连的地址，发给别的设备没有用。</summary>
-    public static bool IsLoopback(Uri u) => u.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
-        (ParseIp(u.Host) is { } ip && IPAddress.IsLoopback(ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip));
-
-    /// <summary>本机或局域网的地址。</summary>
-    public static bool IsLocal(IPAddress ip)
-    {
-        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
-        if (IPAddress.IsLoopback(ip)) return true;
-        byte[] b = ip.GetAddressBytes();
-        if (ip.AddressFamily == AddressFamily.InterNetwork)
-            return b[0] == 10 || (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254) || (b[0] == 172 && b[1] is >= 16 and <= 31);
-        return (b[0] & 0xFE) == 0xFC || (b[0] == 0xFE && (b[1] & 0xC0) == 0x80);
-    }
-
-    /// <summary>
-    /// 可以在用户允许后用 http 连的主机：直接写成内网 IP、本机，或 .local 名称。
-    /// 其他域名可能解析到公网，密码会明文发出去。
-    /// </summary>
-    public static bool MayUseHttp(string host)
-    {
-        if (ParseIp(host) is { } ip) return IsLocal(ip);
-        string h = host.ToLowerInvariant();
-        return h == "localhost" || h.EndsWith(".local") || h.EndsWith(".local.");
-    }
-
-    /// <summary>查出来的地址都是内网或本机。</summary>
-    public static bool AllLocal(IReadOnlyCollection<IPAddress> found) => found.Count > 0 && found.All(IsLocal);
-
-    public static IPAddress[] Resolve(string host)
-    {
-        try
-        {
-            return Dns.GetHostAddresses(host);
-        }
-        catch (Exception e) when (e is SocketException or ArgumentException)
-        {
-            return [];
-        }
-    }
 }

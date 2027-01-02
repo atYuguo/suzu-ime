@@ -45,7 +45,7 @@ struct AIConnectSheet: View {
                     row(entry.client, NSWorkspace.shared.icon(forFile: entry.app.path))
                     Divider().padding(.leading, 56)
                 }
-                others
+                if apps.contains(where: { $0.client == .vscode }) { others }
             }
             .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .padding(.top, 12)
@@ -89,22 +89,14 @@ struct AIConnectSheet: View {
             Image(systemName: "ellipsis.circle").font(.system(size: 20)).foregroundStyle(.secondary).frame(width: 32, height: 32)
             Text("其他应用").font(.pageBody.weight(.medium))
             Spacer()
-            Menu("更多") {
-                if apps.contains(where: { $0.client == .vscode }) {
-                    Button("添加到 VS Code") { add(.vscode) }
-                    Divider()
-                }
-                Button("复制 MCP 配置") { copy(connect.configText) }
-                Button("复制 Claude Code 命令") { copy(connect.claudeCodeCommand) }
-                Button("复制 Codex 命令") { copy(connect.codexCommand) }
-            }
-            .fixedSize()
+            Button("添加到 VS Code") { add(.vscode) }
         }
         .padding(.horizontal, 12)
         .frame(height: 52)
     }
 
     private func add(_ client: AIConnect.Client) {
+        guard NetworkAccess.current.internet else { note = (String(localized: "请先在高级与诊断中允许外网访问。"), true); return }
         if client == .antigravity || client == .codex { return set(client, true) }
         act {
             switch client {
@@ -132,7 +124,7 @@ struct AIConnectSheet: View {
         }
     }
 
-    /// 点“添加”或复制配置时一并打开，免得加完用不了。移除应用不关它
+    /// 点“添加”时一并打开，免得加完用不了。移除应用不关它
     private func allow(_ on: Bool) throws {
         if ThemeAccess.allowed(in: userDataDir) != on { try ThemeAccess.allow(on, in: userDataDir) }
     }
@@ -141,15 +133,6 @@ struct AIConnectSheet: View {
         enabled = ThemeAccess.allowed(in: userDataDir)
         states[.antigravity] = connect.antigravityState()
         if apps.contains(where: { $0.client == .codex }) { states[.codex] = connect.codexState() }
-    }
-
-    private func copy(_ text: String) {
-        act {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
-            try allow(true)
-            return String(localized: "已复制")
-        }
     }
 
     private func act(_ work: () throws -> String) {

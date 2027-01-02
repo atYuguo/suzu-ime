@@ -1,4 +1,6 @@
-# Suzu IME
+# Suzu IME · NV-Hardened
+
+> 本分支默认关闭外网、蓝牙和 WebDAV。安装时可单次授权下载模型。请先阅读[加固版说明](docs/NV-Hardened.md)，核对更新来源、学习记录和旧数据迁移。下方上游截图可能与加固版有差异。
 
 <p align="center">
   <img src="assets/branding/source/app-icon.svg" width="112" alt="Suzu IME 图标">
@@ -20,7 +22,7 @@ Suzu 是开源的本地 AI 拼音输入法，支持 Android、macOS 与 Windows�
 模型专为输入法场景设计，兼顾准确率、推理延迟与资源占用。所有 AI 推理均在设备本地完成，无需云端服务。
 
 <p align="center">
-  <b><a href="https://suzu-ime.com/">官方网站</a></b> · <b><a href="https://github.com/1zumiii/suzu-ime/releases/latest">下载最新版</a></b> · <a href="#快速开始">快速开始</a> · <a href="#功能详情">功能详情</a> · <a href="https://github.com/1zumiii/suzu-ime/releases">更新日志</a> · <a href="https://github.com/1zumiii/Suzu">模型与训练</a> · <a href="EPITAPH.md">墓志铭</a>
+  <b><a href="https://suzu-ime.com/">官方网站</a></b> · <b><a href="https://github.com/atYuguo/suzu-ime/releases/latest">加固版发布页</a></b> · <a href="#快速开始">快速开始</a> · <a href="#功能详情">功能详情</a> · <a href="https://github.com/atYuguo/suzu-ime/releases">更新日志</a> · <a href="https://github.com/1zumiii/Suzu">模型与训练</a> · <a href="EPITAPH.md">墓志铭</a>
 </p>
 
 ## 方寸绘境与方寸画廊
@@ -110,7 +112,7 @@ Android、macOS 与 Windows 共用同一套自研输入引擎 **Hollow** 与 AI 
 
 ## 快速开始
 
-从 [GitHub Releases](https://github.com/1zumiii/suzu-ime/releases/latest) 下载对应平台的安装包。首次使用可先跳过模型下载，直接正常输入拼音。启用 AI 时，选择默认的汇流模式与“综合增强”组合即可。
+在[本仓库的发布页](https://github.com/atYuguo/suzu-ime/releases)查找明确标注 NV-Hardened 的安装包。若尚未发布，可按各平台说明从本分支构建。首次使用可先跳过模型下载，直接正常输入拼音。启用 AI 时，选择默认的汇流模式与“综合增强”组合即可。
 
 | 平台 | 系统要求 | 安装包说明 |
 |---|---|---|
@@ -122,7 +124,7 @@ Android、macOS 与 Windows 共用同一套自研输入引擎 **Hollow** 与 AI 
 
 支持 arm64 设备，Android 11 及以上。
 
-1. 从 [Releases](https://github.com/1zumiii/suzu-ime/releases/latest) 下载并安装 APK。骁龙 8 Gen 1 及后续支持 i8mm 指令集的设备推荐 `i8mm` 版本，其余设备选择通用 `arm64` 版本。
+1. 从 [Releases](https://github.com/atYuguo/suzu-ime/releases/latest) 下载并安装 APK。骁龙 8 Gen 1 及后续支持 i8mm 指令集的设备推荐 `i8mm` 版本，其余设备选择通用 `arm64` 版本。
 2. 按引导启用并选择 Suzu 输入法，此时即可正常输入。
 3. 在引导页或“设置 → 模型与推理”中选择推理模式并下载模型。默认是汇流模式的“综合增强”组合。
 4. 下载完成后，AI 服务随输入法自动启动。键盘工具栏中的 AI 徽标为红色时，点击即可重新启动。
@@ -137,7 +139,7 @@ AI 推理在应用内运行，手机重启后无需手动启动。词库可在�
 
 支持 Apple 芯片，macOS 15 及以上。
 
-1. 从 [Releases](https://github.com/1zumiii/suzu-ime/releases/latest) 下载并双击 `suzu-macos-*.pkg` 完成安装（如遇系统拦截，见下方放行步骤）。首次安装时可选“仅为我安装”（无需管理员密码）或“为所有用户安装”（需要管理员授权），之后升级请选同一项。
+1. 从 [Releases](https://github.com/atYuguo/suzu-ime/releases/latest) 下载并双击 `suzu-macos-*.pkg` 完成安装（如遇系统拦截，见下方放行步骤）。首次安装时可选“仅为我安装”（无需管理员密码）或“为所有用户安装”（需要管理员授权），之后升级请选同一项。
 2. 首次安装完成后会自动打开 Suzu 设置的使用引导。按引导在“系统设置 → 键盘 → 输入法”中添加 Suzu，添加后自动切换到 Suzu。
 3. 按引导完成辅助功能授权，并选择推理模式、下载模型。两步均可跳过，之后在设置中完成。未授予辅助功能权限时仍可正常输入，AI 使用已上屏的文字作为上文。
 
@@ -155,7 +157,7 @@ xattr -d com.apple.quarantine ~/Downloads/suzu-macos-*.pkg
 
 支持 64 位 Windows（x64），需要 Windows 10 或 Windows 11。
 
-1. 从 [Releases](https://github.com/1zumiii/suzu-ime/releases/latest) 下载并运行 `suzu-windows-*-x64.exe`。安装包尚未签名，运行时若触发 Windows SmartScreen 拦截，点按“更多信息 → 仍要运行”即可继续安装。
+1. 从 [Releases](https://github.com/atYuguo/suzu-ime/releases/latest) 下载并运行 `suzu-windows-*-x64.exe`。安装包尚未签名，运行时若触发 Windows SmartScreen 拦截，点按“更多信息 → 仍要运行”即可继续安装。
 2. 在安装界面按需勾选要下载的模型并开始安装，也可跳过，稍后在设置的“模型”页下载。
 3. 安装后 Suzu 会自动加入系统输入法列表，不修改系统默认输入法。按 `Win + 空格` 或通过系统语言栏切换到 Suzu。
 
@@ -242,7 +244,7 @@ Android 端会按芯片自动推荐。
 
 - **导入词库**：支持 Rime（`.dict.yaml`）、搜狗（`.scel`）与文本词表（`.txt`），导入后自动生效。
 - **蓝牙同步**：支持 Android、macOS 与 Windows 通过配对码安全配对，按需双向合并词频、最近用词、小黑屋记录及候选映射，也可将主机配置同步至另一台设备。设备之间直接加密传输，无需网络和云端服务。同步时，两台设备均需升级至 3.0.0 及以上版本，开启蓝牙并停留在同步页面。两台 Mac 之间及两台 Windows 设备之间的同步目前为实验性功能。
-- **WebDAV 同步**：默认关闭。设备无需同时在线，词频、最近用词、小黑屋记录及候选映射在本机加密后，存入自行选择的 WebDAV 服务，例如 Nextcloud 或自建的 OpenList。首台设备开启后生成同步码，其他设备凭同步码加入，已配对的设备也可经蓝牙直接接收设置。支持自动同步，目前仅支持账号密码登录。
+- **WebDAV 同步**默认关闭。设备无需同时在线，词频、最近用词、小黑屋记录及候选映射在本机加密后，存入自行选择的 WebDAV 服务，例如 Nextcloud 或自建的 OpenList。首台设备开启后生成同步码，其他设备需手动填写同步码和登录凭据。连接必须使用 HTTPS，不支持跳转。
 - **双拼输入**：支持小鹤、自然码、微软、搜狗、智能 ABC、紫光与拼音加加方案，AI 重排与整句输入同样生效。双拼下暂不支持误触纠错、造词公式与正反问句候选。
 - **语音输入（千言万语）**：离线识别，边说边出字，说完一句自动纠正同音错字。Android 按住空格或点候选栏上的话筒，macOS 默认按住右 Option，Windows 默认按住右 Ctrl。桌面端需先在设置中开启，首次使用需下载约 39 MB 的语音模型。
 - **形码输入**：内置五笔 86。在设置的“输入方式”中选“形码”即可启用，候选次序固定，不受 AI 影响。忘记某个字的编码时，按 `z` 再打拼音，候选后面会显示编码和字根。连续打出的字词会自动记成新词，之后可以按词输入。也可以自行添加其他 Rime 码表方案，方法见[码表方案说明](shared/tables/README.md)。
@@ -302,23 +304,14 @@ Suzu for Windows 是基于 TSF 框架开发的原生输入法，内置输入方�
 
 ## 隐私
 
-Suzu 将输入数据的处理与语言模型推理保留在设备本地。
+输入、光标附近文字和语音均在本机处理。输入法不读写剪贴板。失焦、进入受限输入框和空闲约 30 秒时清理上下文，保留尚未完成的组字。
 
-- **本地推理**：候选排序、候选生成及 AI 输入辅助不依赖云端推理服务。
-- **本地语音识别**：录音与识别均在本机完成。
-- **本地个人化**：个人输入习惯与学习记录默认仅保存在本机。
-- **可选蓝牙同步**：所选数据（词频、最近用词、小黑屋记录、候选映射及可选配置）仅在已配对的设备之间加密传输，不经过云端服务。
-- **可选 WebDAV 同步**：默认关闭。所选数据（词频、最近用词、小黑屋记录及候选映射）在本机加密后，才上传至用户填写的服务器。没有同步码无法解密，服务器和 Suzu 的开发者均无法读取内容。通过蓝牙同步到本机的数据，也会随本机数据一并上传。
-- **不参与同步的内容**：动态个人词汇的学习记录、词对和纠错记忆。已学习的词汇在完整输入一次后计入用户词库，并随词频同步。
-- **敏感输入保护**：三端在密码框、无痕模式等受限输入场景下均暂停学习个人输入习惯，Android 版同时不读取输入框上文、不执行选错修正，诊断记录也不记录这些输入框里的选词。
-- **可选输入记录**：用于本地开发，默认关闭。启用后，选词、上屏及删除等记录仅保存在本机，用于参数校准。目前仅 Android 可在客户端手动开启，桌面端无开启入口和开关。
-- **个人训练数据**：用于个人化微调的语料及权重不包含在公开发布的模型中。公开模型仅使用公开语料训练。
+- 普通外网、蓝牙和 WebDAV 分开授权，默认全部关闭。普通外网只用于读取公开资源、检查更新和手动打开链接。安装模型时可只授权当次下载。
+- 自动学习个人词汇、最近使用优先、个人词对和纠错记忆默认开启，会在本地保存学习记录。可在个人习惯中分别关闭。加固版禁用了输入事件、选词统计和训练语料记录。
+- 另行开启同步后，所选词条、词频、近期词、屏蔽记录、候选映射等可以离开本机。蓝牙在已配对设备间传输，还可按设置同步配置。WebDAV 将同步包端到端加密，再上传到用户设置的 HTTPS 服务。请保护同步码和所有已授权设备。
+- Android 本机 AI 服务通过带令牌认证的回环地址通信。外部浏览器、第三方主题工具和用户自行复制的备份各自遵循其自身的隐私设置。
 
-模型、词库等资源的在线下载与本地推理相互独立。
-
-Android AI 服务通过本地回环地址与输入法通信，并使用令牌认证。
-
-个人化语料的记录方式、存储内容及清除方法见 [个人化说明](docs/personalization.md)。
+详细的权限入口、保留时间、同步范围和升级注意事项见[加固版说明](docs/NV-Hardened.md)。
 
 ## 工作原理
 
@@ -371,7 +364,8 @@ Suzu 将语言模型作为词库排序的补充，同时保留用户输入习惯
 | [推理核心设计](docs/design/core-design.md) | 核心架构、调度机制、多模型推理及设计取舍 |
 | [推理并发与线程调度](docs/design/inference-concurrency.md) | 线程数选择、整句词图与前台打分的调度 |
 | [WebDAV 同步接口](docs/design/webdav-sync.md) | 同步的分层、接口与约束，供接入新平台或其他存储服务时参考 |
-| [个人化](docs/personalization.md) | 个人输入习惯、语料记录与模型微调 |
+| [加固版说明](docs/NV-Hardened.md) | 权限、隐私、同步与验证步骤 |
+| [上游个人化说明](docs/personalization.md) | 旧版学习记录和历史语料 |
 | [Android](android/README.md) | Android 前端、应用内推理服务、守护进程、部署与构建 |
 | [macOS](macos/README.md) | 原生输入法的安装、构建与设置 |
 | [Windows](windows/README.md) | Windows 原生输入法的架构、构建与安装包 |

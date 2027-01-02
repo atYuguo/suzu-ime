@@ -11,6 +11,8 @@
 #include <iterator>
 #include <utility>
 
+#include "network_policy.h"
+
 namespace suzu::win::server {
 namespace {
 
@@ -78,6 +80,7 @@ void UpdateCheckTimer::ThreadProc() {
 }
 
 void UpdateCheckTimer::RunOnce() {
+  if (!network_policy::Allowed(network_policy::kInternet)) return;
   if (GetFileAttributesW(settings_exe_.c_str()) == INVALID_FILE_ATTRIBUTES) return;
   std::wstring cmd = L"\"" + settings_exe_ + L"\" --background-update-check";
   STARTUPINFOW si{};

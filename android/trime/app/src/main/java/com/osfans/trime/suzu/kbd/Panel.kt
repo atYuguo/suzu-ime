@@ -9,7 +9,6 @@ import com.osfans.trime.ime.keyboard.SymbolGroup
 sealed interface Panel {
     data object None : Panel
     data class Symbols(val group: SymbolGroup) : Panel
-    data class Clipboard(val tab: Int = 0) : Panel
     data class Segments(val text: String) : Panel
     data object Switches : Panel
     data object Editor : Panel

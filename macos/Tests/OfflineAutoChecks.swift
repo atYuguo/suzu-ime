@@ -47,9 +47,14 @@ extension OfflineChecks {
         let dav = DavFolder(account: "alice", password: "pw"), server = TestServer(dav.answer)
         func auto() -> OfflineAuto { OfflineAuto.load(from: a.dir) }
         try check(a.actions.background() == .skipped && server.requests.isEmpty, "没有开启时什么都不做")
-        let draft = OfflineDraft(service: "webdav", address: "http://127.0.0.1:\(server.port)/dav/", account: "alice", password: "pw", allowsHTTP: true)
+        let draft = OfflineDraft(service: "webdav", address: "https://fixture.invalid:\(server.port)/dav/", account: "alice", password: "pw")
         try check(a.actions.set(up: draft, .create(evenIfFound: false)) == .done(note: nil), "新建")
 
+        server.forget()
+        NetworkAccess.testPolicy.withLock { $0 = NetworkAccess(internet: true, bluetooth: true) }
+        try check(a.actions.background() == .skipped && a.actions.perform(.sync) == nil && server.requests.isEmpty,
+                  "旧配置及其他开关不能激活 WebDAV")
+        NetworkAccess.testPolicy.withLock { $0 = NetworkAccess(webDAV: true) }
         try a.type("xing", "星")
         try check(a.actions.background() == .done && dav.names.count == 1 && auto().uploads == 1 && auto().last != nil, "后台上传")
         try check(a.actions.background() == .done && auto().uploads == 1, "没有新内容时不算上传")

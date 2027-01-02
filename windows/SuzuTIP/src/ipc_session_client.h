@@ -36,7 +36,7 @@ class IpcSessionClient {
   bool Deactivate(protocol::SnapshotResponse& out_snap);
 
   // 忘掉上次 Activate 的参数（焦点离开时调用），之后重建会话不再补发。
-  void ClearActivation() noexcept { have_activation_ = false; }
+  void ClearActivation() noexcept { have_activation_ = false; act_app_id_.clear(); act_secure_ = false; }
 
   // 按键之外也要恢复会话：服务重启后，英文模式下 TIP 不再发键，会一直不重连，
   // 镜像的中英文状态与新服务不一致。这里按退避节奏尝试重连（必要时拉起服务）。
@@ -104,6 +104,7 @@ class IpcSessionClient {
   }
   // 编辑后读到的光标前文字，等 FlushPending 时推送（新的一次覆盖旧的）。
   void SetPendingHostContext(int32_t source, bool secure_input, std::string text_before_cursor);
+  void ForgetPendingContext() noexcept;
   bool HasPending() const noexcept { return HasPendingEdit() || pending_context_; }
   bool HasPendingEdit() const noexcept {
     return pending_backspaces_ > 0 || pending_words_ > 0 || pending_delete_ || pending_unsure_;
@@ -198,6 +199,7 @@ class IpcSessionClient {
   bool pending_context_ = false;
   int32_t pending_source_ = 0;
   bool pending_secure_ = false;
+  uint64_t pending_deadline_ms_ = 0;
   std::string pending_text_;
 };
 

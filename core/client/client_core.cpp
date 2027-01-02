@@ -15,6 +15,7 @@
 #include <unordered_set>
 
 #include "ipc/frame.h"
+#include "logic/privacy_limits.h"
 #include "ipc/protocol.h"
 
 namespace suzu::client {
@@ -195,6 +196,7 @@ bool score_gen_u(const std::string & ctx, const std::vector<std::string> & cands
 // 宿主上文
 std::mutex g_app_ctx_mu;
 std::string g_app_ctx;
+std::chrono::steady_clock::time_point g_app_until;
 
 // 选错修正：只在内存里，一次只留一条；不登记时清空，避免领到别的词的候选
 std::mutex g_fix_mu;
@@ -234,7 +236,9 @@ struct FormulaAsyncState {
         int budget;
         std::string dir;
         int port;
+        uint64_t context_epoch;
     };
+    uint64_t context_epoch = 0;
     std::vector<CacheEntry> cache;
     std::vector<Job> queue;
     std::unordered_set<std::string> inflight;
@@ -282,6 +286,7 @@ struct FormulaAsyncState {
                 }
             }
             std::lock_guard<std::mutex> lk(mu);
+            if (job.context_epoch != context_epoch) continue;
             inflight.erase(job.key);
             if (ok && !scores.empty()) {
                 if (cache.size() >= kMaxCache) cache.erase(cache.begin());
@@ -331,7 +336,26 @@ void set_seen(const std::string & text, long long now_sec) {
 }
 
 void forget_memo() {
-    g_seen.clear();
+    std::string().swap(g_seen);
+    g_seen_at = 0;
+    set_app_context({});
+    fix_note(nullptr, {}, false);
+    {
+        std::lock_guard<std::mutex> lock(g_lk_mu);
+        ++g_lk_id;
+        g_lk_pending = g_lk_done = false;
+        std::string().swap(g_lk_text);
+        g_lk_res.clear();
+        g_lk_cv.notify_all();
+    }
+    {
+        auto & st = formula_async_state();
+        std::lock_guard<std::mutex> lock(st.mu);
+        ++st.context_epoch;
+        st.cache.clear();
+        st.queue.clear();
+        st.inflight.clear();
+    }
     if (!has_memo()) return;
     std::vector<std::string> rep;
     g_forget_pending = !conn().rpc({"O"}, 50, &rep);
@@ -373,7 +397,7 @@ logic::AsyncScoreOutcome formula_score_async(const std::string & ctx, const std:
             st.inflight.erase(st.queue.front().key);
             st.queue.erase(st.queue.begin());
         }
-        st.queue.push_back({key, ctx, cands, std::max(sync_budget_ms(), budget_ms()), conn().token_dir(), conn().port()});
+        st.queue.push_back({key, ctx, cands, std::max(sync_budget_ms(), budget_ms()), conn().token_dir(), conn().port(), st.context_epoch});
         if (!st.worker_started) {
             st.worker_started = true;
             std::thread([&st] { st.worker_loop(); }).detach();
@@ -561,10 +585,12 @@ void set_app_context(const std::string & utf8) {
     std::string t = utf8;
     std::lock_guard<std::mutex> lk(g_app_ctx_mu);
     g_app_ctx.swap(t);
+    g_app_until = std::chrono::steady_clock::now() + privacy::kContextIdle;
 }
 
 std::string app_context() {
     std::lock_guard<std::mutex> lk(g_app_ctx_mu);
+    if (std::chrono::steady_clock::now() >= g_app_until) std::string().swap(g_app_ctx);
     return g_app_ctx;
 }
 
@@ -646,7 +672,7 @@ bool lookup_wait(long long id, int timeout_ms, std::vector<std::string> * res) {
     std::unique_lock<std::mutex> lk(g_lk_mu);
     bool ok = g_lk_cv.wait_for(lk, std::chrono::milliseconds(timeout_ms), [&] { return g_lk_id != id || g_lk_done; });
     if (!ok || g_lk_id != id) return false;
-    *res = g_lk_res;
+    *res = std::move(g_lk_res);
     return true;
 }
 
@@ -656,7 +682,7 @@ std::optional<LookupTask> lookup_take() {
     g_lk_pending = false;
     LookupTask t;
     t.id = g_lk_id;
-    t.text = g_lk_text;
+    t.text.swap(g_lk_text);
     t.cur = (int)g_lk_cursor;
     return t;
 }

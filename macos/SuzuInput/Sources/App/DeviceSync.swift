@@ -2,16 +2,16 @@ import AppKit
 import Foundation
 
 extension SuzuApp {
-    // 菜单手动同步，完成或失败由核心事件通知。
+    // 手动本机备份仅写入应用数据目录，与两种设备同步权限无关。
     static func requestSync() {
         guard let core else { return }
         switch core.syncUserData() {
         case SUZU_OK:
-            active?.showNotice("正在同步用户数据…", duration: 1.5)
+            active?.showNotice("正在备份到本机…", duration: 1.5)
         case SUZU_E_NOT_READY:
-            active?.showNotice("正在部署或同步，请稍后再试", duration: 1.5)
+            active?.showNotice("正在部署或备份，请稍后再试", duration: 1.5)
         default:
-            active?.showNotice("同步失败", duration: 1.8)
+            active?.showNotice("本机备份失败", duration: 1.8)
         }
     }
 }
@@ -20,7 +20,7 @@ extension SuzuApp {
 ///
 /// - 设备之间经蓝牙直连（[SyncBluetooth]），不需要共同的网络，也不监听端口。
 /// - 设置 App 打开同步页才启动：页面每秒来读一次状态，停止来读或明说离开后就断开。
-/// - “发现附近的设备”开关没动过时，配对过设备就算开着，否则关着，没用过的人不会看到蓝牙权限提示。
+/// - 仅接受本机明确开启的蓝牙权限，不从配对记录和旧版开关推断同意。
 /// - 换核心（CoreSwap）前先 [stop]，装好新核心后再 [attach]。
 final class DeviceSync: @unchecked Sendable {
     static let shared = DeviceSync()
@@ -43,28 +43,19 @@ final class DeviceSync: @unchecked Sendable {
 
     private var pageTimer: DispatchSourceTimer?
     private var pageSeen = Date.distantPast
-    private var userDataDir: URL?
     private var nearby: [String: Nearby] = [:]           // 蓝牙已接上的设备，按设备 id
     private var prompt: [String: Any]?
-    private var offer: [String: Any]?                   // 对方发来的 WebDAV 设置，含密码，只留在内存里等设置程序取走
     private var busy: [String: String] = [:]
     private var pairing = false
     private var noticeSeq = 0
     private var notices: [[String: Any]] = []             // 最近的结果提示，设置页按 seq 去重
 
-    private func switchURL(_ on: Bool) -> URL? { userDataDir?.appendingPathComponent(on ? "suzu_sync/nearby_on" : "suzu_sync/nearby_off") }
+    private var nearbyOn: Bool { NetworkAccess.current.bluetooth }
 
-    private var nearbyOn: Bool {
-        guard let dir = userDataDir else { return false }
-        func set(_ on: Bool) -> Bool { switchURL(on).map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
-        return set(true) || (!set(false) && Self.hasPeers(dir))
-    }
-
-    private func setNearby(_ on: Bool) {
-        guard let url = switchURL(on), let other = switchURL(!on) else { return }
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: url.path, contents: Data())
-        try? FileManager.default.removeItem(at: other)
+    func permissionsChanged() {
+        let policy = NetworkAccess.current
+        if !policy.webDAV { offline.interrupt() }
+        if !policy.bluetooth { pageClosed() }
     }
 
     /// 同步页开着：接通蓝牙，并从现在起重新计时
@@ -85,7 +76,7 @@ final class DeviceSync: @unchecked Sendable {
 
     private func checkPage() {
         lock.lock()
-        let gone = busy.isEmpty && prompt == nil && Date().timeIntervalSince(pageSeen) > Self.pageTimeout
+        let gone = !nearbyOn || (busy.isEmpty && prompt == nil && Date().timeIntervalSince(pageSeen) > Self.pageTimeout)
         lock.unlock()
         if gone { pageClosed() }
     }
@@ -94,7 +85,6 @@ final class DeviceSync: @unchecked Sendable {
         lock.lock()
         pageTimer?.cancel()
         pageTimer = nil
-        offer = nil
         lock.unlock()
         bluetooth.stop()
     }
@@ -102,20 +92,10 @@ final class DeviceSync: @unchecked Sendable {
     // MARK: - 生命周期
 
     /// 核心装好后调用。服务等设置程序来要时才启动
-    func attach(core: CoreHandle, userDataDir: URL) {
+    func attach(core: CoreHandle) {
         lock.lock()
         service.attach(core)
-        self.userDataDir = userDataDir
         lock.unlock()
-    }
-
-    private static func hasPeers(_ dir: URL) -> Bool {
-        guard let t = try? String(contentsOf: dir.appendingPathComponent("suzu_sync/peers.tsv"), encoding: .utf8) else { return false }
-        // 解除配对的设备仍留一行（公钥列为空，保留历史同步状态），不算已配对
-        return t.split(separator: "\n").contains { line in
-            let cols = line.split(separator: "\t", omittingEmptySubsequences: false)
-            return !line.hasPrefix("#") && cols.count > 3 && !cols[3].isEmpty
-        }
     }
 
     private func start() {
@@ -129,7 +109,7 @@ final class DeviceSync: @unchecked Sendable {
                 .onEvent(String(cString: event), String(cString: detail))
         }) else { return }
         let api = open.core.library.api
-        api.pointee.suzu_sync_accept_offers?(open.raw, true)
+        api.pointee.suzu_sync_accept_offers?(open.raw, false)
         myName = name
         myId = (Self.object(Self.takeString(api, { api.pointee.suzu_sync_identity_json?(open.raw, $0) ?? SUZU_E_NOT_IMPLEMENTED }))?["id"] as? String) ?? ""
     }
@@ -140,7 +120,6 @@ final class DeviceSync: @unchecked Sendable {
         let old = service.detach()
         nearby.removeAll()
         prompt = nil
-        offer = nil
         busy = [:]
         pairing = false
         lock.unlock()
@@ -172,12 +151,6 @@ final class DeviceSync: @unchecked Sendable {
             prompt = nil
             pairing = false
             addNotice(peer: peer, ok: false, text: o["error"] as? String ?? "", pair: true)
-        case "offer":
-            offer = o
-        case "offered":
-            busy[peer] = nil
-            let ok = o["ok"] as? Bool ?? false
-            addNotice(peer: peer, ok: ok, text: o["error"] as? String ?? "", pair: false, offer: true)
         case "sync_progress":
             busy[peer] = o["stage"] as? String ?? ""
         case "synced":
@@ -202,28 +175,39 @@ final class DeviceSync: @unchecked Sendable {
         lock.unlock()
     }
 
-    private func addNotice(peer: String, ok: Bool, text: String, pair: Bool, offer: Bool = false) {
+    private func addNotice(peer: String, ok: Bool, text: String, pair: Bool) {
         noticeSeq += 1
-        notices.append(["seq": noticeSeq, "peer": peer, "ok": ok, "text": text, "pair": pair, "offer": offer])
+        notices.append(["seq": noticeSeq, "peer": peer, "ok": ok, "text": text, "pair": pair])
         if notices.count > 8 { notices.removeFirst(notices.count - 8) }
     }
 
     // MARK: - 控制通道（设置 App 发来的请求，在控制通道的队列上）
 
     func handle(_ req: UserDictControlIPC.Request) -> UserDictControlIPC.Response {
-        start()   // 打开同步页：开始用同步功能
+        if req.action == "sync.leave" {
+            pageClosed()
+            return .init(status: 0, json: "{}")
+        }
+        guard nearbyOn else {
+            pageClosed()
+            return .init(status: Int32(SUZU_E_NOT_READY.rawValue), json: "{\"error\":\"蓝牙同步已关闭\"}")
+        }
+        start()
         return service.use { handle(req, $0.core.library.api, $0.raw) }
             ?? .init(status: Int32(SUZU_E_NOT_READY.rawValue), json: "{\"error\":\"输入核心不支持设备同步或尚未就绪\"}")
     }
 
     /// 离线同步与同步页开没开着无关，不接通蓝牙
     func handleOffline(_ req: UserDictControlIPC.Request) -> UserDictControlIPC.Response {
+        guard NetworkAccess.current.webDAV || req.action == "offline.end" else {
+            return .init(status: Int32(SUZU_E_NOT_READY.rawValue), json: "{\"error\":\"WebDAV 同步已关闭\"}")
+        }
         start()
         return offline.handle(req, service)
     }
 
     private func handle(_ req: UserDictControlIPC.Request, _ api: UnsafePointer<SuzuCoreApi>, _ h: OpaquePointer) -> UserDictControlIPC.Response {
-        if req.action != "sync.leave" { pageOpen() }
+        pageOpen()
         let peer = req.peer ?? ""
         func done(_ ok: Bool, _ err: String = "") -> UserDictControlIPC.Response {
             ok ? .init(status: Int32(SUZU_OK.rawValue), json: state(api, h))
@@ -231,13 +215,6 @@ final class DeviceSync: @unchecked Sendable {
         }
         switch req.action {
         case "sync.state":
-            return done(true)
-        case "sync.leave":
-            pageClosed()
-            return done(true)
-        case "sync.nearby":
-            setNearby(req.accept ?? true)
-            pageOpen()
             return done(true)
         case "sync.pair":
             // 先标“配对中”再发起，理由同 sync.now
@@ -259,25 +236,10 @@ final class DeviceSync: @unchecked Sendable {
             let ok = near && peer.withCString { api.pointee.suzu_sync_now?(h, $0) } == SUZU_OK
             if !ok { lock.lock(); busy[peer] = nil; lock.unlock() }
             return done(ok, "对方不在附近，请确认两台设备都是 3.0 或更高版本，并打开了同步页面")
-        case "sync.send_offer":
-            lock.lock()
-            let near = nearby[peer] != nil && busy[peer] == nil
-            if near { busy[peer] = "offer" }
-            lock.unlock()
-            let ok = near && peer.withCString { p in (req.body ?? "").withCString { api.pointee.suzu_sync_send_offer?(h, p, $0) } } == SUZU_OK
-            if near, !ok { lock.lock(); busy[peer] = nil; lock.unlock() }
-            return done(ok, "对方不在附近，请确认两台设备都打开了同步页面")
-        case "sync.take_offer":
-            lock.lock()
-            defer { lock.unlock() }
-            defer { offer = nil }
-            return .init(status: Int32(SUZU_OK.rawValue), json: Self.json(offer ?? [:]))
         case "sync.set_peer":
             let ok = peer.withCString { p in (req.prefs ?? "{}").withCString { api.pointee.suzu_sync_set_peer?(h, p, $0) } } == SUZU_OK
             return done(ok, "设置没有保存")
         case "sync.forget":
-            // 解除最后一台后开关的默认值会变成关，蓝牙来不及通知对方就断了，所以先记下它是开着的
-            if nearbyOn { setNearby(true) }
             let ok = peer.withCString { api.pointee.suzu_sync_forget?(h, $0) } == SUZU_OK
             return done(ok, "取消配对失败")
         default:
@@ -297,7 +259,6 @@ final class DeviceSync: @unchecked Sendable {
             "nearby_on": nearbyOn, "radio": bluetooth.radio.rawValue, "notices": notices,
         ]
         if let prompt { o["prompt"] = prompt }
-        if offer != nil { o["offer"] = true }
         return Self.json(o)
     }
 

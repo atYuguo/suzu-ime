@@ -4,6 +4,8 @@
 
 package com.osfans.trime.ui.main.studio
 
+import com.osfans.trime.ui.common.PrivateEditText
+
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
@@ -315,7 +317,7 @@ internal fun Context.actionChip(
 
 /** 输入一个值。横屏时不让输入法铺满全屏，仍能看到编辑器 */
 internal fun Context.askValue(title: CharSequence, value: String, number: Boolean, onValue: (String) -> Unit) {
-    val field = EditText(this).apply {
+    val field = PrivateEditText(this).apply {
         setText(value)
         selectAll()
         isSingleLine = true

@@ -712,7 +712,7 @@ final class ThemeLibraryStore: ObservableObject {
         if hasCustomOrder { saveOrder(reordered.map(\.id)) }
     }
 
-    /// 拖拽排序松手时写一次排序文件（拖动途中只改内存）
+    /// 在菜单中调整排序后保存
     func persistOrder() {
         saveOrder(items.map(\.id))
     }

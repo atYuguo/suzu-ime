@@ -5,6 +5,8 @@
 
 package com.osfans.trime.suzu.sync.webdav
 
+import com.osfans.trime.suzu.NetworkAccess
+
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
@@ -16,7 +18,6 @@ import com.osfans.trime.suzu.sync.SyncNative
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
-import java.util.UUID
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.minutes
@@ -124,15 +125,25 @@ internal class OfflineRunner(
 
     val isCancelled: Boolean get() = http.isCancelled
 
+    // The transport is synchronous. Only the native encrypted sync operation can write.
+    private var runningSync = false
+
     fun probe(): OfflineProbe {
-        val o = RemoteNative.probe(service.service, "suzu-check-${UUID.randomUUID()}.tmp", this)
-        return OfflineProbe(if (isCancelled) "cancelled" else o.optString("error"), o.optString("step", "list"), o.optBoolean("left_over"), o.optInt("spaces"))
+        val o = RemoteNative.probe(service.service, "", this)
+        return OfflineProbe(if (isCancelled) "cancelled" else o.optString("error"), o.optInt("spaces"))
     }
 
     fun run(
         task: OfflineTask,
         force: Boolean = false,
-    ) = OfflineOutcome.parse(RemoteNative.run(service.service, task.json(force), service.identity, this))
+    ): OfflineOutcome {
+        runningSync = true
+        try {
+            return OfflineOutcome.parse(RemoteNative.run(service.service, task.json(force), service.identity, this))
+        } finally {
+            runningSync = false
+        }
+    }
 
     override fun http(
         method: ByteArray,
@@ -141,11 +152,15 @@ internal class OfflineRunner(
         headers: Array<ByteArray>,
         body: ByteArray,
     ): Array<ByteArray> {
+        val verb = method.decodeToString()
+        if (!runningSync && verb != "PROPFIND") {
+            return arrayOf("0".encodeToByteArray(), "untrusted".encodeToByteArray(), ByteArray(0))
+        }
         val fields = headers.map { it.decodeToString() }
         val r =
             http.send(
                 RemoteHttp.Request(
-                    method.decodeToString(),
+                    verb,
                     path.map { it.decodeToString() },
                     directory,
                     fields.chunked(2).filter { it.size == 2 }.map { it[0] to it[1] },
@@ -160,7 +175,7 @@ internal class OfflineRunner(
         return out.toTypedArray()
     }
 
-    override fun cancelled(): Boolean = http.isCancelled
+    override fun cancelled(): Boolean = !NetworkAccess.webdav || http.isCancelled
 
     override fun begin(task: ByteArray): ByteArray? = core.begin(task.decodeToString())?.encodeToByteArray()
 
@@ -275,26 +290,8 @@ internal class OfflineActions(
         service: RemoteService,
         password: String,
     ): OfflineRunner? =
-        service.root?.let { OfflineRunner(service, RemoteHttp(it, service.account, password, service.allowsHttp), core) }
+        service.root?.takeIf { NetworkAccess.webdav && it.isHttps }?.let { OfflineRunner(service, RemoteHttp(it, service.account, password), core) }
 
-    /** 本机正在用的设置，发给另一台设备。第二项是不能发的原因 */
-    fun offer(): Pair<OfflineOffer?, Int> {
-        val s = RemoteService.load(files)
-        val password = s?.let { secrets.read(it.secretKey) }
-        val host = s?.base?.host
-        if (s == null || password == null || host == null) return null to R.string.suzu_webdav_incomplete_detail
-        if (RemoteAddress.isLoopback(host)) return null to R.string.suzu_webdav_offer_loopback
-        val code = core.code()
-        return if (code.isEmpty()) null to R_NOT_DONE else OfflineOffer(s, password, code) to 0
-    }
-
-    /** 本机已经在用另一个同步时，先不加入，免得两边的内容混在一起 */
-    fun conflicts(offer: OfflineOffer): Boolean {
-        val s = core.state() ?: return false
-        return s.joined && s.phase != OfflineState.Phase.MOVED && core.code() != offer.code
-    }
-
-    /** 没有服务设置或密码时返回 null */
     private fun runner(): OfflineRunner? {
         val s = RemoteService.load(files) ?: return null
         return runner(s, secrets.read(s.secretKey) ?: return null)
@@ -358,7 +355,7 @@ internal class OfflineActions(
         if (!next.save(files)) return Result.Failed(ctx.getString(R.string.suzu_webdav_not_saved))
         if (saved != null && saved.secretKey != next.secretKey) secrets.remove(saved.secretKey)
         change { it.copy(failure = "", failures = 0, notBefore = 0, needsUser = false) }
-        return Result.Done(if (p.leftOver) ctx.getString(R.string.suzu_webdav_left_over) else null)
+        return Result.Done(null)
     }
 
     /** 改核心里的记录时，后台任务要先停下 */

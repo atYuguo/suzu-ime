@@ -8,6 +8,8 @@
 #endif
 #include <windows.h>
 
+#include "sensitive_buffer.h"
+
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -35,6 +37,11 @@ struct SwapOption {
 
 // 一次后台请求。由发起者和线程共同持有（shared_ptr）。UI 线程轮询 done，不阻塞。
 struct SwapJob {
+  ~SwapJob() {
+    WipeText(text);
+    WipeText(lines);
+  }
+
   std::string text;      // 光标附近的文字（UTF-8）
   uint32_t cursor = 0;   // 光标在 text 中的位置（码位数）
   std::atomic<bool> done{false};

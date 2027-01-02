@@ -53,16 +53,13 @@ public static class PopupGuard
             foreach (var (obj, reason) in stuck)
             {
                 var (dialog, popup) = dialogs.First(x => ReferenceEquals(x.Dialog, obj));
-                DiagnosticsLog.Write("dialog-stuck",
-                    $"对话框“{AppDialog.TitleOf(dialog)}”{reason}，遮罩挡住窗口，已强制关闭" +
-                    $"（{dialog.ActualWidth:0}×{dialog.ActualHeight:0}，{dialog.Visibility}）");
                 dialog.Hide();
                 popup.IsOpen = false;
             }
         }
         catch (Exception ex)
         {
-            DiagnosticsLog.Write("popup-guard", ErrorLog.FirstLine(ex.Message));
+            ErrorLog.Write("popup-guard", ex);
         }
     }
 

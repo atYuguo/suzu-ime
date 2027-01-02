@@ -30,11 +30,12 @@ final class SyncMacFinder: NSObject, CBCentralManagerDelegate, CBPeripheralDeleg
     private var sync: OpaquePointer?
     private var targets: [UUID: Target] = [:]
     private var retryAt: [UUID: Date] = [:]
-    private var active: Bool { core != nil && sync != nil }
+    private var active: Bool { core != nil && sync != nil && NetworkAccess.current.bluetooth }
 
     init(queue: DispatchQueue) { self.queue = queue }
 
     func start(core: CoreHandle, sync: OpaquePointer) {
+        guard NetworkAccess.current.bluetooth else { return }
         self.core = core
         self.sync = sync
         if manager == nil {
@@ -91,7 +92,7 @@ final class SyncMacFinder: NSObject, CBCentralManagerDelegate, CBPeripheralDeleg
 
     private func transmit(_ t: Target, _ data: Data) -> Int32 {
         queue.sync {
-            guard targets[t.peripheral.identifier] === t, let input = t.input, t.peripheral.state == .connected else { return -1 }
+            guard NetworkAccess.current.bluetooth, targets[t.peripheral.identifier] === t, let input = t.input, t.peripheral.state == .connected else { return -1 }
             guard t.peripheral.canSendWriteWithoutResponse else {
                 // 刚连上时它可能是 false 却等不到就绪回调，自己再试
                 queue.asyncAfter(deadline: .now() + Self.sendRetry) { t.link?.ready() }
@@ -180,6 +181,7 @@ final class SyncMacFinder: NSObject, CBCentralManagerDelegate, CBPeripheralDeleg
     }
 
     func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
+        guard active else { return }
         guard let t = current(p), let v = c.value else { return }
         if t.opened { t.link?.receive(v) } else { t.early.append(v) }
     }

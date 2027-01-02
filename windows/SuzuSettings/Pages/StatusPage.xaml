@@ -4,6 +4,18 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <!-- 对齐 Mac 端“高级与诊断”：网络线路 + 运行状态 + 设置备份 + 维护工具。 -->
     <StackPanel Margin="0,-10,0,0">
+        <TextBlock Text="网络权限" Style="{StaticResource SectionTitleStyle}" Margin="16,26,16,6" />
+        <Border Style="{StaticResource SettingsGroupStyle}">
+            <StackPanel Spacing="10" Padding="16">
+                <ToggleSwitch x:Name="InternetGrant" Header="允许外网访问" OnContent="开" OffContent="关" />
+                <TextBlock Text="检查更新、探测线路、下载资源和打开网页。更新只从 GitHub 的 atYuguo/suzu-ime 获取。" Style="{StaticResource CardDescriptionStyle}" TextWrapping="Wrap" />
+                <ToggleSwitch x:Name="BluetoothGrant" Header="允许蓝牙同步" OnContent="开" OffContent="关" />
+                <TextBlock Text="单独允许发现、配对和同步。已配对的设备可交换词频、近期用词、映射和选定的配置。" Style="{StaticResource CardDescriptionStyle}" TextWrapping="Wrap" />
+                <ToggleSwitch x:Name="WebDavGrant" Header="允许 WebDAV 同步" OnContent="开" OffContent="关" />
+                <TextBlock Text="独立于外网和蓝牙。只通过 HTTPS 与你的服务器交换端到端加密数据。开启后已配置的自动同步也可恢复。" Style="{StaticResource CardDescriptionStyle}" TextWrapping="Wrap" />
+                <TextBlock x:Name="GrantStatus" TextWrapping="Wrap" />
+            </StackPanel>
+        </Border>
         <Grid Margin="16,26,16,6">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
@@ -23,12 +35,12 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="资源与更新线路" Style="{StaticResource CardTitleStyle}" />
+                        <TextBlock Text="资源下载线路" Style="{StaticResource CardTitleStyle}" />
                         <TextBlock Text="{x:Bind ViewModel.ResourceRouteHint, Mode=OneWay}" Visibility="{x:Bind ViewModel.HasResourceRouteHint, Mode=OneWay}"
                                    Style="{StaticResource CardDescriptionStyle}" />
                     </StackPanel>
                     <ComboBox Grid.Column="1" MinWidth="168" VerticalAlignment="Center" ItemsSource="{x:Bind ViewModel.ResourceRouteOptions}"
-                              SelectedIndex="{x:Bind ViewModel.SelectedResourceRouteIndex, Mode=TwoWay}" AutomationProperties.Name="资源与更新线路" />
+                              SelectedIndex="{x:Bind ViewModel.SelectedResourceRouteIndex, Mode=TwoWay}" AutomationProperties.Name="资源下载线路" />
                 </Grid>
                 <Grid Style="{StaticResource SettingsRowStyle}">
                     <Grid.ColumnDefinitions>
@@ -157,7 +169,7 @@
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
                     <TextBlock Text="数据目录" />
-                    <TextBlock Grid.Column="1" Text="{x:Bind ViewModel.DirsText, Mode=OneWay}" TextAlignment="Right" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                    <TextBlock Grid.Column="1" Text="{x:Bind ViewModel.DirsText, Mode=OneWay}" TextAlignment="Right" TextWrapping="Wrap" IsTextSelectionEnabled="False"
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </Grid>
             </StackPanel>
@@ -206,7 +218,7 @@
                     </Grid.ColumnDefinitions>
                     <StackPanel VerticalAlignment="Center">
                         <TextBlock Text="诊断日志" Style="{StaticResource CardTitleStyle}" />
-                        <TextBlock Text="反馈问题时附上。会列出用过的程序名，不含输入内容和词库。" Style="{StaticResource CardDescriptionStyle}" />
+                        <TextBlock Text="仅含程序与系统版本和运行状态，不收集日志、配置、转储或输入记录。" Style="{StaticResource CardDescriptionStyle}" />
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                         <Button Content="导出…" Command="{x:Bind ViewModel.ExportDiagnosticsCommand}" />

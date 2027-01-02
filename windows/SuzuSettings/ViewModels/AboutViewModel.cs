@@ -10,12 +10,12 @@ namespace SuzuSettings.ViewModels;
 public sealed partial class AboutViewModel : PageViewModelBase
 {
     public const string WebsiteUrl = "https://suzu-ime.com/";
-    public const string IssuesUrl = "https://github.com/1zumiii/suzu-ime/issues";
+    public const string IssuesUrl = "https://github.com/atYuguo/suzu-ime/issues";
     public const string ReleasesUrl = UpdateService.ReleasesPage;
     public const string RepoUrl = UpdateService.RepoWeb;
     public const string AuthorUrl = "https://github.com/1zumiii";
-    public const string LicenseUrl = "https://github.com/1zumiii/suzu-ime/blob/main/LICENSE";
-    public const string NoticeUrl = "https://github.com/1zumiii/suzu-ime/blob/main/NOTICE.md";
+    public const string LicenseUrl = "https://github.com/atYuguo/suzu-ime/blob/main/LICENSE";
+    public const string NoticeUrl = "https://github.com/atYuguo/suzu-ime/blob/main/NOTICE.md";
 
     private const string Placeholder = "—";
     private readonly IUpdater? _updater;
@@ -358,6 +358,7 @@ public sealed partial class AboutViewModel : PageViewModelBase
 
     private void OpenExternalUrl(string url)
     {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) || !NetworkPolicy.MayOpen(uri)) return;
         if (_updater != null)
         {
             _updater.OpenUrl(url);

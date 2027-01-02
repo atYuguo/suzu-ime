@@ -41,7 +41,7 @@ class DeviceSync {
   // 销毁核心之前调用：断开连接，停掉同步服务（等进行中的会话结束）
   void Stop();
 
-  // 控制通道的 sync.* 动作。请求 JSON：{"peer","accept","prefs","body"}
+  // 控制通道的 sync.* 动作。请求 JSON：{"peer","accept","prefs"}
   void Handle(const std::string& action, const JsonKVList& kv, uint32_t& out_status,
               std::string& out_json);
   // 离线同步的 offline.* 动作（ime-303），不接通蓝牙
@@ -61,7 +61,7 @@ class DeviceSync {
   bool NearbyOn() const;
   void SetNearby(bool on);
   void OnEvent(const std::string& event, const std::string& detail);
-  void AddNotice(const std::string& peer, bool ok, const std::string& text, bool pair, bool offer = false);
+  void AddNotice(const std::string& peer, bool ok, const std::string& text, bool pair);
   std::string StateJson();
 
   CoreBridge& bridge_;
@@ -75,7 +75,6 @@ class DeviceSync {
   std::string my_id_, my_name_;
   std::map<std::string, Nearby> nearby_;   // 接上的设备，按设备 id
   std::string prompt_;                     // pair_code 事件的原始 JSON，空为没有
-  std::string offer_;                      // offer 事件的原始 JSON，含密码，只留在内存里等设置程序取走
   std::map<std::string, std::string> busy_;
   bool pairing_ = false;
   int notice_seq_ = 0;

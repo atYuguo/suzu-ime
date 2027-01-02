@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "suzu_core.h"
+#include "api/core_internal.h"
 
 namespace fs = std::filesystem;
 
@@ -155,6 +156,45 @@ public:
 
 constexpr int kCtrl = 1 << 2, kShift = 1 << 0, kLock = 1 << 1, kRelease = 1 << 30, kShiftL = 0xffe1, kCaps = 0xffe5;
 constexpr int kEsc = 0xff1b, kBack = 0xff08, kReturn = 0xff0d, kSpace = 0x20;
+
+void test_context_expiry(const fs::path & shared, const fs::path & user) {
+    Box b(shared, user);
+    auto push = [&](const std::string & text, uint64_t generation) {
+        SuzuHostContext h;
+        SUZU_STRUCT_INIT(SuzuHostContext, h);
+        h.generation = generation;
+        h.source = SUZU_CONTEXT_TSF;
+        h.text_before_cursor = text.c_str();
+        CHECK(suzu_session_set_host_context(b.s, &h) == SUZU_OK);
+    };
+    auto read = [&] {
+        std::lock_guard<std::mutex> lk(b.core->ctx_mu);
+        return b.s->ctx_text;
+    };
+    CHECK(b.type("nihao").composing);
+    push("中" + std::string(639, 'z'), 7);
+    push("stale", 6);
+    CHECK(read() == std::string(639, 'z'));
+    {
+        std::lock_guard<std::mutex> lk(b.core->ctx_mu);
+        CHECK(b.s->ctx_until <= std::chrono::steady_clock::now() + std::chrono::seconds(30));
+        // 缩短本次等待，验证后台主动释放，不靠下一次按键触发。
+        b.s->ctx_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(20);
+        b.core->ctx_changed.notify_one();
+    }
+    CHECK(b.until([&] { return read().empty(); }));
+    CHECK(b.view().raw == "nihao");
+    push("新的文字", 8);
+    b.activate("other");
+    CHECK(read().empty());
+    b.activate("secret", true);
+    push("密码", 9);
+    CHECK(read().empty());
+    b.blur();
+    push("late", 10);
+    b.activate("other");
+    CHECK(read().empty());
+}
 
 void test_view(const fs::path & shared, const fs::path & user) {
     Box b(shared, user);
@@ -379,7 +419,7 @@ void test_own_snapshot(const fs::path & shared, const fs::path & user) {
     CHECK(read_text(own) == kept);
 }
 
-// 启动时同步目录没连上（网盘、移动硬盘），用户词又丢了：连上以后第一次同步要先补回来，不能拿不全的盖掉快照
+// 旧的 sync_dir 在启动时不可用，稍后恢复也不能把明文本机词库写到外部。
 void test_own_snapshot_offline(const fs::path & shared, const fs::path & user) {
     const fs::path disk = user.parent_path() / "disk", away = user.parent_path() / "disk-away";
     write_text(user / "installation.yaml", "installation_id: me\nsync_dir: \"" + disk.generic_u8string() + "\"\n");
@@ -392,8 +432,9 @@ void test_own_snapshot_offline(const fs::path & shared, const fs::path & user) {
     CHECK(b.until([&] { return suzu_core_sync_user_data(b.core) == SUZU_OK; }));
     CHECK(b.until([&] { return !suzu_core_is_maintaining(b.core); }));
     const std::string kept = read_text(disk / "me" / "mini.userdb.txt");
-    CHECK(kept.find("拟好\tc=7 ") != std::string::npos && kept.find("攻势\tc=1 ") != std::string::npos);
-    CHECK(b.type("nihao").cands[0] == "拟好");
+    CHECK(kept.find("拟好\tc=7 ") != std::string::npos && kept.find("攻势") == std::string::npos);
+    CHECK(read_text(user / "sync" / "me" / "mini.userdb.txt").find("攻势\tc=1 ") != std::string::npos);
+    CHECK(b.type("nihao").cands[0] != "拟好");
 }
 
 void test_sync(const fs::path & shared, const fs::path & user) {
@@ -744,7 +785,7 @@ int main(int argc, char ** argv) {
     fs::remove_all(root, ec);
     struct Case { const char * name; void (*run)(const fs::path &, const fs::path &); };
     const std::vector<Case> cases = {
-        {"view", test_view}, {"traditional", test_traditional}, {"learning", test_learning}, {"deleted", test_deleted}, {"legacy", test_legacy}, {"legacy_late", test_legacy_late}, {"legacy_busy", test_legacy_busy},
+        {"context", test_context_expiry}, {"view", test_view}, {"traditional", test_traditional}, {"learning", test_learning}, {"deleted", test_deleted}, {"legacy", test_legacy}, {"legacy_late", test_legacy_late}, {"legacy_busy", test_legacy_busy},
         {"own_snapshot", test_own_snapshot}, {"own_snapshot_offline", test_own_snapshot_offline}, {"sync", test_sync}, {"sync_reset", test_sync_after_reset},
         {"update", test_update}, {"packs", test_packs}, {"kept", test_kept}, {"startup", test_startup}, {"prebuild", test_prebuild}, {"code_scheme", test_code_scheme},
     };

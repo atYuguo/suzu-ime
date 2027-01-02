@@ -5,7 +5,10 @@
 
 package com.osfans.trime.suzu.ai
 
-import com.osfans.trime.BuildConfig
+import com.osfans.trime.suzu.NetworkAccess
+
+import com.osfans.trime.suzu.ModelPermit
+
 import com.osfans.trime.R
 import com.osfans.trime.data.base.DataManager
 import com.osfans.trime.suzu.ReleaseMirror
@@ -29,12 +32,8 @@ object PleromaDownloads {
     data class State(val id: String, val percent: Int, val stopping: Boolean = false)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val hosts = if (BuildConfig.DEBUG) {
-        listOf("http://127.0.0.1:8765")
-    } else {
-        listOf("https://huggingface.co", "https://hf-mirror.com")
-    }
-    private val installer get() = PleromaInstaller(DataManager.userDataDir.resolve("pleroma"), hosts, mirror = !BuildConfig.DEBUG)
+    private val hosts = listOf("https://huggingface.co", "https://hf-mirror.com")
+    private val installer get() = PleromaInstaller(DataManager.userDataDir.resolve("pleroma"), hosts, mirror = true)
     private var job: Job? = null
     private val _state = MutableStateFlow<State?>(null)
     val state = _state.asStateFlow()
@@ -49,48 +48,21 @@ object PleromaDownloads {
 
     fun hasPartial(model: PleromaCore.Model): Boolean = installer.hasPartial(model)
 
-    @Synchronized
-    fun start(model: PleromaCore.Model) {
-        if (job?.isCompleted == false || !model.canDownload || model.available) return
-        _error.value = null
-        _state.value = State(model.id, 0)
-        val download = scope.launch {
-            try {
-                installer.install(model) { done, total ->
-                    val percent = (100 * done / total).toInt().coerceIn(0, 100)
-                    _state.update { state -> state?.copy(percent = maxOf(state.percent, percent)) }
-                }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                _error.value = when (error) {
-                    is PleromaTransfer.IntegrityError -> appContext.getString(R.string.suzu_file_checksum_failed)
-                    is PleromaTransfer.HttpError -> appContext.getString(R.string.suzu_download_http_error, error.status)
-                    else -> error.localizedMessage ?: appContext.getString(R.string.suzu_file_save_failed)
-                }
-            }
-        }
-        job = download
-        download.invokeOnCompletion {
-            synchronized(this) {
-                if (job === download) _state.value = null
-            }
-        }
-    }
-
     /**
      * 组合用到、还没下载的模型逐个下载。只负责资产和进度，是否启用由 [PleromaActivation] 决定。
      * 全部成功后在下载线程上调用 onFinish(true)；失败或被停止时调用 onFinish(false)。返回是否开始了下载。
      */
     @Synchronized
-    fun startCombination(models: List<PleromaCore.Model>, onFinish: (Boolean) -> Unit): Boolean {
+    fun startCombination(models: List<PleromaCore.Model>, permit: ModelPermit?, onFinish: (Boolean) -> Unit): Boolean {
+        if (permit == null) return false
         val missing = models.filter { !it.available }
         if (job?.isCompleted == false || missing.isEmpty() || missing.any { !it.canDownload }) return false
         _error.value = null
         _state.value = State(COMBINATION, 0)
         val total = missing.sumOf { it.size + it.vocab_size }.coerceAtLeast(1)
         var finished = false
-        val download = scope.launch {
+        val download = scope.launch(permit) {
+            permit.bind(checkNotNull(coroutineContext[Job]))
             try {
                 var base = 0L
                 for (model in missing) {
@@ -128,7 +100,7 @@ object PleromaDownloads {
     @Synchronized
     fun stop() {
         _state.update { it?.copy(stopping = true) }
-        job?.cancel()
+        NetworkAccess.cancelDownload(job)
     }
 }
 

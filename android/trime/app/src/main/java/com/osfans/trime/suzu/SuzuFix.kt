@@ -21,14 +21,6 @@ import java.util.concurrent.Executors
 //    停顿时间在设置页调整（默认 1.5 秒，见 SuzuFeatures.fixPauseMs）。某个候选比原词高出门槛时在工具栏提示“A → B”，点了才替换。选了 AI 改过的首位的词选错率高，用较低的门槛。
 // 记录来源：管线在选词时把“所选词与同页候选”登记到 libsuzu_jni.so 里的客户端（fix_note），这里在上屏时按上屏文字领取（nativeTake）。
 // 打分：nativeScore 经单独的连接请求守护进程，各字对数概率之和；整句分 = score(左文 → X) + score(左文 + X → 右文)。
-// 文字只在内存里；统计只写数字（fix_stats.tsv：时间、事件、分差 ×10、原词字数、右文字数、类别 1 = AI 改过的首位、
-// 名次、列出候选前等打分的毫秒数），不写日志。
-// 事件：take 上屏时领到候选，pick 在输入框里定位到原词，check 打完分（不论是否过门槛），fail 打分失败，
-//       shown 显示提示，accepted 采纳，ignored 忽略，stale 点了但文字已变；
-//       offer 光标换词列出候选（分差为排第一的候选比原词），chose 换了词（分差为所选比原词，名次从 0 起），
-//       short_ctx 词在句首、上文不足 2 个字，不打分；no_cands 同页候选都不在词表里，不打分；
-//       fail 只剩守护进程不在、超时或 AI 关闭等真正的打分失败；
-//       unchosen 列出后没换；lookup 词库查到了光标处的词，lookup_none 没查到，lookup_timeout 原生管线没有及时回应。
 object SuzuFix {
     const val THRESHOLD = 8.0
     const val THRESHOLD_AI = 5.0          // 选了 AI 改过的首位
@@ -184,7 +176,6 @@ object SuzuFix {
         val cs = runCatching { nativeTake(text.toByteArray()) }.getOrNull() ?: return
         if (cs.size < 2) return
         pendingCommit = text to cs.map { String(it) }
-        diag("take", 0.0, text.length, 0, cs[0].contentEquals("1".toByteArray()))
     }
 
     // 开始打字（出现候选）：收起提示、取消计时
@@ -211,7 +202,6 @@ object SuzuFix {
                 picks.removeAll { it.start < cursor && it.end > start }
                 val p = Pick(start, w, cs.drop(1), cs[0] == "1")
                 picks.addLast(p)
-                diag("pick", 0.0, w.length, 0, p.aiChanged)
                 while (picks.size > KEEP) picks.removeFirst()
             }
         }
@@ -235,12 +225,11 @@ object SuzuFix {
         gen++
         main.removeCallbacks(check)
         if (current != null) {
-            current?.let { it.pick.dismissed = true; stat("ignored", it) }
+            current?.pick?.dismissed = true
             current = null
             listener?.invoke(null)
         }
         if (choices != null) {
-            choices?.let { diag("unchosen", 0.0, it.pick.word.length, it.rightLen, it.pick.aiChanged) }
             choices = null
         }
         main.removeCallbacks(staleHide)
@@ -406,12 +395,10 @@ object SuzuFix {
             if (gen != g || deadline.expired()) return null
             val r = lookup(win, kc, deadline)
             if (r == null || r.size < 4) {
-                diag(if (r == null) "lookup_timeout" else "lookup_none", 0.0, 0, 0, false, ms = System.currentTimeMillis() - t0)
                 return null
             }
             val spans = spansOf(r, win)
             if (spans.isEmpty()) return null
-            diag("lookup", 0.0, spans.first().word.length, 0, false, ms = System.currentTimeMillis() - t0)
             val groups = spans.mapNotNull { scoreSpan(base + ws + it.start, it.word, it.cands, text, base, cur, g, deadline) }
             if (groups.isEmpty()) return null
             return merge(groups, text, base, cur).takeIf { it.options.isNotEmpty() }
@@ -472,7 +459,6 @@ object SuzuFix {
     private fun showChoices(c: Choices, waitMs: Long) {
         choices = c
         viewShown = true
-        diag("offer", c.margins?.firstOrNull() ?: 0.0, c.pick.word.length, c.rightLen, c.pick.aiChanged, ms = waitMs)
         choicesListener?.invoke(c)
     }
 
@@ -490,7 +476,6 @@ object SuzuFix {
         val ic = inputConnection() ?: return false
         val cur = cursor
         if (cur != c.cursor) {
-            diag("stale", margin, p.word.length, c.rightLen, p.aiChanged, i)
             return false
         }
         val g = gen
@@ -508,13 +493,11 @@ object SuzuFix {
     ) {
         if (gen != g || cursor != cur || got == null || !matches(p, got.first, got.second) || p.start > cur || cur > p.end) {
             if (got != null && !matches(p, got.first, got.second)) picks.remove(p)
-            diag("stale", margin, p.word.length, c.rightLen, p.aiChanged, i)
             return
         }
         val old = p.word
         val oldEnd = p.end
         if (!replace(cur - p.start, oldEnd - cur, word)) {
-            diag("stale", margin, p.word.length, c.rightLen, p.aiChanged, i)
             return
         }
         // 换过的词仍然可以再换（原词放回候选里），后面记录的位置跟着移动
@@ -524,7 +507,6 @@ object SuzuFix {
         p.cands = p.cands.map { if (it == word) old else it }
         p.dismissed = true
         p.scoredRight = null
-        diag("chose", margin, old.length, c.rightLen, p.aiChanged, i)
     }
 
     private class Job(val pick: Pick, val left: String, val right: String, val tail: String)
@@ -550,13 +532,11 @@ object SuzuFix {
             p.scoredRight = right
             // 同页候选里没有词表内的词：没有可比的对象，单独记 no_cands
             if (p.cands.none { it != p.word && inVocab(it) }) {
-                diag("no_cands", 0.0, p.word.length, right.length, p.aiChanged)
                 continue
             }
             val left = before.substring(maxOf(0, off - LEFT_MAX), off)
             // 守护进程要求上文至少 2 个字，句首的词打不了分：单独记 short_ctx，不算打分失败
             if (left.codePointCount(0, left.length) < 2) {
-                diag("short_ctx", 0.0, p.word.length, right.length, p.aiChanged)
                 continue
             }
             jobs += Job(p, left, right, tail)
@@ -569,10 +549,8 @@ object SuzuFix {
                 if (gen != g) return@execute
                 val s = score(j, cur) { gen == g }
                 if (s == null) {
-                    if (gen == g) diag("fail", 0.0, j.pick.word.length, j.right.length, j.pick.aiChanged)
                     continue
                 }
-                diag("check", s.margin, j.pick.word.length, j.right.length, j.pick.aiChanged)
                 // 多个都过门槛时取超出门槛最多的
                 if (s.margin > j.pick.threshold &&
                     (best == null || s.margin - j.pick.threshold > best.margin - best.pick.threshold)
@@ -584,7 +562,6 @@ object SuzuFix {
             main.post {
                 if (gen != g || cursor != cur) return@post
                 current = found
-                stat("shown", found)
                 listener?.invoke(found)
             }
         }
@@ -644,26 +621,13 @@ object SuzuFix {
         val want = s.pick.word + s.tail
         val now = runCatching { ic?.getTextBeforeCursor(want.length, 0)?.toString() }.getOrNull()
         if (cursor != s.cursor || now != want) {
-            stat("stale", s)
             return false
         }
         picks.remove(s.pick)
         val ok = replace(want.length, s.best + s.tail)
-        stat(if (ok) "accepted" else "stale", s)
         return ok
     }
 
     /** 点了关闭 */
     fun dismiss() = cancel()
-
-    private fun stat(event: String, s: Suggestion) = diag(event, s.margin, s.pick.word.length, s.right.length, s.pick.aiChanged)
-
-    private fun diag(event: String, margin: Double, wordLen: Int, rightLen: Int, aiChanged: Boolean, rank: Int = -1, ms: Long = -1) {
-        val cls = if (aiChanged) 1 else 0
-        val m = if (margin.isFinite()) Math.round(margin * 10) else -9999
-        val line = "${System.currentTimeMillis() / 1000}\t$event\t$m\t$wordLen\t$rightLen\t$cls\t$rank\t$ms\n"
-        worker.execute {
-            runCatching { File(DataManager.userDataDir, "fix_stats.tsv").appendText(line) }
-        }
-    }
 }

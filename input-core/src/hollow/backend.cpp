@@ -20,7 +20,6 @@
 #include "hollow/platform.h"
 #include "native/ai_link.h"
 #include "native/global_init.h"
-#include "native/global_state.h"
 #include "settings/installation.h"
 #include "sync/userdb_sync.h"
 #include "util/json_lite.h"
@@ -102,7 +101,7 @@ void adopt_locked(RimeCoreState * st) {
     static std::string last_dir;                // 词对记录在进程内只有一份：换了用户目录要重新读
     if (!last_dir.empty() && last_dir != st->core->user_data_dir) logic::shared().pairs.reset_all();
     last_dir = st->core->user_data_dir;
-    b.engine = std::make_shared<Engine>(std::exchange(b.ready, nullptr), native::global_state(), &native::ai_backend());
+    b.engine = std::make_shared<Engine>(std::exchange(b.ready, nullptr), &native::ai_backend());
     b.swaps++;
     b.up = true;
     recover_later_locked(st);
@@ -353,11 +352,13 @@ void shutdown(RimeCoreState * st) {
 }
 
 SnapshotData activate(RimeCoreState * st, RimeSessionState * ss, const Host & h) {
+    const bool changed = ss->app_id != h.app_id || ss->secure_input != h.secure;
     set_host(ss, h);
     note_refreshable_locked(st, h.owner, false);
     Session * s = session_of(st, ss);
     if (!s) return empty();
     s->settle();
+    if (changed) s->set_option("ai_ctx_reset", true);
     apply_options(st, ss);
     return s->snapshot(false);
 }

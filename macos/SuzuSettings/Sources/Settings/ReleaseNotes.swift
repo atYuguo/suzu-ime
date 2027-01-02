@@ -229,7 +229,7 @@ struct ReleaseNotesView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .textSelection(.enabled)
+        .textSelection(.disabled)
     }
 
     @ViewBuilder
@@ -404,6 +404,7 @@ struct UpdateSheet: View {
                     Label("在 GitHub 查看完整更新说明", systemImage: "arrow.up.right.square")
                 }
                 .font(.pageCallout)
+                .disabled(!NetworkAccess.current.permitsLink(release.htmlURL))
                 Spacer()
                 switch store.updatePhase {
                 case .downloading:
@@ -422,6 +423,7 @@ struct UpdateSheet: View {
                     .foregroundStyle(.secondary)
                     Button("稍后") { store.showUpdateSheet = false }
                     Button("下载并安装") { store.downloadAndInstallUpdate(release) }
+                        .disabled(!NetworkAccess.current.internet || !AppUpdater.trusted(release))
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
                 }
@@ -521,6 +523,6 @@ Suzu 1.8.0 迎来新一轮 AI 推理性能优化，在降低输入延迟的同�
 | macOS | v0.5.0（预览版） | PKG（Apple Silicon） |
 | Windows | v0.4.0（预览版） | EXE（x64） |
 
-系统要求、版本选择及安装方法请参阅 [README](https://github.com/1zumiii/suzu-ime#快速开始)。
+系统要求、版本选择及安装方法请参阅 [README](https://github.com/atYuguo/suzu-ime#快速开始)。
 """
 }

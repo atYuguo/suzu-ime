@@ -205,9 +205,9 @@ public sealed class NetworkRoutes
 
     public static string ProbeUrl(RouteEndpoint endpoint) => endpoint switch
     {
-        RouteEndpoint.GitHub => "https://github.com/1zumiii/suzu-ime/releases/latest",
-        RouteEndpoint.Cloudflare => "https://download.suzu-ime.com/latest.json",
-        RouteEndpoint.EdgeOne => "https://mirror.suzu-ime.com/latest.json",
+        RouteEndpoint.GitHub => "https://github.com/atYuguo/suzu-ime/releases/latest",
+        RouteEndpoint.Cloudflare => "https://download.suzu-ime.com/catalog/dicts.json",
+        RouteEndpoint.EdgeOne => "https://mirror.suzu-ime.com/catalog/dicts.json",
         RouteEndpoint.HuggingFace => "https://huggingface.co/",
         RouteEndpoint.HfMirror => "https://hf-mirror.com/",
         _ => "",
@@ -369,6 +369,7 @@ public sealed class NetworkRoutes
 
     public Task ProbeAllAsync(TimeSpan? timeout = null)
     {
+        if (!NetworkPolicy.Internet) return Task.CompletedTask;
         Task task;
         lock (_gate)
         {
@@ -385,10 +386,8 @@ public sealed class NetworkRoutes
 
     private async Task RunProbesAsync(TimeSpan timeout)
     {
-        using var handler = new HttpClientHandler { AllowAutoRedirect = false };
-        using var http = new HttpClient(handler) { Timeout = timeout };
-        string ver = UpdateService.InstalledVersion()?.ToString() ?? "0.0.0";
-        http.DefaultRequestHeaders.UserAgent.ParseAdd($"Suzu-Windows/{ver}");
+        using var http = NetworkPolicy.Client(timeout, redirects: false);
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("Suzu-Windows/1.0");
 
         Task[] tasks = NetworkRouteSnapshot.AllEndpoints.Select(async endpoint =>
         {

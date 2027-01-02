@@ -556,6 +556,6 @@ Suzu 1.8.0 迎来新一轮 AI 推理性能优化，在降低输入延迟的同�
 | macOS | v0.5.0（预览版） | PKG（Apple Silicon） |
 | Windows | v0.4.0（预览版） | EXE（x64） |
 
-系统要求、版本选择及安装方法请参阅 [README](https://github.com/1zumiii/suzu-ime#快速开始)。
+系统要求、版本选择及安装方法请参阅 [README](https://github.com/atYuguo/suzu-ime#快速开始)。
 """;
 }

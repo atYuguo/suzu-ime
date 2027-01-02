@@ -142,9 +142,9 @@ void test_sync_userdb_snapshot() {
     g_case = "sync_userdb";
     namespace sy = suzu::input::sync;
     const fs::path u = fresh_dir("sync_userdb");
-    const std::string sync_root = (u / "elsewhere").u8string();
+    const std::string sync_root = (u / "sync").u8string();
     std::string sync_root_yaml;   // YAML 双引号里的反斜杠要转义（Windows 路径）
-    for (char ch : sync_root) {
+    for (char ch : (u / "elsewhere").u8string()) {
         if (ch == '\\') sync_root_yaml += '\\';
         sync_root_yaml += ch;
     }
@@ -165,6 +165,13 @@ void test_sync_userdb_snapshot() {
 
     CHECK_EQ(sy::stage_peer_snapshot(u.u8string(), "phone-2", "rime_ice", phone, &err), SUZU_OK);
     CHECK(slurp(fs::u8path(sync_root) / "phone-2" / "rime_ice.userdb.txt").find("#@/db_name\trime_ice") != std::string::npos);
+    CHECK(!fs::exists(u / "elsewhere"));
+#ifndef _WIN32
+    fs::create_directories(u / "elsewhere");
+    fs::create_directory_symlink(u / "elsewhere", u / "sync" / "linked");
+    CHECK_EQ(sy::stage_peer_snapshot(u.u8string(), "linked", "rime_ice", phone, &err), SUZU_E_IO);
+    CHECK(fs::is_empty(u / "elsewhere"));
+#endif
     CHECK_EQ(sy::stage_peer_snapshot(u.u8string(), "me-1", "rime_ice", phone, &err), SUZU_E_INVALID_ARGUMENT);
     CHECK_EQ(sy::stage_peer_snapshot(u.u8string(), "../x", "rime_ice", phone, &err), SUZU_E_INVALID_ARGUMENT);
     CHECK_EQ(sy::stage_peer_snapshot(u.u8string(), "pc-3", "rime_ice", "junk", &err), SUZU_E_VALIDATION);
@@ -425,36 +432,40 @@ void test_sync_habits() {
     // 合并后两边导出的内容相同，下次同步才能跳过
     CHECK(sy::export_cold_state(da.u8string(), &sa, &err, 9000) && sy::export_cold_state(db.u8string(), &sb, &err, 9500) && sa == sb);
 
+    const int64_t base = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()) - 10000;
+    const auto ts = [&](int n) { return std::to_string(base + n); };
     // 3. 最近用词：两端合并去重并按时间升序
-    spit(da / "recent_words.tsv", "100\t哈基米\n200\t同步\n");
-    spit(db / "recent_words.tsv", "150\t小黑屋\n200\t同步\n");
+    spit(da / "recent_words.tsv", ts(100) + "\t哈基米\n" + ts(200) + "\t同步\n");
+    spit(db / "recent_words.tsv", ts(150) + "\t小黑屋\n" + ts(200) + "\t同步\n");
     std::string ra, rb;
+    spit(da / "recent_words.tsv", "1\t过期词\n" + slurp(da / "recent_words.tsv"));
+    CHECK(sy::export_recent_words(da.u8string(), &ra, &err) && ra.find("过期词") == std::string::npos);
     CHECK(sy::export_recent_words(da.u8string(), &ra, &err));
     CHECK(sy::export_recent_words(db.u8string(), &rb, &err));
     CHECK(sy::merge_recent_words(da.u8string(), rb, &ch_a, &err));
     CHECK(sy::merge_recent_words(db.u8string(), ra, &ch_b, &err));
     CHECK(ch_a && ch_b);
-    CHECK_EQ(slurp(da / "recent_words.tsv"), std::string("100\t哈基米\n150\t小黑屋\n200\t同步\n"));
-    CHECK_EQ(slurp(db / "recent_words.tsv"), std::string("100\t哈基米\n150\t小黑屋\n200\t同步\n"));
+    CHECK_EQ(slurp(da / "recent_words.tsv"), std::string(ts(100) + "\t哈基米\n" + ts(150) + "\t小黑屋\n" + ts(200) + "\t同步\n"));
+    CHECK_EQ(slurp(db / "recent_words.tsv"), std::string(ts(100) + "\t哈基米\n" + ts(150) + "\t小黑屋\n" + ts(200) + "\t同步\n"));
 
     // 4. 同一分钟用了两次同一个词：两行都留着；对方发回本机的记录不重复计数
-    spit(da / "recent_words.tsv", "300\t再见\n300\t再见\n");
-    spit(db / "recent_words.tsv", "300\t再见\n");
+    spit(da / "recent_words.tsv", ts(300) + "\t再见\n" + ts(300) + "\t再见\n");
+    spit(db / "recent_words.tsv", ts(300) + "\t再见\n");
     CHECK(sy::export_recent_words(da.u8string(), &ra, &err));
-    CHECK_EQ(ra, std::string("300\t再见\n300\t再见\n"));
+    CHECK_EQ(ra, std::string(ts(300) + "\t再见\n" + ts(300) + "\t再见\n"));
     CHECK(sy::merge_recent_words(db.u8string(), ra, &ch_b, &err));
     CHECK(ch_b);
-    CHECK_EQ(slurp(db / "recent_words.tsv"), std::string("300\t再见\n300\t再见\n"));
+    CHECK_EQ(slurp(db / "recent_words.tsv"), std::string(ts(300) + "\t再见\n" + ts(300) + "\t再见\n"));
     CHECK(sy::merge_recent_words(da.u8string(), slurp(db / "recent_words.tsv"), &ch_a, &err));
     CHECK(!ch_a);
-    CHECK_EQ(slurp(da / "recent_words.tsv"), std::string("300\t再见\n300\t再见\n"));
+    CHECK_EQ(slurp(da / "recent_words.tsv"), std::string(ts(300) + "\t再见\n" + ts(300) + "\t再见\n"));
 
     // 4b. 本机已满 3000 行：对方更新的行照样并入，本机行不丢（超出部分由 RecentWords::init 归档）
     {
         std::string full, full2998, newer;
-        for (int i = 0; i < 3000; i++) full += std::to_string(1000 + i) + "\t旧" + std::to_string(i) + "\n";
-        for (int i = 2; i < 3000; i++) full2998 += std::to_string(1000 + i) + "\t旧" + std::to_string(i) + "\n";
-        for (int i = 0; i < 5; i++) newer += std::to_string(9000 + i) + "\t新" + std::to_string(i) + "\n";
+        for (int i = 0; i < 3000; i++) full += std::to_string(base + 1000 + i) + "\t旧" + std::to_string(i) + "\n";
+        for (int i = 2; i < 3000; i++) full2998 += std::to_string(base + 1000 + i) + "\t旧" + std::to_string(i) + "\n";
+        for (int i = 0; i < 5; i++) newer += std::to_string(base + 9000 + i) + "\t新" + std::to_string(i) + "\n";
         spit(da / "recent_words.tsv", full);
         CHECK(sy::merge_recent_words(da.u8string(), full + newer, &ch_a, &err));
         CHECK(ch_a);
@@ -1390,67 +1401,14 @@ void test_sync_offer() {
     CHECK(a.confirm(id_b, true) && b.confirm(id_a, true));
     CHECK(!ea.wait("paired").empty() && !eb.wait("paired").empty());
 
-    // 对方不能接收（旧版、还没有界面的平台）：说明要更新，连接不断，也不算同步过
-    CHECK(a.send_offer(id_b, text, &err));
-    std::string r = ea.wait("offered");
-    CHECK_EQ(field(r, "ok"), std::string("false"));
-    CHECK(field(r, "error").find("更新") != std::string::npos);
-    CHECK_EQ(eb.count("offer"), 0);
-
-    // 两个方向都能发，内容原样送到，不同步别的
+    // 即使双方都配对并主动调用旧接口，也不发送 WebDAV 凭据。
     a.accept_offers(true);
     b.accept_offers(true);
-    CHECK(a.send_offer(id_b, text, &err));
-    CHECK_EQ(field(ea.wait("offered", 2), "ok"), std::string("true"));
-    r = eb.wait("offer");
-    CHECK_EQ(field(r, "text"), text);
-    CHECK_EQ(field(r, "peer"), id_a);
-    CHECK_EQ(field(r, "name"), std::string("Mac"));
-    CHECK(b.send_offer(id_a, text, &err));
-    CHECK_EQ(field(eb.wait("offered"), "ok"), std::string("true"));
-    CHECK_EQ(field(ea.wait("offer"), "text"), text);
-    CHECK(ea.count("synced") == 0 && eb.count("synced") == 0 && ea.count("sync_progress") == 0 && eb.count("sync_progress") == 0);
-    CHECK(ha.got_snap.empty() && hb.got_snap.empty() && ha.got_cfg.empty() && hb.got_cfg.empty());
-    CHECK(a.peers_json().find("\"last_ms\":0") != std::string::npos);
-    CHECK(radio->closed_a < 0 && radio->closed_b < 0);
-
-    // 一收到结果马上再发：上一次的收尾不能把新的这份拿走
-    for (int i = 0; i < 60; i++) {
-        const int o = ea.count("offered"), got = eb.count("offer");
-        CHECK(a.send_offer(id_b, text, &err));
-        CHECK_EQ(field(ea.wait("offered", o + 1), "ok"), std::string("true"));
-        CHECK(!eb.wait("offer", got + 1, 2000).empty());
-    }
-
-    // 一边发设置、另一边同时点同步：各自都有结果
-    for (int i = 0; i < 20; i++) {
-        const int o = ea.count("offered"), s = eb.count("synced"), got = eb.count("offer");
-        std::thread t([&] { std::string e; b.sync_now(id_a, &e); });
-        CHECK(a.send_offer(id_b, text, &err));
-        t.join();
-        CHECK_EQ(field(ea.wait("offered", o + 1), "ok"), std::string("true"));
-        CHECK_EQ(field(eb.wait("synced", s + 1), "ok"), std::string("true"));
-        CHECK(!eb.wait("offer", got + 1).empty());
-        std::this_thread::sleep_for(std::chrono::milliseconds(60));
-        CHECK(ea.count("offered") == o + 1 && eb.count("synced") == s + 1 && eb.count("offer") == got + 1);
-    }
-
-    CHECK(!a.send_offer(id_b, std::string(sy::kMaxOffer + 1, 'x'), &err));
-    // 不写进用户目录
-    for (const auto & dir : {da, db})
-        for (const auto & f : fs::recursive_directory_iterator(dir))
-            if (f.is_regular_file()) CHECK(slurp(f.path()).find("dav.example.com") == std::string::npos);
-
-    // 对方已经解除配对：发不出去，内容不留着
+    CHECK(!a.send_offer(id_b, text, &err));
+    CHECK(!b.send_offer(id_a, text, &err));
+    CHECK_EQ(ea.count("offer"), 0);
+    CHECK_EQ(eb.count("offer"), 0);
     radio.reset();
-    CHECK(b.forget(id_a));
-    CHECK(!a.send_offer(id_b, text, &err));                          // 没接上
-    const int links = ea.count("link"), o = ea.count("offered");
-    radio = std::make_unique<Radio>(a, b);
-    CHECK(!ea.wait("link", links + 1).empty());
-    CHECK(a.send_offer(id_b, text, &err));
-    CHECK_EQ(field(ea.wait("offered", o + 1), "ok"), std::string("false"));
-    CHECK_EQ(a.peers_json(), std::string("[]"));
     a.stop();
     b.stop();
 }

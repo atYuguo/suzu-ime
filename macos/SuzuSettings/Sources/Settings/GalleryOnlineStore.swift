@@ -145,7 +145,6 @@ final class OnlineGallery: ObservableObject {
     @Published private(set) var catalogURL: URL
     /// 外观包和预览图按这份索引的地址解析相对路径：官方源读不到时改读镜像，文件也从镜像取
     private var contentBase: URL
-    private let session: URLSession
     private var mediaTasks: Set<String> = []
 
     init(catalogURL: URL? = nil) {
@@ -153,10 +152,6 @@ final class OnlineGallery: ObservableObject {
         let source = catalogURL ?? override ?? Self.defaultCatalogURL
         self.catalogURL = source
         contentBase = source
-        let config = URLSessionConfiguration.ephemeral
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.timeoutIntervalForRequest = 30
-        session = URLSession(configuration: config)
     }
 
     /// 非官方源时在页面上注明来源
@@ -286,7 +281,7 @@ final class OnlineGallery: ObservableObject {
     }
 
     nonisolated private func fetch(_ url: URL, limit: Int = ThemeArchive.limit) async throws -> Data {
-        let (data, response) = try await session.data(from: url.absoluteURL)
+        let (data, response) = try await ReadOnlyHTTP.data(for: URLRequest(url: url.absoluteURL, timeoutInterval: 30))
         if let http = response as? HTTPURLResponse, http.statusCode != 200 {
             throw OnlineGalleryError.badStatus(http.statusCode)
         }

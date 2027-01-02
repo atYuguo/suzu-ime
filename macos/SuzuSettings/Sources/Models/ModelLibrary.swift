@@ -297,8 +297,10 @@ struct ModelLibrary: Sendable {
         // 小文件和不支持分段的服务器走单连接。
         // async 的 download(from:) 不发 didWriteData，进度和大小上限都收不到，所以用 downloadTask 加会话代理。
         let transfer = ModelDownload(destination: destination, maxSize: maxSize, report: progress)
-        let session = URLSession(configuration: .default, delegate: transfer, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
+        try transfer.check(URLRequest(url: url))
+        let session = URLSession(configuration: ReadOnlyHTTP.configuration(), delegate: transfer, delegateQueue: nil)
+        let watch = transfer.watch(session)
+        defer { withExtendedLifetime(watch) { session.invalidateAndCancel() } }
         let response = try await transfer.run(session.downloadTask(with: url))
         try checkHTTP(response)
         try Task.checkCancellation()
@@ -331,7 +333,7 @@ struct ModelLibrary: Sendable {
     }
 }
 
-private final class ModelDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+private final class ModelDownload: ReadOnlyHTTP, URLSessionDownloadDelegate, @unchecked Sendable {
     let destination: URL
     let maxSize: Int64
     let report: @Sendable (Int64) -> Void
@@ -344,6 +346,7 @@ private final class ModelDownload: NSObject, URLSessionDownloadDelegate, @unchec
         self.destination = destination
         self.maxSize = maxSize
         self.report = report
+        super.init(.model)
     }
 
     func run(_ task: URLSessionDownloadTask) async throws -> URLResponse {

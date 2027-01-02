@@ -46,7 +46,7 @@ data class EditorSpec(
         get() = imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0
 
     val isRestricted: Boolean
-        get() = isPassword || isNumeric || isIncognito
+        get() = isPassword || isNumeric || isIncognito || (inputType and InputType.TYPE_MASK_CLASS) == InputType.TYPE_NULL
 
     internal val isForcedAscii: Boolean
         get() {

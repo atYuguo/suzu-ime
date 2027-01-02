@@ -29,6 +29,9 @@ final class OfflineAutoSync {
         self.userDataDir = userDataDir
         back = Date()
         let distributed = DistributedNotificationCenter.default()
+        Subscriptions.add(distributed, forName: NetworkAccess.changed, object: nil, queue: .main) { _ in
+            DeviceSync.shared.permissionsChanged()
+        }
         for (name, value) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
             Subscriptions.add(distributed, forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in
@@ -79,7 +82,7 @@ final class OfflineAutoSync {
     }
 
     private func check() {
-        guard let dir = userDataDir, running == nil,
+        guard NetworkAccess.current.webDAV, let dir = userDataDir, running == nil,
               FileManager.default.fileExists(atPath: dir.appendingPathComponent("suzu_sync/offline_remote.json").path) else { return }
         let now = Date()
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
@@ -94,6 +97,7 @@ final class OfflineAutoSync {
     }
 
     private func launch(_ dir: URL) {
+        guard NetworkAccess.current.webDAV else { return }
         let p = Process(), started = edits
         p.executableURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/SuzuSettings.app/Contents/MacOS/SuzuSettings")
         p.arguments = ["--sync-offline", dir.path]

@@ -21,12 +21,25 @@ void Engine::set_seen(const std::string & text, int64_t now_sec) {
 
 void Engine::forget_memo() {
     std::lock_guard<std::mutex> lk(mu_);
+    forget_context_locked();
+}
+
+void Engine::forget_context_locked() {
+    end_composition();
+    cache_.clear();
+    lattice_snap_cache_.clear();
+    lattice_snap_ctx_.clear();
+    prepare_pending_ = false;
+    prepare_ctx_.clear();
+    last_prepared_.clear();
+    clear_prep_track_locked();
+    fail_queue_locked();
+    cleared_use_ms_ = last_use_ms_;
     seen_ = {};
     seen_last_.text.clear();
     seen_last_.serial++;
     prepare_seen_ = {};
-    for (auto & j : score_queue_) j->seen = {};   // 排队中的任务不能把清掉的文字再读回来
-    if (!refine_ready_) return;
+    // 模型和词图缓存只由工作线程操作。运行中的旧任务返回后再清一次。
     forget_memo_ = true;
     cv_.notify_all();
 }
@@ -51,7 +64,7 @@ void Engine::start_refine_load_locked(const EngineConfig & cfg, uint64_t gen, in
         std::string err;
         std::unique_ptr<Refiner> r = loader ? loader(cfg.refiner_path, n_threads, cfg.hw_accel, &err) : nullptr;   // 在组合算完之后才算，用全部线程
         if (!r) {
-            log_event("WARN: refiner unavailable: %s", err.c_str());
+            log_event("WARN: refiner unavailable");
             return;
         }
         std::vector<double> warm;   // 第一次计算要分配缓冲区，别落在用户的按键上

@@ -171,19 +171,12 @@ enum ReleaseNotesImageLoader {
     /// 同一张图在弹窗反复出现时不重下
     nonisolated(unsafe) private static let cache = NSCache<NSString, NSImage>()
     private static let maxBytes = 20 << 20
-    /// GitHub 连不上时不让每张图都转 60 秒（URLSession.shared 的默认超时）
-    private static let session: URLSession = {
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = 60
-        return URLSession(configuration: config)
-    }()
-
     static func load(_ string: String) async -> NSImage? {
-        guard ReleaseNotes.isAllowedImage(string), let url = URL(string: string) else { return nil }
+        guard ReleaseNotes.isAllowedImage(string), let url = URL(string: string),
+              url.host == "raw.githubusercontent.com", url.path.hasPrefix("/atYuguo/suzu-ime/") else { return nil }
         if let hit = cache.object(forKey: string as NSString) { return hit }
-        // user-attachments 会跳到 GitHub 的存储，URLSession 默认跟随跳转
-        guard let (data, response) = try? await session.data(from: url),
+        // 更新说明也只自动加载分支仓库里的图片
+        guard let (data, response) = try? await ReadOnlyHTTP.data(for: URLRequest(url: url, timeoutInterval: 15), purpose: .releaseImage),
               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               data.count <= maxBytes, let image = NSImage(data: data) else { return nil }
         cache.setObject(image, forKey: string as NSString)

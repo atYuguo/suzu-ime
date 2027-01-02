@@ -292,16 +292,13 @@ class TextService final : public ITfTextInputProcessorEx,
   bool menu_tracking_ = false;
   bool menu_state_uncertain_ = false;
   bool focus_secure_ = false;
-#ifdef SUZU_TIP_DIAG
-  // 诊断：本次按键回调在哪一道判断提前返回（pass 表示没有提前返回）。
-  const char* diag_gate_ = "pass";
-#endif
   // 是否已读到当前焦点的字段类型（读失败时为 false，按键时补读）。
   bool focus_info_known_ = false;
 
   DWORD edit_sink_cookie_ = TF_INVALID_COOKIE;
   SwapState swap_state_ = SwapState::kIdle;
   UINT_PTR swap_timer_ = 0;
+  ULONGLONG swap_expires_ms_ = 0;   // absolute lifetime of the original caret window
   ULONGLONG swap_due_ms_ = 0;       // kDebounce：到点才发请求
   ULONGLONG swap_deadline_ms_ = 0;  // kRunning：超过就放弃
   ITfContext* swap_context_ = nullptr;

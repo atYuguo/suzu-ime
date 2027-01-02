@@ -327,6 +327,8 @@
 
                     <!-- 第 3 步：推理模式 -->
                     <StackPanel Spacing="12" Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.IsModelStep), Mode=OneWay}">
+                        <TextBlock Text="点“仅本次联网下载”即同意本次访问 Hugging Face 或模型镜像，仅用于所选模型。下载结束或取消后授权失效，外网开关保持不变。"
+                                   Style="{StaticResource CardDescriptionStyle}" TextWrapping="Wrap" />
                         <Border Style="{StaticResource SettingsCardStyle}" Padding="0">
                             <StackPanel>
                                 <!-- 推理模式：原初 / 交织 / 汇流（同模型页的分段切换）。只改引导里展示的内容，点“使用”才生效 -->
@@ -367,8 +369,8 @@
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                             <Button Content="使用" Command="{x:Bind ViewModel.UsePresetCommand}"
                                                     Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.ShowPresetUse), Mode=OneWay}" />
-                                            <Button Content="下载并使用" Style="{StaticResource AccentButtonStyle}"
-                                                    Command="{x:Bind ViewModel.UsePresetCommand}"
+                                            <Button Content="仅本次联网下载并使用" Style="{StaticResource AccentButtonStyle}"
+                                                    Command="{x:Bind ViewModel.DownloadPresetCommand}"
                                                     Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.ShowPresetDownload), Mode=OneWay}" />
                                             <ui:GuideInUseMark Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.PresetIsCurrent), Mode=OneWay}" />
                                         </StackPanel>
@@ -400,9 +402,9 @@
                                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                             <Button Content="使用" Command="{x:Bind ViewModel.FeaturedModel.ActivateCommand, Mode=OneWay}"
                                                     Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.FeaturedModel.ShowUseButton), Mode=OneWay, FallbackValue=Collapsed}" />
-                                            <Button Content="{x:Bind ViewModel.FeaturedModel.DownloadButtonText, Mode=OneWay}"
+                                            <Button Content="仅本次联网下载"
                                                     Style="{StaticResource AccentButtonStyle}"
-                                                    Command="{x:Bind ViewModel.FeaturedModel.DownloadCommand, Mode=OneWay}"
+                                                    Command="{x:Bind ViewModel.DownloadSingleCommand}"
                                                     Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.FeaturedModel.ShowDownloadButton), Mode=OneWay, FallbackValue=Collapsed}" />
                                             <Button Content="停止" Command="{x:Bind ViewModel.FeaturedModel.CancelDownloadCommand, Mode=OneWay}"
                                                     Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.FeaturedModel.ShowCancelButton), Mode=OneWay, FallbackValue=Collapsed}" />
@@ -451,7 +453,7 @@
                             </StackPanel>
                         </Border>
 
-                        <TextBlock Text="{x:Bind ViewModel.Message, Mode=OneWay}" FontSize="13" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                        <TextBlock Text="{x:Bind ViewModel.Message, Mode=OneWay}" FontSize="13" TextWrapping="Wrap" IsTextSelectionEnabled="False"
                                    Foreground="{x:Bind ui:UiConverters.MessageForeground(ViewModel.MessageIsError), Mode=OneWay}"
                                    Visibility="{x:Bind ui:UiConverters.ToVisibility(ViewModel.HasMessage), Mode=OneWay}" />
 

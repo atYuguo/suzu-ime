@@ -13,6 +13,9 @@ public sealed partial class StatusPage : Page
     public StatusPage()
     {
         InitializeComponent();
+        BindGrant(InternetGrant, NetworkAccess.Internet);
+        BindGrant(BluetoothGrant, NetworkAccess.Bluetooth);
+        BindGrant(WebDavGrant, NetworkAccess.WebDav);
         ActualThemeChanged += (_, _) => UpdateRouteVisuals();
         // 加载状态由输入法写入，页面打开时每秒看一次
         _poll.Tick += async (_, _) =>
@@ -42,6 +45,31 @@ public sealed partial class StatusPage : Page
             ViewModel.PropertyChanged += OnViewModelPropertyChanged;
             UpdateRouteVisuals();
         }
+    }
+
+    private void BindGrant(ToggleSwitch toggle, NetworkAccess access)
+    {
+        toggle.IsOn = NetworkPolicy.Allowed(access);
+        bool changing = false;
+        toggle.Toggled += (_, _) =>
+        {
+            if (changing) return;
+            changing = true;
+            try
+            {
+                NetworkPolicy.Set(access, toggle.IsOn);
+                GrantStatus.Text = "";
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                GrantStatus.Text = "网络权限没有保存，请检查本机用户目录。";
+            }
+            finally
+            {
+                toggle.IsOn = NetworkPolicy.Allowed(access);
+                changing = false;
+            }
+        };
     }
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)

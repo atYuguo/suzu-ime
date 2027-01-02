@@ -5,6 +5,9 @@
 
 package com.osfans.trime.suzu.dict
 
+import com.osfans.trime.suzu.NetworkAccess
+import com.osfans.trime.suzu.ReadHttp
+
 import com.osfans.trime.suzu.RemoteFile
 import com.osfans.trime.R
 import android.os.Build
@@ -73,36 +76,6 @@ object DictCatalog {
         val u = uri(value) ?: return false
         return u.host.equals("github.com", ignoreCase = true) && u.rawQuery == null &&
             u.rawPath == u.normalize().rawPath && (RELEASE.matches(u.rawPath) || MOEGIRL.matches(u.rawPath))
-    }
-
-    /** GitHub Release 会转到官方附件域。每次跳转都检查，目标文件仍须通过 SHA-256 校验。 */
-    fun openDownload(value: String, have: Long): HttpURLConnection {
-        check(allowedDownload(value)) { appContext.getString(R.string.suzu_dict_url_unsupported) }
-        var target = URI(value)
-        repeat(5) {
-            val conn = connection(target, 30_000)
-            try {
-                if (have > 0) conn.setRequestProperty("Range", "bytes=$have-")
-                if (conn.responseCode !in listOf(301, 302, 303, 307, 308)) return conn
-                val next = uri(target.resolve(requireNotNull(conn.getHeaderField("Location"))).toString())
-                check(next != null && (allowedDownload(next.toString()) ||
-                    next.host.equals("release-assets.githubusercontent.com", ignoreCase = true))) {
-                    appContext.getString(R.string.suzu_dict_redirect_unsupported)
-                }
-                target = next
-            } catch (e: Exception) {
-                conn.disconnect()
-                throw e
-            }
-            conn.disconnect()
-        }
-        error(appContext.getString(R.string.suzu_dict_redirects))
-    }
-
-    private fun connection(target: URI, timeout: Int) = (target.toURL().openConnection() as HttpURLConnection).apply {
-        connectTimeout = 10_000
-        readTimeout = timeout
-        instanceFollowRedirects = false
     }
 
     fun parse(text: String): Snapshot? {
@@ -202,6 +175,7 @@ object DictCatalog {
      */
     fun refresh() {
         loadCache()
+        if (!NetworkAccess.online) return
         if (!refreshing.compareAndSet(false, true)) return
         try {
             loadOverride()?.let {
@@ -209,7 +183,7 @@ object DictCatalog {
                 return
             }
             runCatching {
-                fun fetch(url: String) = connection(URI(url), 10_000).let { conn ->
+                fun fetch(url: String) = ReadHttp.open(url, ReadHttp.Source.CATALOG, timeout = 10_000).let { conn ->
                     try {
                         check(conn.responseCode == HttpURLConnection.HTTP_OK)
                         conn.inputStream.use(::readText)

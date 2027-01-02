@@ -25,7 +25,6 @@ import com.google.android.material.bottomsheet.BottomSheetDragHandleView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.osfans.trime.R
-import com.osfans.trime.suzu.sync.webdav.SuzuOffline
 import com.osfans.trime.ui.common.mdi
 import com.osfans.trime.ui.common.themeColor
 import com.google.android.material.R as MR
@@ -45,8 +44,6 @@ internal class PeerDetailSheet(
     private lateinit var recentSwitch: MaterialSwitch
     private lateinit var mappingSwitch: MaterialSwitch
     private var configSwitch: MaterialSwitch? = null
-    private lateinit var offerCard: LinearLayout
-    private lateinit var offerBtn: MaterialButton
 
     private fun divider() =
         View(ctx).apply {
@@ -214,46 +211,6 @@ internal class PeerDetailSheet(
                 }
             }
 
-        offerBtn =
-            MaterialButton(ctx, null, MR.attr.materialButtonTonalStyle).apply {
-                setText(R.string.suzu_webdav_offer_send)
-                minHeight = dp(40)
-                setOnClickListener { SuzuOffline.sendOffer(ctx.applicationContext, peer.id) }
-            }
-        offerCard =
-            LinearLayout(ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(16), dp(12), dp(12), dp(12))
-                background = rounded(fieldFill, 16, subtleStroke, 0.75f)
-                addView(
-                    ImageView(ctx).apply { setImageDrawable(ctx.mdi("cloud_upload_outline")) },
-                    LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(12) },
-                )
-                addView(
-                    LinearLayout(ctx).apply {
-                        orientation = LinearLayout.VERTICAL
-                        addView(
-                            TextView(ctx).apply {
-                                setText(R.string.suzu_webdav)
-                                setTextAppearance(MR.style.TextAppearance_Material3_BodyLarge)
-                                setTextColor(ctx.themeColor(MR.attr.colorOnSurface))
-                            },
-                        )
-                        addView(
-                            TextView(ctx).apply {
-                                setText(R.string.suzu_webdav_offer_summary)
-                                setTextAppearance(MR.style.TextAppearance_Material3_BodySmall)
-                                setTextColor(ctx.themeColor(MR.attr.colorOnSurfaceVariant))
-                                setPadding(0, dp(2), 0, 0)
-                            },
-                        )
-                    },
-                    LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(10) },
-                )
-                addView(offerBtn)
-            }
-
         val forgetBtn =
             MaterialButton(ctx, null, androidx.appcompat.R.attr.borderlessButtonStyle).apply {
                 text = ctx.danger(ctx.getString(R.string.suzu_sync_forget))
@@ -270,7 +227,6 @@ internal class PeerDetailSheet(
                 addView(header, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
                 addView(optionsLabel, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(16) })
                 addView(optionsCard, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-                addView(offerCard, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
                 addView(
                     forgetBtn,
                     LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
@@ -316,13 +272,6 @@ internal class PeerDetailSheet(
         configSwitch?.let { if (it.isChecked != peer.config) it.isChecked = peer.config }
         binding = false
 
-        val canOffer = SuzuOffline.supported && SuzuOffline.view.value.canOffer
-        offerCard.isVisible = canOffer
-        if (canOffer) {
-            val sending = state.busy[peer.id] == "offer"
-            offerBtn.setText(if (sending) R.string.suzu_webdav_offer_sending else R.string.suzu_webdav_offer_send)
-            offerBtn.isEnabled = peer.id !in state.busy && state.nearby.any { it.id == peer.id }
-        }
     }
 
     fun dismiss() {

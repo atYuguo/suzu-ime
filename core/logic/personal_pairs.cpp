@@ -134,7 +134,7 @@ void PersonalPairs::load_choices() {
     const int64_t now = now_sec();
     struct R { int64_t ts; std::string a, inp, word; double w; };
     std::vector<R> keep;
-    std::vector<std::string> old;
+    bool expired = false;
     for (const auto & line : lines) {
         auto f = split_tab(line);
         double w;
@@ -142,28 +142,19 @@ void PersonalPairs::load_choices() {
             parse_weight(f[4], w)) {
             const int64_t ts = to_i64(f[0]);
             if (now - ts <= kChoiceWindow) keep.push_back({ts, f[1], f[2], f[3], w});
-            else old.push_back(line);
+            else expired = true;
         }
     }
     const size_t first = keep.size() > kChoiceMax ? keep.size() - kChoiceMax : 0;
     for (size_t i = first; i < keep.size(); i++)
         bump(choices_, keep[i].a + "\1" + keep[i].inp, keep[i].word, keep[i].w, keep[i].ts, kChoiceTau);
-    if (!old.empty() || keep.size() > kChoiceMax) {
+    if (expired || keep.size() > kChoiceMax) {
         auto line_of = [](const R & r) {
             return std::to_string(r.ts) + "\t" + r.a + "\t" + r.inp + "\t" + r.word + "\t" + fmt_g(r.w);
         };
-        for (size_t i = 0; i < first; i++) old.push_back(line_of(keep[i]));
-        if (archive_append(choice_path_, old)) {
-            const std::string tmp = choice_path_ + ".tmp";
-            std::string text;
-            for (size_t i = first; i < keep.size(); i++) text += line_of(keep[i]) + "\n";
-            std::FILE * out = std::fopen(tmp.c_str(), "wb");
-            if (out) {
-                std::fwrite(text.data(), 1, text.size(), out);
-                std::fclose(out);
-                replace_file(tmp, choice_path_);
-            }
-        }
+        std::string text;
+        for (size_t i = first; i < keep.size(); i++) text += line_of(keep[i]) + "\n";
+        replace_text(choice_path_, text);
     }
 }
 
@@ -187,31 +178,22 @@ void PersonalPairs::init(const std::string & file_path) {
     const int64_t now = now_sec();
     struct R { int64_t ts; std::string a, b; };
     std::vector<R> keep;
-    std::vector<std::string> old;
+    bool expired = false;
     for (const auto & line : lines) {
         auto f = split_tab(line);
         if (f.size() == 3 && all_digits(f[0]) && !f[1].empty() && !f[2].empty()) {
             const int64_t ts = to_i64(f[0]);
             if (now - ts <= kWindow) keep.push_back({ts, f[1], f[2]});
-            else old.push_back(line);
+            else expired = true;
         }
     }
     const size_t first = keep.size() > kMaxRecords ? keep.size() - kMaxRecords : 0;
     for (size_t i = first; i < keep.size(); i++) bump(tbl_, keep[i].a, keep[i].b, 1, keep[i].ts, kTau);
-    if (!old.empty() || keep.size() > kMaxRecords) {
+    if (expired || keep.size() > kMaxRecords) {
         auto line_of = [](const R & r) { return std::to_string(r.ts) + "\t" + r.a + "\t" + r.b; };
-        for (size_t i = 0; i < first; i++) old.push_back(line_of(keep[i]));
-        if (archive_append(path_, old)) {
-            const std::string tmp = path_ + ".tmp";
-            std::string text;
-            for (size_t i = first; i < keep.size(); i++) text += line_of(keep[i]) + "\n";
-            std::FILE * out = std::fopen(tmp.c_str(), "wb");
-            if (out) {
-                std::fwrite(text.data(), 1, text.size(), out);
-                std::fclose(out);
-                replace_file(tmp, path_);
-            }
-        }
+        std::string text;
+        for (size_t i = first; i < keep.size(); i++) text += line_of(keep[i]) + "\n";
+        replace_text(path_, text);
     }
 }
 

@@ -31,7 +31,6 @@ struct RemoteService: Codable, Equatable, Sendable {
     var service: String
     var address: String                      // 用户确认过的地址，不含同步用的文件夹
     var account: String
-    var allowsHTTP = false                   // 允许用 http 连内网。每台设备各自确认
 
     var base: URL? { RemoteAddress.normalize(address) }
     var root: URL? { base.map(RemoteAddress.root) }
@@ -48,10 +47,12 @@ struct RemoteService: Codable, Equatable, Sendable {
 
     static func load(from userDataDir: URL) -> RemoteService? {
         guard let data = try? Data(contentsOf: file(in: userDataDir)) else { return nil }
-        return try? JSONDecoder().decode(RemoteService.self, from: data)
+        guard let decoded = try? JSONDecoder().decode(RemoteService.self, from: data), decoded.base != nil else { return nil }
+        return decoded
     }
 
     func save(to userDataDir: URL) throws {
+        guard base != nil else { throw URLError(.badURL) }
         let url = Self.file(in: userDataDir)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(self).write(to: url, options: .atomic)

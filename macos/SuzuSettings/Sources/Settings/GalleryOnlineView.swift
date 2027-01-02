@@ -32,12 +32,13 @@ struct OnlineStatusLine: View {
 /// 方寸画廊页标题栏右侧：“在线”开关与下载源设置
 struct GalleryOnlineHeaderControls: View {
     @ObservedObject var online: OnlineGallery
-    @AppStorage(OnlineGallery.modeKey) private var onlineMode = true
+    @ObservedObject private var access = NetworkPermissions.shared
+    @AppStorage(OnlineGallery.modeKey) private var onlineMode = false
     @State private var showSource = false
 
     var body: some View {
         HStack(spacing: 10) {
-            Toggle("在线画廊", isOn: $onlineMode)
+            Toggle("在线画廊", isOn: Binding(get: { access.policy.internet && onlineMode }, set: { onlineMode = $0 }))
                 .toggleStyle(.switch)
                 .controlSize(.small)
             Button {
@@ -51,6 +52,8 @@ struct GalleryOnlineHeaderControls: View {
                 GallerySourcePopover(online: online)
             }
         }
+        .disabled(!access.policy.internet)
+        .help(access.policy.internet ? "在线画廊" : "请先在高级与诊断中允许外网访问")
         .fixedSize()
     }
 }
@@ -63,7 +66,7 @@ private struct GallerySourcePopover: View {
     private var customURL: URL? {
         let t = custom.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: t), let scheme = url.scheme?.lowercased(),
-              scheme == "https" || scheme == "http", url.host() != nil else { return nil }
+              scheme == "https", ReadOnlyHTTP(.resource).accepts(URLRequest(url: url)) else { return nil }
         return url
     }
 
@@ -80,7 +83,7 @@ private struct GallerySourcePopover: View {
                 TextField("画廊索引地址（catalog.json）", text: $custom)
                     .studioInput()
                     .frame(width: 320)
-                Text("只有带官方签名的主题才显示官方标识。")
+                Text("仅支持 GitHub 和 Suzu 镜像的 HTTPS 地址。只有带官方签名的主题才显示官方标识。")
                     .font(.pageCaption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -88,7 +91,7 @@ private struct GallerySourcePopover: View {
                 Text(OnlineGallery.defaultCatalogURL.absoluteString)
                     .font(.pageCaption.monospaced())
                     .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+                    .textSelection(.disabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
             statusLine

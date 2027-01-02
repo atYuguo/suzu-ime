@@ -14,7 +14,7 @@ object SuzuAppContext {
     const val MAX_CHARS = 160
 
     private var last = ""
-    private var blocked = false
+    private var blocked = true
 
     private val loaded =
         runCatching { System.loadLibrary("suzu_jni") }
@@ -26,6 +26,7 @@ object SuzuAppContext {
 
     private fun push(s: String): Boolean {
         if (!loaded || s == last) return false
+        if (s.isEmpty()) last = ""
         // 传 UTF-8 字节：JNI 的 GetStringUTFChars 给的是改良 UTF-8，emoji 等字符在 C++ 里会成为非法序列
         if (runCatching { nativeSet(s.toByteArray(Charsets.UTF_8)) }.isFailure) return false
         last = s

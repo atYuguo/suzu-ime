@@ -369,6 +369,7 @@ private:
     void track_prep_locked(const TokenSeq & ctx, PrepState state, double t_ms, bool by_job = false);
     int classify_miss_locked(const TokenSeq & ctx, double t_ms) const;
     void clear_prep_track_locked();
+    void forget_context_locked();
     static void fail_job_locked(ScoreJob & job);
     void fail_queue_locked();
     std::shared_ptr<const LateResultObserver> late_observer_for_locked(const ScoreJob & job);
@@ -482,6 +483,7 @@ private:
     std::unordered_map<std::string, LatticeSnapshot> lattice_snap_cache_;
     EngineStats stats_;
     double last_use_ms_ = 0;
+    double cleared_use_ms_ = 0;
     // 打分时每次候选解码、每个候选词元的基线耗时（毫秒），0 = 还没有样本。遇到更快的样本较快下调、
     // 更慢的只缓慢上调，所以 CPU 被占满时基线不会跟着涨，持续的慢仍能判成机器忙
     double decode_ms_base_ = 0;

@@ -5,6 +5,8 @@
 
 package com.osfans.trime.suzu.sync
 
+import com.osfans.trime.suzu.LocalDocuments
+
 import android.bluetooth.BluetoothAdapter
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -60,7 +62,7 @@ import timber.log.Timber
  * 只在页面打开时接通蓝牙，离开就断开。
  */
 class SyncFragment : PaddingPreferenceFragment() {
-    private val offline = OfflineSection(this) { peerSheet?.update(SuzuSync.state.value) }
+    private val offline = OfflineSection(this)
     private var promptDialog: BottomSheetDialog? = null
     private var promptPeer: String? = null
     private var peerSheet: PeerDetailSheet? = null
@@ -92,7 +94,7 @@ class SyncFragment : PaddingPreferenceFragment() {
         }
 
     private val exportRimeData =
-        registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        registerForActivityResult(LocalDocuments.Create("application/zip")) { uri ->
             if (uri == null) return@registerForActivityResult
             val ctx = requireContext()
             viewLifecycleOwner.lifecycleScope.launch {
@@ -163,7 +165,7 @@ class SyncFragment : PaddingPreferenceFragment() {
         )
         for (p in s.peers) {
             rows.paired.findPreference<ButtonPreference>("peer_head_${p.id}")?.apply {
-                val near = p.id in nearbyIds
+                val near = s.nearbyOn && p.id in nearbyIds
                 title = p.name.ifEmpty { p.id }
                 summary = status(p, near)
                 updateButton(syncButton(s.busy[p.id]), enabled = near && p.id !in s.busy)
@@ -248,8 +250,8 @@ class SyncFragment : PaddingPreferenceFragment() {
                 order = 0
                 isPersistent = false
                 mdiIcon("bluetooth")
-                title = getString(R.string.suzu_sync_nearby_switch)
-                summary = getString(R.string.suzu_sync_nearby_switch_summary)
+                title = getString(R.string.nv_bluetooth)
+                summary = getString(R.string.nv_bluetooth_summary)
                 isChecked = s.nearbyOn
                 setOnPreferenceChangeListener { _, v ->
                     SuzuSync.setNearby(ctx, v as Boolean)
@@ -414,7 +416,13 @@ class SyncFragment : PaddingPreferenceFragment() {
                 title = getString(R.string.rime_export)
                 summary = getString(R.string.rime_export_summary)
                 setOnPreferenceClickListener {
-                    exportRimeData.launch("suzu-rime-backup.zip")
+                    ctx.settingsSheet(
+                        icon = "archive_outline",
+                        title = getString(R.string.rime_export),
+                        message = getString(R.string.nv_export_notice),
+                        confirm = SheetButton(getString(R.string.export)) { exportRimeData.launch("suzu-rime-backup.zip") },
+                        cancel = getString(android.R.string.cancel),
+                    ).show()
                     true
                 }
             },
@@ -573,9 +581,7 @@ class SyncFragment : PaddingPreferenceFragment() {
         if (n.seq <= lastNotice) return
         lastNotice = n.seq
         val text =
-            if (n.offer) {
-                if (n.ok) getString(R.string.suzu_webdav_offer_sent) else getString(R.string.suzu_webdav_offer_failed, n.text)
-            } else if (n.ok) {
+            if (n.ok) {
                 if (n.text.isEmpty()) getString(R.string.suzu_sync_done) else n.text
             } else if (s.peers.none { it.id == n.peer }) {
                 getString(R.string.suzu_sync_pair_failed, n.text)

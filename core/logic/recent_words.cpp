@@ -7,6 +7,7 @@
 #include "logic/files.h"
 #include "logic/lua_sort.h"
 #include "logic/personal_pairs.h"
+#include "logic/privacy_limits.h"
 
 namespace suzu::logic {
 
@@ -19,59 +20,45 @@ void RecentWords::init(const std::string & path, const RecentConfig & cfg, Perso
     pp_ = cfg.pairs ? pp : nullptr;
     path_ = path;
     words_.clear();
-    const int64_t window_start = now_sec() - cfg_.window_sec;
+    const int64_t now = now_sec();
+    const int64_t window_start = now - cfg_.window_sec;
     std::vector<std::string> lines;
     if (!read_lines(path_, lines)) return;
     struct R { int64_t ts; std::string text; };
     std::vector<R> raw;
+    bool expired = false;
     for (const auto & line : lines) {
         // ^(%d+)\t(.+)$
         size_t i = 0;
         while (i < line.size() && line[i] >= '0' && line[i] <= '9') i++;
         if (i == 0 || i >= line.size() || line[i] != '\t' || i + 1 >= line.size()) continue;
         const int64_t ts = std::strtoll(line.substr(0, i).c_str(), nullptr, 10);
-        std::string text = line.substr(i + 1);
+        if (!privacy::recent(ts, now)) { expired = true; continue; }
+        raw.push_back({ts, line.substr(i + 1)});
+    }
+    const size_t maxr = static_cast<size_t>(std::max(0, cfg_.max_records));
+    const size_t first = raw.size() > maxr ? raw.size() - maxr : 0;
+    for (size_t j = first; j < raw.size(); ++j) {
+        const auto & [ts, text] = raw[j];
         if (ts >= window_start) {
             auto it = words_.find(text);
             if (it == words_.end()) it = words_.emplace(text, Word{ts, 0}).first;
             it->second.count++;
             if (ts > it->second.last) it->second.last = ts;
         }
-        raw.push_back({ts, std::move(text)});
     }
-    const size_t maxr = static_cast<size_t>(std::max(0, cfg_.max_records));
-    if (raw.size() <= maxr) return;
-    std::vector<std::string> dropped;
-    for (size_t i = 0; i < raw.size() - maxr; i++) dropped.push_back(std::to_string(raw[i].ts) + "\t" + raw[i].text);
-    if (!archive_append(path_, dropped)) return;   // 归档写不进去就先不截断
+    if (!first && !expired) return;
     std::string text;
-    for (size_t i = raw.size() - maxr; i < raw.size(); i++) text += std::to_string(raw[i].ts) + "\t" + raw[i].text + "\n";
-    std::FILE * f = std::fopen(path_.c_str(), "wb");
-    if (!f) return;
-    std::fwrite(text.data(), 1, text.size(), f);
-    std::fclose(f);
+    for (size_t i = first; i < raw.size(); i++) text += std::to_string(raw[i].ts) + "\t" + raw[i].text + "\n";
+    replace_text(path_, text);
 }
 
 void RecentWords::update_config(const RecentConfig & cfg) {
-    const bool expanded = cfg.window_sec > cfg_.window_sec;
-    cfg_ = cfg;
-    if (!expanded || path_.empty()) return;
-    std::vector<std::string> lines;
-    if (!read_lines(path_, lines)) return;
-    words_.clear();
-    const int64_t window_start = now_sec() - cfg_.window_sec;
-    for (const auto & line : lines) {
-        size_t i = 0;
-        while (i < line.size() && line[i] >= '0' && line[i] <= '9') i++;
-        if (i == 0 || i >= line.size() || line[i] != '\t' || i + 1 >= line.size()) continue;
-        const int64_t ts = std::strtoll(line.substr(0, i).c_str(), nullptr, 10);
-        if (ts < window_start) continue;
-        std::string text = line.substr(i + 1);
-        auto it = words_.find(text);
-        if (it == words_.end()) it = words_.emplace(text, Word{ts, 0}).first;
-        it->second.count++;
-        if (ts > it->second.last) it->second.last = ts;
+    if (!path_.empty() && (cfg.window_sec != cfg_.window_sec || cfg.max_records != cfg_.max_records)) {
+        init(path_, cfg, pp_);
+        return;
     }
+    cfg_ = cfg;
 }
 
 RecentWords::Undo RecentWords::on_commit(const CommitRecord & rec, bool pairs_off, bool recent_off, bool no_log) {
@@ -90,7 +77,7 @@ RecentWords::Undo RecentWords::on_commit(const CommitRecord & rec, bool pairs_of
     if (text.empty() || text.find_first_of("\t\r\n") != std::string::npos) return u;
     const int64_t now = now_sec();
     if (pp_) u.pair = pp_->record(text, now, pairs_off);
-    if (recent_off) return u;
+    if (recent_off || cfg_.max_records <= 0) return u;
     u.text = text;
     u.line = std::to_string(now - now % 60) + "\t" + text;
     append_text(path_, u.line + "\n");

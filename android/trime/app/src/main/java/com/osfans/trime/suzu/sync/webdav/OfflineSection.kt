@@ -5,6 +5,8 @@
 
 package com.osfans.trime.suzu.sync.webdav
 
+import com.osfans.trime.suzu.NetworkAccess
+
 import android.content.Context
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -34,7 +36,6 @@ import kotlinx.coroutines.launch
 /** 同步页里的 WebDAV 同步（ime-303）。页面整页重建时调 [render]，其余时候自己更新这一张卡片 */
 internal class OfflineSection(
     private val fragment: PaddingPreferenceFragment,
-    private val onOfferChanged: () -> Unit = {},
 ) {
     /** 决定有哪些行。只是文字和开关变了时原地更新 */
     private data class Layout(
@@ -79,10 +80,33 @@ internal class OfflineSection(
 
     fun render(screen: PreferenceScreen) {
         if (!SuzuOffline.supported) return
+        screen.addPreference(
+            switch("nv_webdav", R.string.nv_webdav) { enabled ->
+                NetworkAccess.set(NetworkAccess.Channel.WEBDAV, enabled)
+                if (enabled) {
+                    SuzuOffline.appear(ctx.applicationContext)
+                    fill(SuzuOffline.view.value)
+                } else {
+                    afterPermission = null
+                    sheet?.dismiss()
+                    SuzuOffline.cancel()
+                    OfflineAutoSync.stop()
+                    OfflineAutoSync.cancel(ctx)
+                    layout = null
+                    category?.removeAll()
+                }
+                category?.isVisible = enabled
+            }.apply {
+                setSummary(R.string.nv_webdav_summary)
+                isChecked = NetworkAccess.webdav
+                mdiIcon("cloud_outline")
+            },
+        )
         category =
             PreferenceCategory(ctx).apply {
                 layoutResource = R.layout.preference_category_card
                 setTitle(R.string.suzu_webdav)
+                isVisible = NetworkAccess.webdav
                 screen.addPreference(this)
             }
         layout = null
@@ -95,18 +119,12 @@ internal class OfflineSection(
             Toast.makeText(ctx, it.text, Toast.LENGTH_LONG).show()
         }
         if (v.blocked != null) SuzuOffline.takeBlocked()?.let(::askToLose)
-        if (v.offer != null) {
-            SuzuOffline.takeOffer()?.let {
-                sheet?.dismiss()
-                sheet = OfflineSetupSheet(fragment, this, OfflineSetupSheet.Mode.JOIN, offer = it).show()
-            }
-        }
-        onOfferChanged()
         if (category != null) fill(v)
     }
 
     private fun fill(v: SuzuOffline.View) {
         val cat = category ?: return
+        if (!NetworkAccess.webdav) return
         val s = v.state
         val next = Layout(s != null, s?.joined == true, s?.phase == OfflineState.Phase.MOVED, s?.current?.map { it.slot }.orEmpty())
         if (next != layout) {
@@ -343,6 +361,7 @@ internal class OfflineSection(
         service: RemoteService?,
         body: () -> Unit,
     ) {
+        if (!NetworkAccess.webdav) return
         if (service == null || !OfflineActions.lacksPermission(ctx, service)) return body()
         afterPermission = body
         askLocalNetwork.launch(OfflineActions.LOCAL_NETWORK_PERMISSION)
@@ -370,7 +389,6 @@ internal class OfflineSection(
             actions =
                 buildList {
                     if (!moved) {
-                        if (v.service != null) add(action(R.string.suzu_webdav_copy_invite, "content_copy", R.string.suzu_webdav_copy_invite_summary) { copyInvite(v.service) })
                         add(action(R.string.suzu_webdav_show_code, "key_variant") { sheet = OfflineCodeSheet(fragment).show() })
                         add(action(R.string.suzu_webdav_rotate, "autorenew", body = ::askToRotate))
                         if (s.oldSpaces > 0) add(action(R.string.suzu_webdav_clean_old, "broom", body = ::askToCleanOld))
@@ -380,15 +398,6 @@ internal class OfflineSection(
                 },
             closeLabel = ctx.getString(android.R.string.cancel),
         )
-    }
-
-    private fun copyInvite(service: RemoteService) {
-        val app = ctx.applicationContext
-        fragment.viewLifecycleOwner.lifecycleScope.launch {
-            val text = SuzuOffline.secret(app) { it.core.invite(service) } ?: return@launch
-            SecretClip.copy(app, text)
-            Toast.makeText(app, R.string.suzu_webdav_copied, Toast.LENGTH_LONG).show()
-        }
     }
 
     // ---- 确认

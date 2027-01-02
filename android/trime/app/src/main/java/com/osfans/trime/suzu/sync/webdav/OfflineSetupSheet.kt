@@ -5,6 +5,8 @@
 
 package com.osfans.trime.suzu.sync.webdav
 
+import com.osfans.trime.suzu.NetworkAccess
+
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -34,7 +36,6 @@ import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomsheet.BottomSheetDragHandleView
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.materialswitch.MaterialSwitch
 import com.osfans.trime.R
 import com.osfans.trime.suzu.sync.SyncSheet
 import com.osfans.trime.ui.common.SheetButton
@@ -55,8 +56,6 @@ internal class OfflineSetupSheet(
     private var draft: OfflineDraft = OfflineDraft(),
     /** 接着上一张表单填，不重新读已存的设置 */
     private val keepsDraft: Boolean = false,
-    /** 另一台设备经蓝牙发来的，已经填好，不用粘贴 */
-    private val offer: OfflineOffer? = null,
 ) : SyncSheet(fragment.requireContext()) {
     enum class Mode { CREATE, JOIN, EDIT }
 
@@ -64,7 +63,7 @@ internal class OfflineSetupSheet(
     private val saved = SuzuOffline.view.value.service
     private val savedPassword = SuzuOffline.view.value.hasPassword
     private val adapters = RemoteNative.adapters
-    private var invite: OfflineInvite? = offer?.run { OfflineInvite(service.service, service.address, service.account, code) }
+    private var invite: OfflineInvite? = null
 
     /** 已经找过的地址，免得每次都重新找 */
     private var checked = ""
@@ -76,7 +75,7 @@ internal class OfflineSetupSheet(
     private lateinit var dialog: BottomSheetDialog
     private lateinit var confirm: MaterialButton
 
-    private val pasted = SoftField(R.string.suzu_webdav_paste)
+    private val codeField = SoftField(R.string.suzu_webdav_paste, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD, isPassword = true)
     private val server = SoftField(R.string.suzu_webdav_server, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
     private val port = SoftField(R.string.suzu_webdav_port, InputType.TYPE_CLASS_NUMBER, monospace = true)
     private val account = SoftField(R.string.suzu_webdav_account, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
@@ -87,40 +86,6 @@ internal class OfflineSetupSheet(
             orientation = LinearLayout.HORIZONTAL
             addView(server.view, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             addView(port.view, LinearLayout.LayoutParams(dp(96), WRAP_CONTENT).apply { marginStart = dp(10) })
-        }
-
-    private val httpSwitch = MaterialSwitch(ctx)
-    private val httpCard =
-        LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            val bgFill = if (isNight) 0xFF352C24.toInt() else 0xFFFFF8E1.toInt()
-            val bgStroke = if (isNight) 0x40F59E0B else 0x59F59E0B
-            val titleColor = if (isNight) 0xFFFCD34D.toInt() else 0xFF92400E.toInt()
-            val bodyColor = if (isNight) 0xFFD4B98C.toInt() else 0xFFB45309.toInt()
-            background = rounded(bgFill, 14, bgStroke, 1f)
-            val texts =
-                LinearLayout(ctx).apply {
-                    orientation = LinearLayout.VERTICAL
-                    addView(
-                        TextView(ctx).apply {
-                            setText(R.string.suzu_webdav_http)
-                            setTextAppearance(MR.style.TextAppearance_Material3_LabelLarge)
-                            setTextColor(titleColor)
-                        },
-                    )
-                    addView(
-                        TextView(ctx).apply {
-                            setText(R.string.suzu_webdav_http_summary)
-                            setTextAppearance(MR.style.TextAppearance_Material3_BodySmall)
-                            setTextColor(bodyColor)
-                            setPadding(0, dp(2), 0, 0)
-                        },
-                    )
-                }
-            addView(texts, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(12) })
-            addView(httpSwitch)
         }
 
     private val folderDot = View(ctx)
@@ -191,7 +156,7 @@ internal class OfflineSetupSheet(
         load()
         build()
         val titleText =
-            offer?.let { ctx.getString(R.string.suzu_webdav_setup_offer, it.from) } ?: ctx.getString(
+            ctx.getString(
                 when (mode) {
                     Mode.CREATE -> R.string.suzu_webdav_setup_create
                     Mode.JOIN -> R.string.suzu_webdav_setup_join
@@ -284,6 +249,7 @@ internal class OfflineSetupSheet(
             }
 
         dialog.setContentView(root)
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         dialog.window?.setSoftInputMode(
             WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN,
         )
@@ -300,15 +266,10 @@ internal class OfflineSetupSheet(
 
     private fun load() {
         if (keepsDraft) return
-        if (offer != null) {
-            draft = offer.draft
-            checked = draft.address
-            return
-        }
         val service = saved
         draft =
             if (service != null) {
-                OfflineDraft(service.service, account = service.account, allowsHttp = service.allowsHttp).at(service.address)
+                OfflineDraft(service.service, account = service.account).at(service.address)
             } else {
                 OfflineDraft(adapters.firstOrNull()?.id.orEmpty()).let { d ->
                     draft = d
@@ -324,7 +285,7 @@ internal class OfflineSetupSheet(
             top: Int = 10,
         ) = form.addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(top) })
 
-        if (mode == Mode.JOIN && offer == null) add(pasted.view, 0)
+        if (mode == Mode.JOIN) add(codeField.view, 0)
 
         for (a in adapters) {
             val tab =
@@ -347,9 +308,8 @@ internal class OfflineSetupSheet(
             serviceButtons[a.id] = tab
             servicesBar.addView(tab, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         }
-        add(servicesBar, if (mode == Mode.JOIN && offer == null) 10 else 0)
+        add(servicesBar, if (mode == Mode.JOIN) 10 else 0)
         add(address, 10)
-        add(httpCard, 10)
         add(account.view, 10)
         add(password.view, 10)
         add(folderBar, 10)
@@ -357,7 +317,7 @@ internal class OfflineSetupSheet(
         if (mode != Mode.EDIT) add(setupNote, 8)
         add(resultView, 8)
 
-        pasted.edit.doAfterTextChanged { if (!filling) paste(it?.toString().orEmpty()) }
+        codeField.edit.doAfterTextChanged { if (!filling) readCode(it?.toString().orEmpty()) }
         // 粘贴整段网址时把端口拆过去，手打时等离开这一栏再拆
         server.edit.doAfterTextChanged { e ->
             if (filling || e == null) return@doAfterTextChanged
@@ -370,7 +330,7 @@ internal class OfflineSetupSheet(
         server.setOnFocusChange { on ->
             if (on) return@setOnFocusChange
             splitPort()
-            draft.problem(hasPassword = true, beforeFinding = true)?.takeIf { it.first == OfflineDraft.Field.SERVER && draft.server.isNotBlank() }?.let(::showProblem)
+            draft.problem(hasPassword = true)?.takeIf { it.first == OfflineDraft.Field.SERVER && draft.server.isNotBlank() }?.let(::showProblem)
         }
         port.edit.doAfterTextChanged { e ->
             if (filling || e == null) return@doAfterTextChanged
@@ -392,13 +352,10 @@ internal class OfflineSetupSheet(
             password.error = null
             say("")
         }
-        httpSwitch.setOnCheckedChangeListener { _, on ->
-            if (filling) return@setOnCheckedChangeListener
-            draft = draft.copy(allowsHttp = on)
-            say("")
-        }
         help.setOnClickListener {
+            if (!NetworkAccess.requireOnline(ctx)) return@setOnClickListener
             val url = adapters.firstOrNull { it.id == draft.service }?.passwordHelp.orEmpty()
+            if (!url.startsWith("https://")) return@setOnClickListener
             try {
                 fragment.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
             } catch (_: ActivityNotFoundException) {
@@ -435,14 +392,14 @@ internal class OfflineSetupSheet(
         say("")
     }
 
-    private fun paste(text: String) {
+    private fun readCode(text: String) {
         val a = SuzuOffline.actions(app)
         invite = if (text.isBlank()) null else a?.core?.parseInvite(text)
-        pasted.error = if (text.isNotBlank() && invite == null) ctx.getString(R.string.suzu_webdav_paste_bad) else null
+        codeField.error = if (text.isNotBlank() && invite == null) ctx.getString(R.string.suzu_webdav_paste_bad) else null
         invite?.takeIf { it.address.isNotEmpty() }?.let { v ->
             val service = v.service.takeIf { id -> adapters.any { it.id == id } } ?: draft.service
             val next = draft.copy(service = service, account = v.account).at(v.address)
-            draft = if (next.address == draft.address) next else next.copy(allowsHttp = false) // 每台设备各自确认
+            draft = next
             checked = draft.address
             clear()
         }
@@ -461,27 +418,22 @@ internal class OfflineSetupSheet(
             if (f.edit.text?.toString() != v) f.edit.setText(v)
         }
         filling = false
-        pasted.helper = ctx.getString(R.string.suzu_webdav_paste_help)
+        codeField.helper = ctx.getString(R.string.suzu_webdav_paste_help)
         port.setPlaceholder(ctx.getString(R.string.suzu_webdav_port_default))
         details()
     }
 
     private fun details() {
         val ready = mode != Mode.JOIN || invite != null
-        for (i in 0 until form.childCount) form.getChildAt(i).takeIf { it !== pasted.view && it !== resultView }?.isVisible = ready
+        for (i in 0 until form.childCount) form.getChildAt(i).takeIf { it !== codeField.view && it !== resultView }?.isVisible = ready
         servicesBar.isVisible = ready && adapters.size > 1 // 只有一种时不用选
         val adapter = adapters.firstOrNull { it.id == draft.service }
         // 地址固定的服务不必显示
         address.isVisible = ready && (preset.isEmpty() || draft.address != preset)
-        httpCard.isVisible = ready && draft.offersHttp
-        filling = true
-        httpSwitch.isChecked = draft.allowsHttp
-        filling = false
         val root = draft.remote.root?.let { u -> runCatching { Uri.decode(u.toString()) }.getOrNull() }
         folderBar.isVisible = ready && root != null
         folderText.text = root.orEmpty()
-        val isHttpUrl = root?.startsWith("http://", ignoreCase = true) == true
-        folderDot.background = rounded(if (isHttpUrl) 0xFFF59E0B.toInt() else 0xFF34D399.toInt(), 99)
+        folderDot.background = rounded(0xFF34D399.toInt(), 99)
         help.isVisible = ready && !adapter?.passwordHelp.isNullOrEmpty()
         password.setLabel(ctx.getString(if (help.isVisible) R.string.suzu_webdav_app_password else R.string.suzu_webdav_password))
         hint()
@@ -502,7 +454,6 @@ internal class OfflineSetupSheet(
             OfflineDraft.Field.PORT -> port.error = text
             OfflineDraft.Field.ACCOUNT -> account.error = text
             OfflineDraft.Field.PASSWORD -> password.error = text
-            OfflineDraft.Field.HTTP -> say(text, bad = true)
         }
     }
 
@@ -523,9 +474,8 @@ internal class OfflineSetupSheet(
     }
 
     private fun setWorking(on: Boolean) {
-        listOf(pasted, server, port, account, password).forEach { it.isEnabled = !on }
+        listOf(codeField, server, port, account, password).forEach { it.isEnabled = !on }
         serviceButtons.values.forEach { it.isEnabled = !on }
-        httpSwitch.isEnabled = !on
         test.isEnabled = !on
         confirm.isEnabled = !on
     }
@@ -537,7 +487,7 @@ internal class OfflineSetupSheet(
         if (job?.isActive == true) return
         splitPort()
         clear()
-        draft.problem(hasPassword, beforeFinding = true)?.let { return showProblem(it) }
+        draft.problem(hasPassword)?.let { return showProblem(it) }
         section.withLocalNetwork(draft.remote) { begin(testing, evenIfFound) }
     }
 

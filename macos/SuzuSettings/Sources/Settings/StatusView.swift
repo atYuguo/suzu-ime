@@ -1,24 +1,70 @@
 import AppKit
 import SwiftUI
 
+/// A single in-process view of device-local switches. Every transport reads the
+/// persisted policy independently, including the input-method process.
+@MainActor
+final class NetworkPermissions: ObservableObject {
+    static let shared = NetworkPermissions()
+    @Published private(set) var policy = NetworkAccess.current
+
+    func binding(_ key: WritableKeyPath<NetworkAccess, Bool>) -> Binding<Bool> {
+        Binding(get: { self.policy[keyPath: key] }, set: { enabled in
+            var next = NetworkAccess.current
+            next[keyPath: key] = enabled
+            do {
+                try next.save()
+                self.policy = next
+            } catch {
+                self.policy = NetworkAccess.current
+                AppToast.shared.show(String(localized: "无法保存联网权限，设置未更改。"), .error)
+            }
+        })
+    }
+}
+
+struct SyncPermissionsSection: View {
+    @ObservedObject private var access = NetworkPermissions.shared
+
+    var body: some View {
+        Section {
+            Toggle("允许蓝牙设备同步", isOn: access.binding(\.bluetooth))
+            Toggle("允许 WebDAV 同步", isOn: access.binding(\.webDAV))
+        } header: {
+            Text("同步权限")
+        } footer: {
+            Text("两项权限彼此独立，不受外网开关影响。打开蓝牙同步后，同步页面会发现附近设备。WebDAV 仅通过 HTTPS 传输端到端加密的同步数据。启用后会沿用已有配对、服务器和自动同步设置。")
+        }
+    }
+}
+
 // MARK: - 高级与诊断
 
 struct StatusView: View {
     @ObservedObject var store: SettingsStore
+    @ObservedObject private var access = NetworkPermissions.shared
     @ObservedObject var models: ModelStore
     @ObservedObject var pleroma: PleromaStore
 
     var body: some View {
         VStack(spacing: 0) {
             SettingsForm {
-                NetworkRoutesSection()
+                Section {
+                    Toggle("允许外网访问", isOn: access.binding(\.internet))
+                } header: {
+                    Text("联网权限")
+                } footer: {
+                    Text("允许只读检查更新、探测线路和下载资源，并允许打开外部网页。应用更新只从 GitHub 的 atYuguo/suzu-ime 获取。关闭后，模型可经单次确认下载。")
+                }
+                SyncPermissionsSection()
+                if access.policy.internet { NetworkRoutesSection() }
 
                 Section("运行环境") {
                     LabeledContent("用户数据目录") {
                         Text(store.statusInfo.userDataDir.path)
                             .font(.pageCaption.monospaced())
                             .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
+                            .textSelection(.disabled)
                     }
                     LabeledContent("推理模式") {
                         let status = InferenceStatus(store: models, pleroma: pleroma)
@@ -100,7 +146,7 @@ struct StatusView: View {
                     pleroma.refresh()
                 }
                 Spacer()
-                Button("同步用户数据") { store.triggerSyncFromStatus() }
+                Button("在本机备份用户数据") { store.triggerSyncFromStatus() }
             }
             .settingsColumn()
             .padding(.vertical, 12)
@@ -173,7 +219,7 @@ private struct NetworkRoutesSection: View {
                 }
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("资源与更新线路")
+                    Text("资源下载线路")
                     if snap.config.resourceRoute == .auto, snap.lastProbedAt != nil {
                         Text("当前使用：\(snap.effectiveResourceEndpoint.displayName)")
                             .font(.pageCaption)

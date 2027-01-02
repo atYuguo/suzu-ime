@@ -1,7 +1,7 @@
 namespace SuzuSettings.Models;
 
 /// <summary>
-/// 设置程序的诊断日志 %LOCALAPPDATA%\Suzu\logs\settings-diagnostics.log：慢请求、失败请求和界面卡顿。
+/// 设置程序的诊断日志 %LOCALAPPDATA%\Suzu\logs\settings-diagnostics.log：仅保留慢请求和失败请求的状态。
 /// 超过上限时把当前文件改名为 .old 再重写，最多留两份。写不进去不影响界面。
 /// </summary>
 public static class DiagnosticsLog
@@ -20,6 +20,7 @@ public static class DiagnosticsLog
 
     public static void Write(string kind, string message)
     {
+        if (kind is not ("slow" or "fail")) return;
         string path = PathOverride ?? PathOnDisk;
         try
         {

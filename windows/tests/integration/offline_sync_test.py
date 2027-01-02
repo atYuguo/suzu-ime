@@ -4,7 +4,7 @@
 测试目录里要有 SuzuServer.exe、rime_llm.dll，以及 settings\\ 下用 -p:SuzuEnableTestCli=true 发布的设置程序和 SuzuControl.dll。
 只连 127.0.0.1，不碰真实的用户目录和凭据管理器。
 """
-import base64, ctypes, http.server, json, os, pathlib, shutil, subprocess, sys, threading, urllib.parse, uuid
+import base64, ctypes, http.server, json, os, pathlib, shutil, ssl, subprocess, sys, threading, urllib.parse, uuid
 from xml.sax.saxutils import escape
 
 stage, work = (pathlib.Path(p).resolve() for p in sys.argv[1:3])
@@ -151,11 +151,27 @@ def main():
                        "rime_ice.dict.yaml": "---\nname: rime_ice\nversion: '1.0'\nsort: by_weight\n...\n行\txing\t300\n星\txing\t100\n"}.items():
         (shared / name).write_text(text, "utf-8", newline="\n")
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Dav)
+    cert, key = work / "server.crt", work / "server.key"
+    openssl = shutil.which("openssl") or pathlib.Path(os.environ["ProgramFiles"]) / "Git/usr/bin/openssl.exe"
+    subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key,
+                    "-out", cert, "-days", "1", "-subj", "/CN=127.0.0.1"], check=True)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    key.unlink()
+    os.environ["SUZU_TEST_DAV_CERT"] = base64.b64encode(ssl.PEM_cert_to_DER_cert(cert.read_text("ascii"))).decode("ascii")
+    cert.unlink()
+    server.socket = context.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    url = f"http://127.0.0.1:{server.server_port}/dav/"
+    url = f"https://127.0.0.1:{server.server_port}/dav/"
     devices = []
     try:
         a, b = (devices.append(Device(n, shared)) or devices[-1] for n in ("a 甲", "b"))
+        check(a.ask("create", url)["Problem"] is not None, "默认禁止 WebDAV")
+        for device in devices:
+            state = device.root / "state"
+            state.mkdir(exist_ok=True)
+            (state / "allow-webdav.v1").write_bytes(b"1")
+        check(a.ask("create", url.replace("https:", "http:"))["Problem"] is not None, "拒绝明文 HTTP")
         check(a.ask("create", url, password="bad")["Problem"] == "账号或密码不对" and not a.ask("state")["joined"], "密码不对时不开启")
         a.map("ceshi", "甲的映射")
         r = a.ask("create", url)

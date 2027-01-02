@@ -5,6 +5,8 @@
 
 package com.osfans.trime.suzu.sync.webdav
 
+import com.osfans.trime.suzu.NetworkAccess
+
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -52,18 +54,20 @@ internal object OfflineAutoSync {
 
     /** 每次上屏都会调用，只记一个标记 */
     fun onCommitted() {
+        if (!NetworkAccess.webdav) return
         dirty = true
         lastCommit = SystemClock.elapsedRealtime()
     }
 
     fun onScreenOff(ctx: Context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || !dirty) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || !NetworkAccess.webdav || !dirty) return
         val app = ctx.applicationContext
         worker.execute { schedule(app) }
     }
 
     @RequiresApi(Build.VERSION_CODES.M)
     private fun schedule(app: Context) {
+        if (!NetworkAccess.webdav) return
         val files = OfflineFiles(app)
         if (busy || RemoteService.load(files) == null) return // 正在做时重新登记会把它取消
         val delay = OfflineAuto.load(files).delay(System.currentTimeMillis()) ?: return
@@ -86,6 +90,7 @@ internal object OfflineAutoSync {
     @RequiresApi(Build.VERSION_CODES.M)
     fun run(ctx: Context) {
         val app = ctx.applicationContext
+        if (!NetworkAccess.webdav) return
         val power = app.getSystemService(PowerManager::class.java)
         if (power.isInteractive && SystemClock.elapsedRealtime() - lastCommit < TYPING_MS) return // 下次熄屏再登记
         val actions = SuzuOffline.actions(app) ?: return
@@ -156,7 +161,7 @@ internal object OfflineAutoSync {
 /** 由系统在有网络时启动 */
 class OfflineJobService : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || !NetworkAccess.webdav) return false
         thread(name = "suzu-webdav-job") {
             OfflineAutoSync.run(this)
             jobFinished(params, false)
@@ -166,6 +171,6 @@ class OfflineJobService : JobService() {
 
     override fun onStopJob(params: JobParameters): Boolean {
         OfflineAutoSync.stop()
-        return true
+        return NetworkAccess.webdav
     }
 }

@@ -54,7 +54,7 @@ extension OfflineActions {
     }
 
     func background(limit: TimeInterval = 300) -> Background {
-        guard let lock = OfflineLock(userDataDir) else { return .skipped }
+        guard NetworkAccess.current.webDAV, let lock = OfflineLock(userDataDir) else { return .skipped }
         return withExtendedLifetime(lock) {
             OfflineLock.stopAsking(userDataDir)
             let before = OfflineAuto.load(from: userDataDir)

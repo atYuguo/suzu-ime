@@ -5,6 +5,8 @@
 
 package com.osfans.trime.suzu.sync
 
+import com.osfans.trime.suzu.NetworkAccess
+
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
@@ -65,11 +67,20 @@ internal class SyncBluetooth(
     private val incoming = HashMap<String, Incoming>()
     private val mtus = HashMap<String, Int>()
     private val retryAt = HashMap<String, Long>()
+    @Volatile private var revoked = false
+    private val allowed get() = !revoked && NetworkAccess.bluetooth
+
+    fun revoke() {
+        revoked = true
+        post { finish() }
+    }
+
     private var stopping = false
     private var finished = false
 
     fun start() =
         post {
+            if (!allowed) return@post finish()
             context.registerReceiver(
                 adapterState,
                 IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
@@ -93,6 +104,7 @@ internal class SyncBluetooth(
         }
 
     private fun begin() {
+        if (!allowed) return
         val adapter = manager?.adapter ?: return onRadio(Radio.UNSUPPORTED)
         if (!adapter.isEnabled) return onRadio(Radio.DISABLED)
         onRadio(Radio.STARTING)
@@ -170,6 +182,7 @@ internal class SyncBluetooth(
             central: Boolean,
             mtu: Int,
         ): Boolean {
+            if (!allowed) return false
             val l = native.openLink(central, (mtu - 3).coerceIn(MIN_PACKET, MAX_PACKET), this) ?: return false
             link = l
             l.start()
@@ -177,6 +190,7 @@ internal class SyncBluetooth(
         }
 
         override fun send(packet: ByteArray): Int {
+            if (!allowed) return -1
             if (sending) return 0
             sending = true
             if (runCatching { write(packet) }.getOrDefault(false)) return 1
@@ -191,7 +205,7 @@ internal class SyncBluetooth(
         }
 
         fun receive(packet: ByteArray) {
-            link?.packet(packet)
+            if (allowed) link?.packet(packet)
         }
 
         override fun closed(reason: Int) {
@@ -219,6 +233,7 @@ internal class SyncBluetooth(
     // ---- 中心：扫描并连接 Mac 和别的手机
 
     private fun scan(mode: Int) {
+        if (!allowed) return
         if (stopping || finished) return
         stopScan()
         val s = manager?.adapter?.bluetoothLeScanner ?: return
@@ -250,6 +265,7 @@ internal class SyncBluetooth(
         }
 
     private fun found(d: BluetoothDevice) {
+        if (!allowed) return
         if (stopping || finished || d.address in outgoing) return
         if (outgoing.values.any { !it.ready }) return // 一次只连一台
         if (SystemClock.elapsedRealtime() < (retryAt[d.address] ?: 0L)) return
@@ -270,6 +286,7 @@ internal class SyncBluetooth(
         private var disconnecting = false
 
         fun connect() {
+            if (!allowed) return gone()
             gatt =
                 when {
                     Build.VERSION.SDK_INT >= 26 ->
@@ -303,7 +320,7 @@ internal class SyncBluetooth(
                     state: Int,
                 ) = post {
                     if (state == BluetoothProfile.STATE_DISCONNECTED) return@post gone()
-                    if (state != BluetoothProfile.STATE_CONNECTED || disconnecting) return@post
+                    if (!allowed || state != BluetoothProfile.STATE_CONNECTED || disconnecting) return@post
                     if (Build.VERSION.SDK_INT >= 26) {
                         g.setPreferredPhy(BluetoothDevice.PHY_LE_2M_MASK, BluetoothDevice.PHY_LE_2M_MASK, BluetoothDevice.PHY_OPTION_NO_PREFERRED)
                     }
@@ -316,7 +333,7 @@ internal class SyncBluetooth(
                     status: Int,
                 ) = post {
                     if (status == BluetoothGatt.GATT_SUCCESS) mtu = value
-                    if (discovering || disconnecting) return@post // 对方也会发起 MTU 协商，只往下走一次
+                    if (!allowed || discovering || disconnecting) return@post // 对方也会发起 MTU 协商，只往下走一次
                     discovering = true
                     g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
                     if (!g.discoverServices()) fail("discover")
@@ -326,7 +343,7 @@ internal class SyncBluetooth(
                     g: BluetoothGatt,
                     status: Int,
                 ) = post {
-                    if (input != null || disconnecting) return@post
+                    if (!allowed || input != null || disconnecting) return@post
                     val service = g.getService(SERVICE)
                     val out = service?.getCharacteristic(OUTPUT)
                     val cccd = out?.getDescriptor(CCCD)
@@ -340,7 +357,7 @@ internal class SyncBluetooth(
                     d: BluetoothGattDescriptor,
                     status: Int,
                 ) = post {
-                    if (ready || disconnecting) return@post
+                    if (!allowed || ready || disconnecting) return@post
                     if (status != BluetoothGatt.GATT_SUCCESS) return@post fail("subscribe status $status")
                     if (stopping || !open(central = true, mtu = mtu)) return@post fail("open link")
                     ready = true
@@ -376,6 +393,7 @@ internal class SyncBluetooth(
         private val early = ArrayList<ByteArray>()
 
         private fun arrived(value: ByteArray) {
+            if (!allowed) return
             if (ready) receive(value) else early += value
         }
 
@@ -392,6 +410,7 @@ internal class SyncBluetooth(
 
         @Suppress("DEPRECATION")
         override fun write(packet: ByteArray): Boolean {
+            if (!allowed) return false
             val g = gatt ?: return false
             val c = input ?: return false
             val type = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
@@ -428,6 +447,7 @@ internal class SyncBluetooth(
     // ---- 外设：广播，等 Windows 和别的手机来连
 
     private fun startServer(adapter: BluetoothAdapter) {
+        if (!allowed) return
         val adv = adapter.bluetoothLeAdvertiser ?: return // 有的手机不支持广播，仍可以去连 Mac
         val s = manager?.openGattServer(context, serverCallback) ?: return
         val input =
@@ -456,6 +476,7 @@ internal class SyncBluetooth(
 
     // 广播里只放服务 UUID。带名称只能带系统的设备名，会暴露用户起的名字，也放不下
     private fun advertise() {
+        if (!allowed) return
         val adv = advertiser ?: return
         if (stopping) return
         val settings =
@@ -508,7 +529,7 @@ internal class SyncBluetooth(
             ) = post {
                 val on = d.address in incoming
                 val value = if (on) BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE else BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE
-                server?.sendResponse(d, id, BluetoothGatt.GATT_SUCCESS, offset, value.copyOfRange(offset.coerceIn(0, value.size), value.size))
+                if (allowed) server?.sendResponse(d, id, BluetoothGatt.GATT_SUCCESS, offset, value.copyOfRange(offset.coerceIn(0, value.size), value.size))
             }
 
             override fun onDescriptorWriteRequest(
@@ -520,9 +541,9 @@ internal class SyncBluetooth(
                 offset: Int,
                 value: ByteArray?,
             ) = post {
-                val ours = desc.uuid == CCCD && !stopping
+                val ours = allowed && desc.uuid == CCCD && !stopping
                 if (needResponse) {
-                    server?.sendResponse(d, id, if (ours) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_FAILURE, offset, value)
+                    if (allowed) server?.sendResponse(d, id, if (ours) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_FAILURE, offset, value)
                 }
                 if (!ours) return@post
                 incoming[d.address]?.gone()
@@ -540,7 +561,7 @@ internal class SyncBluetooth(
                 offset: Int,
                 value: ByteArray?,
             ) = post {
-                if (needResponse) server?.sendResponse(d, id, BluetoothGatt.GATT_SUCCESS, offset, value)
+                if (allowed && needResponse) server?.sendResponse(d, id, BluetoothGatt.GATT_SUCCESS, offset, value)
                 if (ch.uuid == INPUT && value != null) incoming[d.address]?.receive(value)
             }
 
@@ -554,6 +575,7 @@ internal class SyncBluetooth(
         device: BluetoothDevice,
     ) : Conn(device) {
         fun subscribed() {
+            if (!allowed) return gone()
             val s = server ?: return gone()
             s.connect(device, false) // 服务端也登记这条连接，之后 cancelConnection 才能真正断开
             if (Build.VERSION.SDK_INT >= 26) {
@@ -564,6 +586,7 @@ internal class SyncBluetooth(
 
         @Suppress("DEPRECATION")
         override fun write(packet: ByteArray): Boolean {
+            if (!allowed) return false
             val s = server ?: return false
             val c = output ?: return false
             if (Build.VERSION.SDK_INT >= 33) return s.notifyCharacteristicChanged(device, c, false, packet) == BluetoothStatusCodes.SUCCESS

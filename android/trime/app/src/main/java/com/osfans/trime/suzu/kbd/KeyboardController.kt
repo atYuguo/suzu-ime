@@ -40,7 +40,7 @@ class KeyboardController(
     private var savedAsciiMode: Boolean? = null
 
     fun onStartInput(editor: EditorSpec, restarting: Boolean = false) {
-        if (!restarting) closePanel()
+        closePanel()
         val wantsNumbers = editor.isNumeric
         val forcedAscii = editor.isForcedAscii
         val targetPage = when {
@@ -101,7 +101,6 @@ class KeyboardController(
             }
             is KeyCommand.ReleaseVoice -> forward(command)
             KeyCommand.OpenMenu -> openPanelFromKey(Panel.Switches, command)
-            KeyCommand.OpenClipboard -> openPanelFromKey(Panel.Clipboard(), command)
             is KeyCommand.Char -> {
                 val c = command.char
                 val outgoing = when {
@@ -118,7 +117,6 @@ class KeyboardController(
             is KeyCommand.Commit,
             is KeyCommand.Chord,
             is KeyCommand.Editor,
-            KeyCommand.PasteClipboard,
             KeyCommand.OpenSettings,
             KeyCommand.Hide,
             KeyCommand.InsertDateTime,

@@ -321,8 +321,8 @@ struct SetupGuideView: View {
                 }
             }
             VStack(alignment: .leading, spacing: 12) {
-                FactLine(symbol: "text.cursor", text: String(localized: "只读取光标前的少量文字。"))
-                FactLine(symbol: "lock", text: String(localized: "文字只在本机处理，不会上传。"))
+                FactLine(symbol: "text.cursor", text: String(localized: "读取光标前少量文字，换词还会读取光标后的文字。"))
+                FactLine(symbol: "lock", text: String(localized: "上文仅在本机内存处理，失焦或空闲 29 秒后清除。"))
             }
             if axTrusted == false {
                 VStack(alignment: .leading, spacing: 6) {

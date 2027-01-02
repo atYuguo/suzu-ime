@@ -709,7 +709,7 @@ struct FrontendChecks {
             "tag_name": "android-v0.9.0",
             "name": "Android v0.9.0",
             "body": "Android release",
-            "html_url": "https://github.com/1zumiii/suzu-ime/releases/tag/android-v0.9.0",
+            "html_url": "https://github.com/atYuguo/suzu-ime/releases/tag/android-v0.9.0",
             "draft": false,
             "prerelease": false,
             "assets": [
@@ -720,7 +720,7 @@ struct FrontendChecks {
             "tag_name": "macos-v0.4.0-beta1",
             "name": "macOS Beta",
             "body": "Pre-release",
-            "html_url": "https://github.com/1zumiii/suzu-ime/releases/tag/macos-v0.4.0-beta1",
+            "html_url": "https://github.com/atYuguo/suzu-ime/releases/tag/macos-v0.4.0-beta1",
             "draft": false,
             "prerelease": true,
             "assets": [
@@ -728,18 +728,18 @@ struct FrontendChecks {
             ]
           },
           {
-            "tag_name": "macos-v0.3.0",
+            "tag_name": "Suzu-ime-v0.3.0",
             "name": "Suzu macOS v0.3.0",
             "body": "修复若干问题",
-            "html_url": "https://github.com/1zumiii/suzu-ime/releases/tag/macos-v0.3.0",
+            "html_url": "https://github.com/atYuguo/suzu-ime/releases/tag/Suzu-ime-v0.3.0",
             "draft": false,
             "prerelease": false,
             "assets": [
               {
-                "name": "suzu-macos-0.3.0.pkg",
+                "name": "suzu-macos-v0.3.0.pkg",
                 "size": 12345678,
                 "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-                "browser_download_url": "https://example.com/suzu-macos-0.3.0.pkg"
+                "browser_download_url": "https://github.com/atYuguo/suzu-ime/releases/download/Suzu-ime-v0.3.0/suzu-macos-v0.3.0.pkg"
               }
             ]
           }
@@ -747,26 +747,19 @@ struct FrontendChecks {
         """
         let picked = try AppUpdater.selectLatestMacRelease(from: Data(json.utf8))
         try check(picked?.version == SemanticVersion(major: 0, minor: 3, patch: 0), "Pick latest stable macOS release")
-        try check(picked?.assetName == "suzu-macos-0.3.0.pkg", "Pick macOS pkg asset")
+        try check(picked?.assetName == "suzu-macos-v0.3.0.pkg", "Pick macOS pkg asset")
         try check(picked?.assetSHA256?.count == 64, "Extract sha256 digest")
 
-        // API 限流时的备用路径：从发布页跳转地址取 tag，按版本号拼出安装包地址，哈希读 .sha256 文件
-        let page = URL(string: "https://github.com/1zumiii/suzu-ime/releases/tag/Suzu-ime-v1.9.0")!
-        try check(AppUpdater.tagOfReleaseURL(page) == "Suzu-ime-v1.9.0", "Tag from latest-release redirect")
-        try check(AppUpdater.tagOfReleaseURL(URL(string: "https://github.com/other/repo/releases/tag/v9.0.0")!) == nil,
-                  "Ignore other repositories")
-        try check(AppUpdater.tagOfReleaseURL(URL(string: "https://github.com/1zumiii/suzu-ime/releases")!) == nil,
-                  "Ignore release list page")
-        let hex = String(repeating: "ab", count: 32)
-        try check(AppUpdater.sha256FromChecksumFile("\(hex.uppercased())  suzu-macos-v1.9.0.pkg\n") == hex, "Parse .sha256 file")
-        try check(AppUpdater.sha256FromChecksumFile("not-a-hash  x.pkg") == nil, "Reject malformed .sha256 file")
-        let fb = AppUpdater.fallbackRelease(tag: "Suzu-ime-v1.9.0", pageURL: page, sha256: hex, size: 42)
-        try check(fb?.version == SemanticVersion(major: 1, minor: 9, patch: 0) && fb?.assetName == "suzu-macos-v1.9.0.pkg",
-                  "Fallback release version and asset name")
-        try check(fb?.assetURL.absoluteString == "https://github.com/1zumiii/suzu-ime/releases/download/Suzu-ime-v1.9.0/suzu-macos-v1.9.0.pkg",
-                  "Fallback asset download URL")
-        try check(fb?.assetURL.appendingPathExtension("sha256").lastPathComponent == "suzu-macos-v1.9.0.pkg.sha256",
-                  "Fallback checksum URL")
+        // Reject old update channels, non-hex and missing hashes, and unexpected URLs.
+        for changed in [
+            json.replacingOccurrences(of: "atYuguo", with: "1zumiii"),
+            json.replacingOccurrences(of: "https://github.com/", with: "https://mirror.suzu-ime.com/"),
+            json.replacingOccurrences(of: "sha256:", with: "sha1:"),
+            json.replacingOccurrences(of: "0123456789abcdef", with: "0123456789abcdeg"),
+            json.replacingOccurrences(of: "releases/download/", with: "releases/download/../")
+        ] {
+            try check(try AppUpdater.selectLatestMacRelease(from: Data(changed.utf8)) == nil, "Reject untrusted release")
+        }
 
         // 节流与通知频控：每 6 小时自动检查，应用内持续显示，同版本系统通知 3 天冷却，跳过后静默
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
@@ -794,6 +787,6 @@ struct FrontendChecks {
         st.cachedLatest = picked
         st.save(to: dir)
         let reloaded = UpdateState.load(from: dir)
-        try check(reloaded.skippedVersion == "0.3.0" && reloaded.cachedLatest?.assetName == "suzu-macos-0.3.0.pkg", "Persist update state")
+        try check(reloaded.skippedVersion == "0.3.0" && reloaded.cachedLatest?.assetName == "suzu-macos-v0.3.0.pkg", "Persist update state")
     }
 }

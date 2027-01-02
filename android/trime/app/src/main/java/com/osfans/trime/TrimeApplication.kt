@@ -12,8 +12,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
 import android.os.Build
-import android.os.Process
-import android.util.Log
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
@@ -21,8 +19,6 @@ import androidx.preference.PreferenceManager
 import com.osfans.trime.suzu.migration.LegacyPackageMigration
 import com.osfans.trime.ui.main.studio.StudioPreset
 import com.osfans.trime.daemon.RimeDaemon
-import com.osfans.trime.data.db.ClipboardHelper
-import com.osfans.trime.data.db.CollectionHelper
 import com.osfans.trime.data.prefs.AppPrefs
 import com.osfans.trime.data.theme.ColorManager
 import com.osfans.trime.data.theme.ThemeManager
@@ -129,16 +125,7 @@ class TrimeApplication : Application() {
                     Intent(ctx, LogActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
                         putExtra(LogActivity.FROM_CRASH, true)
-                        // avoid transaction overflow
-                        val truncated =
-                            e.stackTraceToString().let {
-                                if (it.length > MAX_STACKTRACE_SIZE) {
-                                    it.take(MAX_STACKTRACE_SIZE) + "<truncated>"
-                                } else {
-                                    it
-                                }
-                            }
-                        putExtra(LogActivity.CRASH_STACK_TRACE, truncated)
+                        putExtra(LogActivity.CRASH_STACK_TRACE, e.javaClass.name)
                     },
                 )
                 exitProcess(10)
@@ -146,41 +133,7 @@ class TrimeApplication : Application() {
         }
         instance = this
         try {
-            if (BuildConfig.DEBUG) {
-                Timber.plant(
-                    object : Timber.DebugTree() {
-                        override fun createStackElementTag(element: StackTraceElement): String = "${super.createStackElementTag(element)}|${element.fileName}:${element.lineNumber}"
-
-                        override fun log(
-                            priority: Int,
-                            tag: String?,
-                            message: String,
-                            t: Throwable?,
-                        ) {
-                            super.log(
-                                priority,
-                                "[${Thread.currentThread().name}] ${tag?.substringBefore('|')}",
-                                "${tag?.substringAfter('|')}] $message",
-                                t,
-                            )
-                        }
-                    },
-                )
-            } else {
-                Timber.plant(
-                    object : Timber.Tree() {
-                        override fun log(
-                            priority: Int,
-                            tag: String?,
-                            message: String,
-                            t: Throwable?,
-                        ) {
-                            if (priority < Log.INFO) return
-                            Log.println(priority, "[${Thread.currentThread().name}]", message)
-                        }
-                    },
-                )
-            }
+            // Input, host metadata and exception messages must not be forwarded to logcat.
             val sharedPreferences = PreferenceManager.getDefaultSharedPreferences(ctx)
 
             Timber.d("isDirectBootMode=$isDirectBootMode")
@@ -189,15 +142,6 @@ class TrimeApplication : Application() {
             val newInstall = !isDirectBootMode && sharedPreferences.all.isEmpty() && !LegacyPackageMigration.hasLegacyPackage(this)
             val appPrefs = AppPrefs.initDefault(sharedPreferences)
             if (newInstall) runCatching { StudioPreset.applyToNewInstall(this, appPrefs.keyboard) }.onFailure { Timber.w(it, "Cannot apply the default keyboard theme") }
-            // record last pid for crash logs
-            appPrefs.internal.pid.apply {
-                val currentPid = Process.myPid()
-                lastPid = getValue()
-                Timber.d("Last pid is $lastPid. Set it to current pid: $currentPid")
-                setValue(currentPid)
-            }
-            ClipboardHelper.init(ctx)
-            CollectionHelper.init(ctx)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !isDirectBootMode) {
                 AppPrefs.defaultInstance().syncToDeviceEncryptedStorage()
                 ThemeManager.syncToDeviceEncryptedStorage()
@@ -234,13 +178,8 @@ class TrimeApplication : Application() {
 
     companion object {
         private var instance: TrimeApplication? = null
-        private var lastPid: Int? = null
 
         fun getInstance() = instance ?: throw IllegalStateException("Trime application is not created!")
-
-        fun getLastPid() = lastPid
-
-        private const val MAX_STACKTRACE_SIZE = 128000
 
         /**
          * This permission is requested by com.android.shell, makes it possible to start

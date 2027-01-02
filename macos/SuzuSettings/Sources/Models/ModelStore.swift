@@ -197,6 +197,8 @@ final class ModelStore: ObservableObject {
         failed: (@MainActor (ModelStore) -> Void)? = nil
     ) -> Bool {
         guard !isBusy else { return false }
+        guard !downloading || Self.confirmDownload(title) else { return false }
+        let permit = downloading && !NetworkAccess.current.internet ? ReadOnlyHTTP.ModelPermit() : nil
         let next = Operation(title: title, target: target, downloading: downloading)
         operation = next
         progress = 0
@@ -210,10 +212,13 @@ final class ModelStore: ObservableObject {
                 self?.refresh()
             }
             do {
-                try await prepare { [weak self] fraction in
-                    Task { @MainActor in
-                        guard let self, self.operation?.id == next.id else { return }
-                        self.progress = max(self.progress, fraction)
+                defer { permit?.end() }
+                try await ReadOnlyHTTP.$modelPermit.withValue(permit) {
+                    try await prepare { [weak self] fraction in
+                        Task { @MainActor in
+                            guard let self, self.operation?.id == next.id else { return }
+                            self.progress = max(self.progress, fraction)
+                        }
                     }
                 }
                 try Task.checkCancellation()
@@ -228,6 +233,15 @@ final class ModelStore: ObservableObject {
             }
         }
         return true
+    }
+
+    static func confirmDownload(_ title: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = String(localized: "允许联网下载“\(title)”吗？")
+        alert.informativeText = String(localized: "本次将从 Hugging Face、HF-Mirror 或 Suzu 镜像下载并校验所选模型及必要文件。服务方可以看到 IP 地址和所请求的模型。授权仅限本次下载，完成、失败或取消时失效，外网开关保持原状。")
+        alert.addButton(withTitle: String(localized: "取消"))
+        alert.addButton(withTitle: String(localized: "仅允许本次下载"))
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     func cancel() {

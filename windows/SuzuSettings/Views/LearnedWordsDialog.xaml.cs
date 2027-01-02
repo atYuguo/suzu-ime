@@ -7,7 +7,6 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using SuzuSettings.Models;
 using SuzuSettings.ViewModels;
-using Windows.ApplicationModel.DataTransfer;
 using Windows.System;
 using Windows.UI.Core;
 
@@ -198,18 +197,9 @@ public sealed partial class LearnedWordsDialog : ContentDialog
     {
         if (RowOf(e.OriginalSource) is not { } row) return;
         e.Handled = true;
-        var copy = new MenuFlyoutItem { Text = "复制词汇", Icon = new FontIcon { Glyph = "\uE8C8" } };
-        copy.Click += (_, _) =>
-        {
-            var data = new DataPackage();
-            data.SetText(row.Text);
-            Clipboard.SetContent(data);
-        };
         var delete = new MenuFlyoutItem { Text = "删除", Icon = new FontIcon { Glyph = "\uE74D" }, IsEnabled = !_vm.IsBusy };
         delete.Click += async (_, _) => await _vm.RemoveAsync(row);
         var menu = new MenuFlyout();
-        menu.Items.Add(copy);
-        menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(delete);
         if (e.TryGetPosition(List, out Windows.Foundation.Point p)) menu.ShowAt(List, p);
         else if (e.OriginalSource is FrameworkElement at) menu.ShowAt(at);
@@ -226,7 +216,7 @@ public sealed partial class LearnedWordsDialog : ContentDialog
     private void OnClearClick(object sender, RoutedEventArgs e) => ConfirmClear(MoreButton);
 
     private void ConfirmClear(FrameworkElement at) =>
-        Confirm(at, "清空全部已学习词汇？", "学习记录也会一并清空，无法恢复，之后会重新学习。候选映射不受影响。", "清空", _vm.ClearAsync);
+        Confirm(at, "清空动态词库？", "动态短语和相应学习记录将永久删除。基础用户词库、其他学习记录和候选映射不受影响。", "清空", _vm.ClearAsync);
 
     private static void Confirm(FrameworkElement at, string title, string message, string action, Func<Task> run)
     {

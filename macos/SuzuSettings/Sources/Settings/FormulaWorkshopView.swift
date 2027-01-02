@@ -1,6 +1,5 @@
 import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 // MARK: - 主题语义色（与原型图柔和紫/蓝视觉一致，兼顾深浅模式）
 
@@ -1036,9 +1035,9 @@ private struct RuleTypePickerSheet: View {
     }
 }
 
-// MARK: - 拖拽排序积木块（原型图 3、4）
+// MARK: - 排序积木块（原型图 3、4）
 
-private struct DraggableTokenBlock: View {
+private struct FormulaTokenBlock: View {
     let token: FormulaTokenItem
     let onRemove: () -> Void
 
@@ -1074,26 +1073,6 @@ private struct DraggableTokenBlock: View {
         case .var2: return WorkshopPalette.softBlueText
         case .literal: return Color.primary
         }
-    }
-}
-
-private struct TokenDropDelegate: DropDelegate {
-    let target: FormulaTokenItem
-    @Binding var tokens: [FormulaTokenItem]
-    @Binding var dragging: FormulaTokenItem?
-
-    func dropEntered(info: DropInfo) {
-        guard let dragging, dragging.id != target.id,
-              let from = tokens.firstIndex(where: { $0.id == dragging.id }),
-              let to = tokens.firstIndex(where: { $0.id == target.id }) else { return }
-        withAnimation(.easeInOut(duration: 0.15)) {
-            tokens.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
-        }
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        dragging = nil
-        return true
     }
 }
 
@@ -1139,7 +1118,6 @@ private struct RuleEditorSheet: View {
     @State private var litPinyinManual: Bool = false
     @State private var sampleWord: String = ""
     @State private var wordSetBulkText: String = ""
-    @State private var draggingToken: FormulaTokenItem?
     @State private var validation: SettingsBridge.FormulaValidationResult?
 
     init(
@@ -1289,7 +1267,7 @@ private struct RuleEditorSheet: View {
                 }
             }
 
-            // 可拖拽排序的积木画布
+            // 可通过菜单排序的积木画布
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     if draft.tokens.isEmpty {
@@ -1298,21 +1276,15 @@ private struct RuleEditorSheet: View {
                             .foregroundStyle(.tertiary)
                     } else {
                         ForEach(draft.tokens) { tok in
-                            DraggableTokenBlock(token: tok) {
+                            FormulaTokenBlock(token: tok) {
                                 draft.tokens.removeAll { $0.id == tok.id }
                             }
-                            .onDrag {
-                                draggingToken = tok
-                                return NSItemProvider(object: tok.id.uuidString as NSString)
+                            .contextMenu {
+                                if let i = draft.tokens.firstIndex(where: { $0.id == tok.id }) {
+                                    Button("向前移动") { draft.tokens.swapAt(i, i - 1) }.disabled(i == 0)
+                                    Button("向后移动") { draft.tokens.swapAt(i, i + 1) }.disabled(i + 1 == draft.tokens.count)
+                                }
                             }
-                            .onDrop(
-                                of: [UTType.text],
-                                delegate: TokenDropDelegate(
-                                    target: tok,
-                                    tokens: $draft.tokens,
-                                    dragging: $draggingToken
-                                )
-                            )
                         }
                     }
                 }
@@ -1391,7 +1363,7 @@ private struct RuleEditorSheet: View {
                            PinyinHelper.autoPinyin(for: litText).isEmpty))
             }
 
-            Text("A、B 是原词的第一、第二个字，可拖动排序。")
+            Text("A、B 是原词的第一、第二个字，右键点击积木可调整顺序。")
                 .font(.pageCaption)
                 .foregroundStyle(.secondary)
         }

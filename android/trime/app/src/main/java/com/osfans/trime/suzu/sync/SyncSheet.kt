@@ -5,6 +5,8 @@
 
 package com.osfans.trime.suzu.sync
 
+import com.osfans.trime.ui.common.PrivateEditText
+
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
@@ -78,7 +80,7 @@ internal abstract class SyncSheet(
             }
 
         val edit =
-            EditText(ctx).apply {
+            PrivateEditText(ctx).apply {
                 this.inputType = inputType
                 isSingleLine = true
                 background = null

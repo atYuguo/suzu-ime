@@ -5,7 +5,6 @@
 
 package com.osfans.trime.suzu
 
-import com.osfans.trime.suzu.dict.DictCatalog
 import com.osfans.trime.suzu.ai.AiBackends
 import com.osfans.trime.suzu.ai.PleromaCore
 import androidx.annotation.StringRes
@@ -31,8 +30,6 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import timber.log.Timber
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 import java.security.MessageDigest
 import kotlin.coroutines.coroutineContext
 
@@ -164,8 +161,13 @@ object SuzuAssets {
     }
 
     /** 在后台下载或切换已缓存模型，离开页面也继续。重复调用不会重复启动 */
+    fun requestModel(context: Context, model: SuzuModel) {
+        if (isModelCached(model)) start(model, null)
+        else ModelPermit.ask(context, "${model.title} · ${model.sizeMb} MB") { start(model, it) }
+    }
+
     @Synchronized
-    fun start(model: SuzuModel = SuzuModels.default) {
+    private fun start(model: SuzuModel, permit: ModelPermit?) {
         val asset = SuzuAsset.Model
         if (jobs[asset]?.isCompleted == false) return
         // 模型已装时只有换成另一个模型才切换或下载
@@ -175,9 +177,13 @@ object SuzuAssets {
         if (!cached) {
             set(asset, State.Downloading(0, estimatedTotal, model))
         }
-        jobs[asset] = scope.launch {
+        jobs[asset] = scope.launch(permit ?: kotlin.coroutines.EmptyCoroutineContext) {
+            permit?.bind(checkNotNull(coroutineContext[Job]))
             runCatching {
-                if (cached) activateOrDownloadModel(model, estimatedTotal) else downloadModel(model, estimatedTotal)
+                if (cached) activateOrDownloadModel(model, estimatedTotal) else {
+                    checkNotNull(permit)
+                    downloadModel(model, estimatedTotal)
+                }
                 requestDeploy()
             }.onSuccess {
                 set(asset, State.Idle)
@@ -204,6 +210,8 @@ object SuzuAssets {
                 check(!modelInUse(dir)) { appContext.getString(R.string.suzu_pleroma_model_in_use) }
                 dir.deleteRecursively()
             }
+            // A corrupt local cache never grants network access. Ask on the next explicit retry.
+            checkNotNull(coroutineContext[ModelPermit]) { appContext.getString(R.string.suzu_file_checksum_failed) }
             set(SuzuAsset.Model, State.Downloading(0, total, model))
             downloadModel(model, total)
         }
@@ -309,7 +317,7 @@ object SuzuAssets {
 
     @Synchronized
     fun cancel(asset: SuzuAsset) {
-        jobs[asset]?.cancel()
+        NetworkAccess.cancelDownload(jobs[asset])
         set(asset, State.Idle)
     }
 
@@ -401,16 +409,31 @@ object SuzuAssets {
         }
     }
 
-    private suspend fun downloadFrom(url: String, file: RemoteFile, target: File, dictionary: Boolean, progress: (Long) -> Unit) {
+    /** Intentionally bypass all resource mirror retries, including digest-based fallback. */
+    internal suspend fun downloadUpdate(file: RemoteFile, target: File, progress: (Long) -> Unit) =
+        downloadFrom(file.url, file, target, dictionary = false, progress = progress, update = true)
+
+    private suspend fun downloadFrom(
+        url: String,
+        file: RemoteFile,
+        target: File,
+        dictionary: Boolean,
+        progress: (Long) -> Unit,
+        update: Boolean = false,
+    ) {
         val part = File(target.parentFile, target.name + ".part")
         var have = if (part.isFile) part.length() else 0L
-        // 名录里的地址每次跳转都要检查；镜像地址是自己的域名，文件最后照样核对大小与哈希
-        val conn = if (dictionary && url == file.url) DictCatalog.openDownload(url, have) else (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15_000
-            readTimeout = 30_000
-            instanceFollowRedirects = true
-            if (have > 0) setRequestProperty("Range", "bytes=$have-")
+        coroutineContext.ensureActive()
+        val source = when {
+            update -> ReadHttp.Source.UPDATE
+            dictionary -> ReadHttp.Source.DICTIONARY
+            else -> ReadHttp.Source.MODEL
         }
+        val conn = ReadHttp.open(
+            url, source,
+            range = if (have > 0) "bytes=$have-" else null,
+            permit = coroutineContext[ModelPermit],
+        )
         try {
             val code = conn.responseCode
             // 服务器不支持续传，或临时文件已经完整（416）时从头开始
@@ -426,7 +449,7 @@ object SuzuAssets {
                             coroutineContext.ensureActive()
                             val n = input.read(buf)
                             if (n < 0) break
-                            if (dictionary && done + n > file.size) {
+                            if (file.size > 0 && done + n > file.size) {
                                 // 坏的临时文件要删掉，不然下次续传还是同一份坏数据
                                 part.delete()
                                 error(appContext.getString(R.string.suzu_dict_size_mismatch))

@@ -199,9 +199,9 @@ struct Worker {
         for (char ch : name)
             if (!(isalnum((unsigned char)ch) || ch == '_' || ch == '-')) return false;
         std::string dir = opt.rime_dir + "/" + name;
-        if (access((dir + "/base.dict.yaml").c_str(), R_OK) != 0) { log_event("WARN: lexicon dir has no base.dict.yaml: %s", name.c_str()); return false; }
+        if (access((dir + "/base.dict.yaml").c_str(), R_OK) != 0) { log_event("WARN: lexicon dir has no base.dict.yaml"); return false; }
         engine.set_lexicon_dir(dir);
-        log_event("lexicon dir: %s", name.c_str());
+        log_event("lexicon dir set");
         return true;
     }
 

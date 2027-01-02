@@ -5,9 +5,9 @@
 
 package com.osfans.trime.suzu.dict
 
+import com.osfans.trime.ui.common.PrivateEditText
+
 import android.annotation.SuppressLint
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -113,7 +113,7 @@ class LearnedWordsFragment() : Fragment() {
             val r = dp(28).toFloat()
             setBoxCornerRadii(r, r, r, r)
         }
-        search = TextInputEditText(field.context).apply {
+        search = PrivateEditText(field.context).apply {
             isSingleLine = true
             setText(filter.query)
             doAfterTextChanged {
@@ -309,9 +309,6 @@ class LearnedWordsFragment() : Fragment() {
             message = "${meta(word)}\n${getString(R.string.suzu_learned_delete_message)}",
             confirm = SheetButton(getString(R.string.suzu_learned_delete)) { change { removePhrases(word.id) >= 0 } },
             cancel = getString(android.R.string.cancel),
-            extra = SheetButton(getString(android.R.string.copy)) {
-                ContextCompat.getSystemService(ctx, ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(null, word.text))
-            },
             destructive = true,
         ).show()
     }

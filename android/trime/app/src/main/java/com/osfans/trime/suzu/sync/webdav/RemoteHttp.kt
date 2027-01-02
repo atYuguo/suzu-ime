@@ -5,18 +5,16 @@
 
 package com.osfans.trime.suzu.sync.webdav
 
+import com.osfans.trime.suzu.NetworkAccess
+
 import okhttp3.Call
 import okhttp3.CookieJar
 import okhttp3.Credentials
-import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
 import okio.Buffer
 import java.io.IOException
-import java.net.InetAddress
-import java.net.Proxy
-import java.net.UnknownHostException
 import java.security.cert.CertPathValidatorException
 import java.security.cert.CertificateException
 import java.util.concurrent.TimeUnit
@@ -32,8 +30,6 @@ internal class RemoteHttp(
     /** 为 null 时不登录 */
     account: String?,
     password: String = "",
-    /** 用户允许了用 http 连内网 */
-    private val allowsHttp: Boolean,
     private val options: Options = Options(),
 ) {
     class Request(
@@ -60,13 +56,7 @@ internal class RemoteHttp(
         val totalMs: Long = 600_000,
         val fileLimit: Long = 64L shl 20,
         val listLimit: Long = 8L shl 20,
-        /** 为 null 时用系统的代理设置。只用于测试 */
-        val proxy: Proxy? = null,
-        val resolve: (String) -> List<String> = RemoteAddress::resolve,
     )
-
-    /** 名称解析到了内网以外 */
-    private class Strayed : UnknownHostException()
 
     private val login = account?.let { Credentials.basic(it, password, Charsets.UTF_8) }
 
@@ -86,24 +76,7 @@ internal class RemoteHttp(
                 val r = chain.proceed(chain.request())
                 if (r.code == 503 && r.header("Retry-After") == "0") r.newBuilder().removeHeader("Retry-After").build() else r
             }
-            .apply { options.proxy?.let { proxy(it) } }
             .build()
-
-    // 不加密的内网请求：不走代理，名称先查成地址，核对过再连，免得密码明文发到外面
-    private val direct: OkHttpClient =
-        client
-            .newBuilder()
-            .proxy(Proxy.NO_PROXY)
-            .dns(
-                object : Dns {
-                    override fun lookup(hostname: String): List<InetAddress> {
-                        val found = options.resolve(hostname)
-                        if (found.isEmpty()) throw UnknownHostException(hostname)
-                        if (!RemoteAddress.allLocal(found)) throw Strayed()
-                        return found.map { InetAddress.getByName(it) }
-                    }
-                },
-            ).build()
 
     private val lock = Any()
     private var stopped = false
@@ -119,34 +92,22 @@ internal class RemoteHttp(
         }?.cancel()
     }
 
-    fun send(r: Request): Response {
-        var url = RemoteAddress.url(root, r.path, r.directory) ?: return Response(error = "bad_address")
-        var own = true // 还在自己的目录里。离开过就不再带账号，跳回来也不带
-        repeat(MAX_REDIRECTS + 1) {
-            val out = fetch(url, r, own)
-            val to = out.header("Location")
-            if (out.status !in REDIRECTS || to == null) return out
-            val next = redirect(to, url, r.method, out.status, own, root, options.resolve) ?: return Response(error = "untrusted")
-            url = next.first
-            own = next.second
-        }
-        return Response(error = "untrusted")
+    internal fun request(r: Request): okhttp3.Request? {
+        if (!root.isHttps || !allowedMethod(r.method)) return null
+        val url = RemoteAddress.url(root, r.path, r.directory) ?: return null
+        if (!RemoteAddress.isInside(url, root)) return null
+        val q = okhttp3.Request.Builder().url(url).header("User-Agent", "Suzu")
+        for ((k, v) in r.headers) if (k.lowercase() !in RESERVED) q.header(k, v)
+        if (login != null) q.header("Authorization", login)
+        q.method(r.method, if (r.body.isNotEmpty() || r.method == "PUT") r.body.toRequestBody() else null)
+        return q.build()
     }
 
-    private fun fetch(
-        url: HttpUrl,
-        r: Request,
-        own: Boolean,
-    ): Response {
-        val plain = !url.isHttps
-        if (plain && !(allowsHttp && RemoteAddress.mayUseHttp(url.host))) return Response(error = "untrusted")
+    fun send(r: Request): Response {
+        if (!NetworkAccess.webdav) return Response(error = "cancelled")
         val call =
             try {
-                val q = okhttp3.Request.Builder().url(url).header("User-Agent", "Suzu")
-                for ((k, v) in r.headers) if (k.lowercase() !in RESERVED) q.header(k, v)
-                if (own && login != null) q.header("Authorization", login)
-                q.method(r.method, if (r.body.isNotEmpty() || r.method == "PUT") r.body.toRequestBody() else null)
-                (if (plain) direct else client).newCall(q.build())
+                client.newCall(request(r) ?: return Response(error = "untrusted"))
             } catch (_: IllegalArgumentException) {
                 return Response(error = "other")
             }
@@ -155,7 +116,9 @@ internal class RemoteHttp(
             running = call
         }
         try {
+            NetworkAccess.register(call, NetworkAccess.Channel.WEBDAV)
             call.execute().use { res ->
+                if (isRedirect(res.code)) return Response(error = "untrusted")
                 val limit = if (r.method == "GET") options.fileLimit else options.listLimit
                 val body = Buffer()
                 val from = res.body?.source()
@@ -168,46 +131,23 @@ internal class RemoteHttp(
         } catch (e: IOException) {
             return Response(error = if (isCancelled) "cancelled" else nameOf(e))
         } finally {
+            NetworkAccess.release(call)
             synchronized(lock) { running = null }
         }
     }
 
     companion object {
-        private const val MAX_REDIRECTS = 5
-        private val REDIRECTS = setOf(301, 302, 303, 307, 308)
+        private val METHODS = setOf("PROPFIND", "GET", "PUT", "MKCOL", "DELETE")
+        fun isRedirect(code: Int) = code in 300..399
+        fun allowedMethod(method: String) = method in METHODS
         private val RESERVED = setOf("authorization", "cookie", "host", "user-agent")
 
         private fun nameOf(e: IOException): String {
-            if (e is Strayed || e is SSLPeerUnverifiedException) return "untrusted"
+            if (e is SSLPeerUnverifiedException) return "untrusted"
             val certificate = generateSequence<Throwable>(e) { it.cause }.take(8).any { it is CertificateException || it is CertPathValidatorException }
             return if (certificate) "untrusted" else "network"
         }
 
-        /**
-         * 能不能跟着跳转，跳过去还带不带账号。不允许时返回 null。
-         * 离开自己的目录只限 GET；不能从 https 降到 http；用户填的是公网地址时，不能被带到本机或内网去
-         */
-        fun redirect(
-            location: String,
-            from: HttpUrl,
-            method: String,
-            status: Int,
-            own: Boolean,
-            root: HttpUrl,
-            resolve: (String) -> List<String>,
-        ): Pair<HttpUrl, Boolean>? {
-            val next = from.resolve(location) ?: return null
-            if (next.username.isNotEmpty() || next.password.isNotEmpty() || (from.isHttps && !next.isHttps)) return null
-            if (own && RemoteAddress.isInside(next, root)) return if (method == "GET" || status == 307 || status == 308) next to true else null
-
-            fun local(u: HttpUrl): Boolean {
-                if (RemoteAddress.mayUseHttp(u.host)) return true
-                if (RemoteAddress.reach(u.host) != null) return false
-                return resolve(u.host).any { a -> RemoteAddress.reach(a).let { it != null && it != RemoteAddress.Reach.OTHER } }
-            }
-            if (method != "GET" || !(RemoteAddress.sameOrigin(next, root) || !local(next) || local(root))) return null
-            return next to false
-        }
     }
 }
 
@@ -226,10 +166,10 @@ internal object RemoteFinder {
 
     private val QUICK = RemoteHttp.Options(idleMs = 8_000, totalMs = 12_000)
 
-    /** 只写了主机，或没写协议而主机在内网时才需要找。其余的照用户写的来 */
+    /** 只为未指定路径的 HTTPS 服务查找目录。 */
     fun needed(text: String): Boolean {
         val url = RemoteAddress.normalize(text) ?: return false
-        return RemoteAddress.isBare(url) || (!text.contains("://") && RemoteAddress.mayUseHttp(url.host))
+        return RemoteAddress.isBare(url)
     }
 
     /** 要试好几个，所以每个只等一小会儿。started 交出正在用的连接，供界面取消 */
@@ -238,24 +178,16 @@ internal object RemoteFinder {
         options: RemoteHttp.Options = QUICK,
         started: (RemoteHttp) -> Unit = {},
     ): Found {
-        val url = RemoteAddress.normalize(text) ?: return Found.Failed("bad_address")
-        val tries = mutableListOf(url)
-        // 只有 http 能连上时，界面再问用户允不允许
-        if (!text.contains("://") && RemoteAddress.mayUseHttp(url.host)) RemoteAddress.normalize("http://" + text.trim())?.let { tries += it }
+        if (!NetworkAccess.webdav) return Found.Failed("cancelled")
+        val base = RemoteAddress.normalize(text) ?: return Found.Failed("bad_address")
+        val http = RemoteHttp(base, null, options = options)
+        started(http)
         var why = "network"
-        for (base in tries) {
-            val http = RemoteHttp(base, null, allowsHttp = true, options = options)
-            started(http)
-            for (path in if (RemoteAddress.isBare(base)) PLACES else listOf(emptyList())) {
-                val r = http.send(RemoteHttp.Request("PROPFIND", path, directory = true, headers = listOf("Depth" to "0")))
-                if (r.status == 0) {
-                    why = r.error
-                    break
-                }
-                if (r.status == 207 || r.status == 401) RemoteAddress.url(base, path, true)?.let { return Found.Address(it) }
-                why = "bad_address"
-            }
-            if (why == "untrusted" || why == "cancelled") break
+        for (path in if (RemoteAddress.isBare(base)) PLACES else listOf(emptyList())) {
+            val r = http.send(RemoteHttp.Request("PROPFIND", path, directory = true, headers = listOf("Depth" to "0")))
+            if (r.status == 0) return Found.Failed(r.error)
+            if (r.status == 207 || r.status == 401) RemoteAddress.url(base, path, true)?.let { return Found.Address(it) }
+            why = "bad_address"
         }
         return Found.Failed(why)
     }

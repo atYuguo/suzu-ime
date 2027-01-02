@@ -15,10 +15,7 @@ public sealed partial class ModelDownloadService : IModelDownloadService
 
     private static HttpClient CreateHttpClient()
     {
-        var client = new HttpClient
-        {
-            Timeout = TimeSpan.FromMinutes(30),
-        };
+        var client = NetworkPolicy.Client(TimeSpan.FromMinutes(30), DownloadKind.Model);
         client.DefaultRequestHeaders.UserAgent.ParseAdd("SuzuSettings/0.1");
         return client;
     }
@@ -291,6 +288,8 @@ public sealed partial class ModelDownloadService : IModelDownloadService
             throw new InvalidOperationException("模型信息有误，无法下载。");
         }
 
+        using var transfer = new NetworkPolicy.Transfer(cancellationToken, DownloadKind.Model);
+        cancellationToken = transfer.Token;
         string stagingDir = StagingDir;
         CleanupStaleRuns(stagingDir);
         string runDir = ResumeDir(stagingDir, item);

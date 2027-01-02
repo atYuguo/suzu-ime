@@ -14,7 +14,7 @@ namespace SuzuSettings.Views;
 /// <item><see cref="ShowAsync"/> 弹出任何对话框（XAML 里声明的、自定义子类也走这里）。</item>
 /// </list>
 /// WinUI 同一时间只能开一个对话框，两个撞在一起时第二个会抛异常，有时还留下一层看不见的遮罩，
-/// 整个窗口点不动。这里保证同一时间只开一个，并在诊断日志里记下每次开关，PopupGuard 据此巡检。
+/// 整个窗口点不动。这里保证同一时间只开一个，PopupGuard 据此巡检。
 /// </summary>
 public static class AppDialog
 {
@@ -85,22 +85,18 @@ public static class AppDialog
     /// </summary>
     public static async Task<ContentDialogResult> ShowAsync(ContentDialog dialog, bool queue = false)
     {
-        string title = TitleOf(dialog);
         if (queue)
         {
             await Slot.WaitAsync();
         }
         else if (!Slot.Wait(0))
         {
-            DiagnosticsLog.Write("dialog-skip", $"{title}（{TitleOf(Current)} 还开着）");
             return ContentDialogResult.None;
         }
 
         Current = dialog;
         FooterLeftMap.TryGetValue(dialog, out UIElement? footerLeft);
         DialogSheet.ApplyChrome(dialog, footerLeft);
-        long t0 = RequestLog.NowMs;
-        DiagnosticsLog.Write("dialog-open", title);
         var result = ContentDialogResult.None;
         try
         {
@@ -111,7 +107,6 @@ public static class AppDialog
         {
             Current = null;
             Slot.Release();
-            DiagnosticsLog.Write("dialog-close", $"{title} {result} {RequestLog.NowMs - t0} ms");
         }
     }
 

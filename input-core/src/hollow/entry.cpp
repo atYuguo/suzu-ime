@@ -4,6 +4,7 @@
 #include "ai/ctxlink_host.h"
 #include "api/core_internal.h"
 #include "hollow/backend.h"
+#include "hollow/engine.h"
 #include "logic/shared.h"
 #include "platform/ctxlink.h"
 #include "backend/core_state.h"
@@ -63,6 +64,12 @@ RimeSessionStatePtr rime_session_create(RimeCoreState *, SuzuSession * owner) {
     RimeSessionStatePtr ss(new RimeSessionState());   // 会话到激活或按键时再建
     ss->owner = owner;
     return ss;
+}
+
+void rime_session_expire_context(RimeCoreState * st, RimeSessionState * ss) {
+    if (!st || !ss) return;
+    std::lock_guard<std::mutex> lock(st->rime_mu);
+    if (ss->hollow) ss->hollow->expire_context();
 }
 
 void rime_session_destroy(RimeCoreState * st, RimeSessionState * ss) {

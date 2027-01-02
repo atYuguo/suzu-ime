@@ -7,6 +7,7 @@ import os
 final class HostContextReader: Sendable {
     private struct State: Sendable {
         var stopped = false
+        var dormant = false
         var readText = true
         var generation: UInt64
         var fieldIsSecure = false
@@ -50,14 +51,16 @@ final class HostContextReader: Sendable {
     private let timer: any DispatchSourceTimer
     private let privacyChanged: @Sendable () -> Void
     private let fieldFocused: @Sendable () -> Void
+    private let fieldChanged: @Sendable () -> Void
 
     /// fieldFocused：焦点从别处落进了能打字的输入框
     init(session: SessionHandle, pid: pid_t, generation: UInt64, privacyChanged: @escaping @Sendable () -> Void,
-         fieldFocused: @escaping @Sendable () -> Void) {
+         fieldChanged: @escaping @Sendable () -> Void, fieldFocused: @escaping @Sendable () -> Void) {
         self.session = session
         self.pid = pid
         self.privacyChanged = privacyChanged
         self.fieldFocused = fieldFocused
+        self.fieldChanged = fieldChanged
         state = OSAllocatedUnfairLock(initialState: State(generation: generation))
         timer = DispatchSource.makeTimerSource(queue: Self.worker)
         timer.setEventHandler { [weak self] in self?.sample() }
@@ -70,6 +73,28 @@ final class HostContextReader: Sendable {
     var fieldIsSecure: Bool { state.withLock { $0.fieldIsSecure } }
     /// 焦点在能打字的输入框里，密码框不算。应用刚到前台、还没点进输入框时，输入法也会被激活，光标位置也可能有，要看这个
     var fieldIsEditable: Bool { state.withLock { $0.fieldIsEditable } }
+
+    // Keep monitoring the secure-field flag while idle but never request text until
+    // another real input event. A pending AX result cannot cross this boundary.
+    func suspendText() {
+        state.withLock {
+            guard !$0.stopped else { return }
+            $0.dormant = true
+            $0.generation &+= 1
+            $0.host = HostSnapshotState()
+            session.setHostContext(nil, generation: $0.generation)
+        }
+    }
+
+    func resumeText() {
+        let resumed = state.withLock { current in
+            guard current.dormant, !current.stopped else { return false }
+            current.dormant = false
+            current.generation &+= 1
+            return true
+        }
+        if resumed { rereadSoon() }
+    }
 
     func setComposing(_ composing: Bool) {
         state.withLock {
@@ -99,7 +124,7 @@ final class HostContextReader: Sendable {
     /// 插入期间读取线程已采纳新样本（可能已含上屏文字）或焦点变过时不拼接，清空上文等重读
     func appendCommit(_ text: String, since base: CommitBase?) {
         state.withLock { current in
-            guard !current.stopped else { return }
+            guard !current.stopped && !current.dormant else { return }
             let frozen = base.flatMap { $0.generation == current.generation ? $0.published : nil }
             current.generation += 1
             let now = DispatchTime.now().uptimeNanoseconds
@@ -154,7 +179,7 @@ final class HostContextReader: Sendable {
     }
 
     private func sample() {
-        let request = state.withLock { $0 }
+        let request = state.withLock { (stopped: $0.stopped, readText: $0.readText && !$0.dormant, generation: $0.generation) }
         guard !request.stopped else { return }
         if IsSecureEventInputEnabled() {
             privacyChanged()
@@ -167,6 +192,7 @@ final class HostContextReader: Sendable {
             privacyChanged()
             return
         }
+        let changedFocus = !sameFocus && previous != nil
         let editable = focus.editable
         let gained = state.withLock { current in
             guard !current.stopped else { return false }
@@ -176,6 +202,13 @@ final class HostContextReader: Sendable {
         if gained { fieldFocused() }
         let privacyDidChange = state.withLock { current in
             guard !current.stopped, current.generation == request.generation else { return false }
+            if changedFocus {
+                // Publish an explicit boundary even for two fields containing identical text.
+                // Invalidate any commit in flight before accepting the new field.
+                current.generation &+= 1
+                current.host = HostSnapshotState()
+                session.setHostContext(nil, generation: current.generation)
+            }
             let wasSecure = current.fieldIsSecure
             let read: Read?
             switch result {
@@ -199,6 +232,7 @@ final class HostContextReader: Sendable {
             }
             return wasSecure != current.fieldIsSecure
         }
+        if changedFocus { fieldChanged() }
         if privacyDidChange { privacyChanged() }
     }
 
@@ -223,7 +257,7 @@ final class HostContextReader: Sendable {
         } else if let role = attribute(element, kAXRoleAttribute) as? String {
             focus.editable = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role)
         }
-        guard readText, !IsSecureEventInputEnabled() else { return .field(nil) }
+        guard focus.editable, readText, !IsSecureEventInputEnabled() else { return .field(nil) }
         guard let selection = attribute(element, kAXSelectedTextRangeAttribute),
               CFGetTypeID(selection) == AXValueGetTypeID() else { return .field(nil) }
         var range = CFRange()

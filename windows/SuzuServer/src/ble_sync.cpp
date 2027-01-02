@@ -11,6 +11,8 @@
 
 #include "ble_common.h"
 
+#include "network_policy.h"
+
 namespace suzu::win::server {
 
 using namespace ble;
@@ -120,6 +122,7 @@ struct BleSync::Link : std::enable_shared_from_this<Link> {
       const auto self = weak.lock();
       if (!self) return;
       const auto b = e.CharacteristicValue();
+      if (!network_policy::Allowed(network_policy::kBluetooth)) return;
       self->api.sync_link_packet(self->core, b.data(), static_cast<int32_t>(b.Length()));
     });
     const auto r = Await(output.WriteClientCharacteristicConfigurationDescriptorAsync(
@@ -129,6 +132,7 @@ struct BleSync::Link : std::enable_shared_from_this<Link> {
   }
 
   int32_t Send(const uint8_t* data, int32_t size) {
+    if (!network_policy::Allowed(network_policy::kBluetooth)) return -1;
     // 一次交一包。实测同时交多包不会更快
     if (writing.exchange(true)) return 0;
     try {
@@ -292,11 +296,12 @@ void BleSync::Loop() {
   bool was_open = false;
   std::unique_lock<std::mutex> lk(mu_);
   while (true) {
-    const bool open = !quit_ && Now() < active_until_;
+    const bool permitted = !quit_ && network_policy::Allowed(network_policy::kBluetooth);
+    const bool open = permitted && Now() < active_until_;
     lk.unlock();
     if (was_open && !open) on_left_();
     was_open = open;
-    const bool keep = open || (scan && in_use_());
+    const bool keep = permitted && (open || (scan && in_use_()));
     std::string state;
     bool can_advertise = true;
     if (open && (!checked || Now() - checked >= kRadioMs)) {

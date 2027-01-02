@@ -10,7 +10,6 @@
 #include <vector>
 
 #include "logic/ai_backend.h"
-#include "logic/context_carry.h"
 #include "logic/context_text.h"
 #include "logic/formula_variants.h"
 #include "logic/glyph_guard.h"
@@ -53,10 +52,12 @@ struct FilterCache {
     std::optional<std::unordered_map<std::string, double>> scores;
 };
 
+struct SessionState;
+
 struct Shared {
+    const SessionState * active = nullptr;  // 仅在 mu 保护下访问，输入框失焦或销毁前撤销。
     std::recursive_mutex mu;            // 适配层的入口加这把锁：Lua 状态原本也是串行执行的
     PersonalPairs pairs;
-    ContextCarry carry;                 // 刚打过的文字，所有输入框共用
     GlyphGuard glyph;
     WeirdWords weird;
     RuntimeOverrides overrides;
@@ -65,14 +66,9 @@ struct Shared {
     std::optional<FilterCache> filter_cache;
     std::optional<int> cand_cap;        // 核心一次打分的候选上限（发现不够时记下）
     long long infer_n = 0;
-    bool select_stats_on = false;       // 有会话开了选词统计、训练语料或输入事件流
+    bool select_stats_on = false;       // 仅供离线排序回放测试构造特征
     // 当前方案的单字读音库（拼音贴合度、同音判断用）
     std::string reverse_dict;
-    // 候选异常诊断
-    std::vector<std::string> diag_ring = std::vector<std::string>(16);
-    int diag_next = 0;
-    int64_t diag_last = 0;
-    int diag_dumps = 0;
 };
 
 Shared & shared();
@@ -111,7 +107,6 @@ struct SessionState {
     // 上文接入层（ai_rerank_app_ctx）
     bool app_ctx = false;
     bool history_mode = false;
-    bool carry_on = false;   // 眼前的上文太短时接上刚打过的文字
     std::optional<std::string> app_last_prep;
     int64_t app_last_prep_t = 0;
     // 过滤器

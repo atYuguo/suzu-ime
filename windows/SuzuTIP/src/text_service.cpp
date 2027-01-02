@@ -227,7 +227,9 @@ bool RangeHasPasswordInputScope(TfEditCookie ec,
       if (SUCCEEDED(scope->GetInputScopes(&scopes, &count)) &&
           scopes != nullptr) {
         for (UINT i = 0; i < count; ++i) {
-          if (scopes[i] == IS_PASSWORD || scopes[i] == IS_NUMERIC_PASSWORD) {
+          if (scopes[i] == IS_PASSWORD || scopes[i] == IS_NUMERIC_PASSWORD ||
+              scopes[i] == IS_PRIVATE || scopes[i] == IS_NUMERIC_PIN ||
+              scopes[i] == IS_ALPHANUMERIC_PIN || scopes[i] == IS_ALPHANUMERIC_PIN_SET) {
             password = true;
           }
         }
@@ -244,110 +246,8 @@ bool RangeHasPasswordInputScope(TfEditCookie ec,
   return password;
 }
 
-#ifdef SUZU_TIP_DIAG
-// ---- 诊断日志（只在 SUZU_TIP_DIAG 构建里有）。只记键的类别与修饰键状态，不记字母、数字等具体按键。
-const char* DiagKeyClass(WPARAM vk) noexcept {
-  switch (vk) {
-    case VK_SHIFT: return "Shift";
-    case VK_LSHIFT: return "LShift";
-    case VK_RSHIFT: return "RShift";
-    case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL: return "Ctrl";
-    case VK_MENU: case VK_LMENU: case VK_RMENU: return "Alt";
-    case VK_LWIN: case VK_RWIN: return "Win";
-    case VK_CAPITAL: return "Caps";
-    case VK_PROCESSKEY: return "ProcessKey";
-    case VK_PACKET: return "Packet";
-    case VK_SPACE: return "Space";
-    case VK_RETURN: return "Enter";
-    case VK_BACK: return "Back";
-    case VK_ESCAPE: return "Esc";
-    default: break;
-  }
-  if (vk >= 'A' && vk <= 'Z') return "letter";
-  if (vk >= '0' && vk <= '9') return "digit";
-  if (vk >= VK_LEFT && vk <= VK_DOWN) return "arrow";
-  if (vk == VK_HOME || vk == VK_END || vk == VK_PRIOR || vk == VK_NEXT) return "nav";
-  return "other";
-}
-
-bool DiagIsModifierVk(WPARAM vk) noexcept {
-  switch (vk) {
-    case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT: case VK_CONTROL: case VK_LCONTROL:
-    case VK_RCONTROL: case VK_MENU: case VK_LMENU: case VK_RMENU: case VK_LWIN: case VK_RWIN:
-      return true;
-    default:
-      return false;
-  }
-}
-
-// th= 本线程的键盘状态（GetKeyState，TIP 判定用的就是它），as= 物理状态（GetAsyncKeyState）。
-void DiagMods(char* out, size_t n) noexcept {
-  auto th = [](int vk) { return (GetKeyState(vk) & 0x8000) ? 1 : 0; };
-  auto as = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) ? 1 : 0; };
-  std::snprintf(out, n, "th=S%dC%dA%dW%d as=S%dC%dA%dW%d", th(VK_SHIFT), th(VK_CONTROL), th(VK_MENU),
-                th(VK_LWIN) | th(VK_RWIN), as(VK_SHIFT), as(VK_CONTROL), as(VK_MENU),
-                as(VK_LWIN) | as(VK_RWIN));
-}
-
-const char* DiagDisabledReason(ITfContext* context) noexcept {
-  if (context == nullptr) return "null_ctx";
-  if (ReadContextCompartmentFlag(context, GUID_COMPARTMENT_KEYBOARD_DISABLED)) return "kb_disabled";
-  if (ReadContextCompartmentFlag(context, GUID_COMPARTMENT_EMPTYCONTEXT)) return "empty_ctx";
-  return "?";
-}
-
-// 线程级 TSF 状态区（-1 表示读不到）。Suzu 自己不写这些，记下来看宿主或系统有没有改。
-long DiagThreadCompartment(ITfThreadMgr* tm, REFGUID guid) noexcept {
-  if (tm == nullptr) return -1;
-  ITfCompartmentMgr* mgr = nullptr;
-  if (FAILED(tm->QueryInterface(IID_ITfCompartmentMgr, reinterpret_cast<void**>(&mgr))) || mgr == nullptr) {
-    return -1;
-  }
-  long result = -1;
-  ITfCompartment* comp = nullptr;
-  if (SUCCEEDED(mgr->GetCompartment(guid, &comp)) && comp != nullptr) {
-    VARIANT v;
-    VariantInit(&v);
-    if (SUCCEEDED(comp->GetValue(&v)) && v.vt == VT_I4) result = v.lVal;
-    VariantClear(&v);
-    comp->Release();
-  }
-  mgr->Release();
-  return result;
-}
-
-// 一次按键回调的记录：析构时写一行，含回调名、键类别、lParam 标志位、修饰键、消息时间、
-// 提前返回的位置、是否吞键和单按 Shift 的判定状态。
-struct DiagKeyTrace {
-  const char* cb;
-  WPARAM wparam;
-  LPARAM lparam;
-  BOOL* eaten;
-  const KeyFlow* kf;
-  const char** gate;
-  DWORD msg_time;
-  DiagKeyTrace(const char* c, WPARAM w, LPARAM l, BOOL* e, const KeyFlow* k, const char** g) noexcept
-      : cb(c), wparam(w), lparam(l), eaten(e), kf(k), gate(g), msg_time(static_cast<DWORD>(GetMessageTime())) {
-    *gate = "pass";
-  }
-  ~DiagKeyTrace() {
-    char mods[64];
-    DiagMods(mods, sizeof(mods));
-    const unsigned scan = DiagIsModifierVk(wparam) ? static_cast<unsigned>((lparam >> 16) & 0xFF) : 0;
-    SUZU_DIAG("key %-11s %-6s vk=0x%02X scan=0x%02X rep=%u ext=%u prev=%u up=%u %s msgtime=%lu gate=%s eaten=%d sdown=0x%X chord=%d",
-              cb, DiagKeyClass(wparam), DiagIsModifierVk(wparam) ? static_cast<unsigned>(wparam) : 0u, scan,
-              static_cast<unsigned>(lparam & 0xFFFF), static_cast<unsigned>((lparam >> 24) & 1),
-              static_cast<unsigned>((lparam >> 30) & 1), static_cast<unsigned>((lparam >> 31) & 1), mods,
-              static_cast<unsigned long>(msg_time), *gate, (eaten && *eaten) ? 1 : 0, kf->shift_down_vk(),
-              kf->shift_chord() ? 1 : 0);
-  }
-};
-#define SUZU_KEY_TRACE(name) DiagKeyTrace diag_key_trace_(name, wparam, lparam, eaten, &key_flow_, &diag_gate_)
-#define SUZU_DIAG_GATE(g) (diag_gate_ = (g))
-#else
 #define SUZU_KEY_TRACE(name) ((void)0)
 #define SUZU_DIAG_GATE(g) ((void)0)
-#endif
 
 }  // namespace
 
@@ -536,19 +436,6 @@ STDMETHODIMP TextService::ActivateEx(ITfThreadMgr* thread_mgr,
     ipc_client_.SetSecureMode(secure_mode);
     candidate_window_.Attach(thread_mgr, IsCurrentProcessAppContainer());
     key_flow_.SetConsoleHost((flags & TF_TMAE_CONSOLE) != 0);
-#ifdef SUZU_TIP_DIAG
-    {
-      HMODULE self = nullptr;
-      wchar_t tip_path[MAX_PATH]{};
-      if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                             reinterpret_cast<LPCWSTR>(&IsUsableToastAnchor), &self)) {
-        GetModuleFileNameW(self, tip_path, MAX_PATH);
-      }
-      SUZU_DIAG("activate flags=0x%lX console=%d appcontainer=%d tip=%ls build=%s %s",
-                static_cast<unsigned long>(flags), (flags & TF_TMAE_CONSOLE) ? 1 : 0,
-                IsCurrentProcessAppContainer() ? 1 : 0, tip_path, __DATE__, __TIME__);
-    }
-#endif
     if (!AdviseSinks()) {
       Deactivate();
       return E_FAIL;
@@ -588,7 +475,10 @@ STDMETHODIMP TextService::Deactivate() {
     menu_state_uncertain_ = false;
     candidate_window_.Destroy();
     // Drop idle pipe connection on deactivate so inactive hosts don't hold slots.
+    ResetHostTracking();
+    CancelSwap();
     ipc_client_.AdvanceFocusGeneration();
+    ipc_client_.ClearActivation();
     ipc_client_.Disconnect();
     if (thread_mgr_ != nullptr) {
       thread_mgr_->Release();
@@ -710,6 +600,8 @@ STDMETHODIMP TextService::OnSetFocus(BOOL foreground) {
       ResetInputState();
       ipc_client_.AdvanceFocusGeneration();
       ResetHostTracking();
+      focus_info_known_ = false;
+      SetSecureFocus(false);
       // 不等服务回复：断开连接时服务端会销毁会话，失焦不该让宿主多等。
       ipc_client_.ClearActivation();
       ipc_client_.Disconnect();
@@ -949,28 +841,10 @@ bool TextService::SendKeyToServer(ITfContext* context, const KeyStateInput& ks,
   }
 
   protocol::SnapshotResponse snap;
-#ifdef SUZU_TIP_DIAG
-  static thread_local diag::RepeatWatch repeat_watch;
-  if (const unsigned streak = repeat_watch.OnKeyDown(ks.vk)) {
-    SUZU_DIAG("repeat streak=%u (同一个键连续快速按下)", streak);
-  }
-  const ULONGLONG diag_t0 = diag::NowUs();
-#else
   (void)ks;
-#endif
   const int32_t late_ms = key_lag_.Begin(static_cast<uint32_t>(GetMessageTime()), GetTickCount());
   const bool key_ok = ipc_client_.ProcessKey(tk.keycode, tk.modifiers, snap, late_ms);
   const uint32_t took_ms = key_lag_.End(GetTickCount());
-#ifdef SUZU_TIP_DIAG
-  {
-    const ULONGLONG rtt_us = diag::NowUs() - diag_t0;
-    if (!key_ok || rtt_us > 80000) {
-      SUZU_DIAG("key rtt=%llu us ok=%d server_err=%d connected=%d composing=%d (失败则回给应用)",
-                rtt_us, key_ok ? 1 : 0, static_cast<int>(ipc_client_.last_error()),
-                ipc_client_.IsConnected() ? 1 : 0, key_flow_.composing() ? 1 : 0);
-    }
-  }
-#endif
   if (delivered != nullptr) *delivered = key_ok;
   if (!key_ok) {
     // Server unavailable, too slow or rejected the key: the key goes to the
@@ -1101,16 +975,7 @@ bool TextService::HandleKeyUp(ITfContext* context, WPARAM wparam,
   const KeyFlow::ShiftUp action = key_flow_.OnKeyUp(
       ks, static_cast<uint32_t>(GetMessageTime()), GetTickCount64(),
       key_flow_.shift_press_seen() && MouseUsedSinceLastCheck());
-#ifdef SUZU_TIP_DIAG
-  if (action != KeyFlow::ShiftUp::kPass) {
-    SUZU_DIAG("shift-up cb=%s action=%s eaten_before=%d openclose=%ld conv=%ld", is_test ? "test" : "real",
-              action == KeyFlow::ShiftUp::kToggle ? "toggle" : "done(dup/chord)", key_flow_.shift_up_eaten() ? 1 : 0,
-              DiagThreadCompartment(thread_mgr_, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE),
-              DiagThreadCompartment(thread_mgr_, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION));
-  }
-#else
   (void)is_test;
-#endif
   switch (action) {
     case KeyFlow::ShiftUp::kPass:
       return false;
@@ -1183,6 +1048,10 @@ void TextService::SyncMode(bool composing, bool ascii) {
 
 void TextService::SetSecureFocus(bool secure) {
   focus_secure_ = secure;
+  if (secure) {
+    CancelSwap();
+    ipc_client_.ForgetPendingContext();
+  }
   if (auto button = mode_button_) button->SetRestricted(secure);
 }
 
@@ -1502,9 +1371,6 @@ void TextService::ShowModeToast(ITfContext* context, const protocol::SnapshotRes
     if (source[0] != 'n') {
       has_anchor = has_host ? IsUsableToastAnchor(anchor, host) : anchor.bottom > anchor.top;
     }
-#ifdef SUZU_TIP_DIAG
-    const RECT reported = anchor;
-#endif
     if (has_anchor) {
       if (source[0] != 'l') {
         last_valid_anchor_rect_ = anchor;
@@ -1564,10 +1430,12 @@ STDMETHODIMP TextService::OnSetFocus(ITfDocumentMgr* dim_focus,
     focus_info_known_ = false;
     menu_state_uncertain_ = false;
 
+    // Never reuse a document's input session across fields. In particular,
+    // GetTop and the new edit lock can both fail before a replacement arrives.
+    ipc_client_.ClearActivation();
+    ipc_client_.Disconnect();
     if (dim_focus == nullptr) {
       SetSecureFocus(false);
-      ipc_client_.ClearActivation();
-      ipc_client_.Disconnect();
       return S_OK;
     }
 
@@ -1595,6 +1463,7 @@ STDMETHODIMP TextService::OnSetFocus(ITfDocumentMgr* dim_focus,
       if (!secure && read_ok) {
         ipc_client_.SetHostContext(kContextSourceTsf, false, before);
       }
+      WipeText(before);
       if (!secure && snap.ascii_mode && ipc_client_.english_focus_hint()) {
         StartHintTimer();
       }
@@ -1876,6 +1745,7 @@ void TextService::ReadContextBeforeCursorInEditSession(
     if (SUCCEEDED(before->GetText(ec, 0, buf, kContextReadChars, &got)) && got > 0) {
       transport::WideToUtf8(std::wstring_view(buf, got).substr(buf[0] >= 0xDC00 && buf[0] <= 0xDFFF ? 1 : 0), out_utf8);  // 起点切在代理对中间时丢掉孤立的后半，否则整段转换失败
     }
+    SecureZeroMemory(buf, sizeof(buf));
     before->Release();
   }
   sel.range->Release();
@@ -1915,12 +1785,14 @@ void TextService::PushHostContext(ITfContext* context) {
   std::string before;
   bool secure = focus_secure_;
   if (!ReadFocusInfo(context, before, secure)) {
+    ipc_client_.SetHostContext(0, focus_secure_ || IsWin32PasswordFocus(), {});
     return;
   }
   SetSecureFocus(secure);
   // Push host context OUTSIDE the TSF edit lock.
   ipc_client_.SetHostContext(secure ? 0 : kContextSourceTsf, secure,
-                             secure ? std::string() : before);
+                             before);
+  WipeText(before);
 }
 
 void TextService::KeepUnfinishedInput(ITfContext* context) {
@@ -2032,6 +1904,7 @@ bool ReadCaretWindow(TfEditCookie ec, ITfContext* context, std::wstring& before,
   }
   BOOL empty = FALSE;
   const bool ok = SUCCEEDED(sel.range->IsEmpty(ec, &empty)) && empty &&
+                  !RangeHasPasswordInputScope(ec, context, sel.range) &&
                   ReadAroundCaret(ec, sel.range, before, after);
   sel.range->Release();
   return ok;
@@ -2099,7 +1972,8 @@ STDMETHODIMP TextService::OnEndEdit(ITfContext* context,
       if (swap_state_ != SwapState::kIdle) CancelSwap();
       return S_OK;
     }
-    if (focus_secure_ || IsKeyboardDisabled(context)) {
+    if (focus_secure_ || !focus_info_known_ || IsWin32PasswordFocus() || IsKeyboardDisabled(context)) {
+      CancelSwap();
       return S_OK;
     }
     BeginSwap(context, ec_read_only);
@@ -2121,6 +1995,12 @@ void TextService::BeginSwap(ITfContext* context, TfEditCookie ec) {
     return;
   }
   NormalizeWindow(before, after);
+  // Duplicate selection notifications must not refresh this snapshot's lifetime.
+  if (swap_state_ != SwapState::kIdle && swap_before_ == before && swap_after_ == after) {
+    WipeText(before);
+    WipeText(after);
+    return;
+  }
   std::vector<char32_t> all = ToScalars(before);
   const size_t cursor = all.size();
   const std::vector<char32_t> tail = ToScalars(after);
@@ -2140,6 +2020,7 @@ void TextService::BeginSwap(ITfContext* context, TfEditCookie ec) {
   swap_context_ = context;
   swap_context_->AddRef();
   swap_state_ = SwapState::kDebounce;
+  swap_expires_ms_ = GetTickCount64() + 20000;
   swap_due_ms_ = GetTickCount64() + kSwapDebounceMs;
   StartSwapTimer();
 }
@@ -2329,6 +2210,8 @@ void TextService::TrackHostEdit(ITfContext* context,
     } else {
       ipc_client_.SetPendingHostContext(kContextSourceTsf, false, std::move(before));
     }
+  } else {
+    ipc_client_.SetPendingHostContext(0, false, {});
   }
   ScheduleContextFlush();
 }
@@ -2340,7 +2223,7 @@ void TextService::ScheduleContextFlush() noexcept {
   }
   t_ctx_owner = this;
   ctx_timer_ = SetTimer(nullptr, 0, kContextDebounceMs, ContextTimerProc);
-  // 定时器建不起来也不要紧：记下的编辑会在下一次按键前发出。
+  if (!ctx_timer_) ipc_client_.ForgetPendingContext();
 }
 
 void TextService::StopContextTimer() noexcept {
@@ -2357,6 +2240,8 @@ void TextService::OnContextTimer() {
     ipc_client_.FlushPending();
   } catch (...) {
   }
+  // Keep edit counters for retry, never a stale copy of the surrounding text.
+  ipc_client_.ForgetPendingContext();
 }
 
 void TextService::ResetHostTracking() noexcept {
@@ -2539,10 +2424,11 @@ void TextService::CancelSwap() noexcept {
   }
   swap_state_ = SwapState::kIdle;
   StopSwapTimer();
+  for (auto& option : swap_options_) WipeText(option.text);
   swap_options_.clear();
-  swap_scalars_.clear();
-  swap_before_.clear();
-  swap_after_.clear();
+  WipeText(swap_scalars_);
+  WipeText(swap_before_);
+  WipeText(swap_after_);
   swap_cursor_cp_ = 0;
   if (swap_context_ != nullptr) {
     swap_context_->Release();
@@ -2556,6 +2442,7 @@ void TextService::StartSwapTimer() noexcept {
   if (swap_timer_ != 0) return;
   t_swap_owner = this;
   swap_timer_ = SetTimer(nullptr, 0, kSwapTimerMs, SwapTimerProc);
+  if (!swap_timer_) CancelSwap();
 }
 
 void TextService::StopSwapTimer() noexcept {
@@ -2569,6 +2456,11 @@ void TextService::StopSwapTimer() noexcept {
 void TextService::OnSwapTimer() {
   try {
     const ULONGLONG now = GetTickCount64();
+    if (now >= swap_expires_ms_ || focus_secure_ || IsWin32PasswordFocus()) {
+      CancelSwap();
+      return;
+    }
+    if (swap_state_ == SwapState::kShown) return;
     if (swap_state_ == SwapState::kDebounce) {
       if (IsComposingForSwap()) {
         CancelSwap();
@@ -2591,6 +2483,7 @@ void TextService::OnSwapTimer() {
       if (swap_job_ && swap_job_->done.load()) {
         std::vector<SwapOption> options;
         if (swap_job_->ok) options = ParseSwapLines(swap_job_->lines);
+        swap_job_.reset();
         // 范围不能超出请求文字
         const size_t limit = swap_scalars_.size();
         options.erase(std::remove_if(options.begin(), options.end(),
@@ -2671,10 +2564,13 @@ void TextService::ShowSwapOffer() {
   candidate_window_.Update(snap, anchor, true);
   swap_state_ = SwapState::kShown;
   StopSwapTimer();
+  t_swap_owner = this;
+  swap_timer_ = SetTimer(nullptr, 0, 1000, SwapTimerProc);
+  if (!swap_timer_) CancelSwap();
 }
 
 bool TextService::ChooseSwapOffer(ITfContext* context, size_t index) {
-  if (context == nullptr || index >= swap_options_.size()) {
+  if (GetTickCount64() >= swap_expires_ms_ || context == nullptr || index >= swap_options_.size()) {
     CancelSwap();
     return false;
   }
@@ -2709,7 +2605,8 @@ bool TextService::ChooseSwapOffer(ITfContext* context, size_t index) {
     ITfRange* found = nullptr;
     BOOL empty = FALSE;
     std::wstring before, after;
-    if (SUCCEEDED(caret->IsEmpty(ec, &empty)) && empty && ReadAroundCaret(ec, caret, before, after)) {
+    if (!IsWin32PasswordFocus() && !RangeHasPasswordInputScope(ec, context, caret) &&
+        SUCCEEDED(caret->IsEmpty(ec, &empty)) && empty && ReadAroundCaret(ec, caret, before, after)) {
       NormalizeWindow(before, after);
       if (before == want_before && after == want_after) {
         ITfRange* range = RangeAtOffset(ec, caret, off_start);
@@ -3025,7 +2922,7 @@ void TextService::DropCompositionRef() noexcept {
   measured_caret_ = false;
   composition_orphaned_ = false;
   composition_closed_.reset();
-  shown_preedit_.clear();
+  WipeText(shown_preedit_);
   catching_up_ = false;
   StopRefreshTimer();
   if (composition_ != nullptr) {
@@ -3071,6 +2968,11 @@ void TextService::EndCompositionIfAny() {
 
 bool TextService::IsSecureFocus(ITfContext* context) {
   if (focus_secure_) return true;
+  if (IsWin32PasswordFocus()) {
+    SetSecureFocus(true);
+    ipc_client_.SetHostContext(0, true, {});
+    return true;
+  }
   if (!focus_info_known_ && context != nullptr) {
     // 按键回调里允许同步编辑会话，这里补读获得焦点时没读到的字段类型。
     std::string before;
@@ -3078,9 +2980,11 @@ bool TextService::IsSecureFocus(ITfContext* context) {
     if (ReadFocusInfo(context, before, secure)) {
       focus_info_known_ = true;
       SetSecureFocus(secure);
+      if (secure) ipc_client_.SetHostContext(0, true, {});
     } else {
       SetSecureFocus(IsWin32PasswordFocus());
     }
+    WipeText(before);
   }
   return focus_secure_;
 }

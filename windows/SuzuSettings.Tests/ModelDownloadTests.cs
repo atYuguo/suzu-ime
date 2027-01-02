@@ -91,6 +91,7 @@ public class ModelDownloadTests
         }
 
         Task server = ServeAsync();
+        NetworkPolicy.LoopbackModelPort.Value = port;
         try
         {
             Task download = service.DownloadAiModelAsync(model, null, stopDownload.Token);
@@ -113,6 +114,7 @@ public class ModelDownloadTests
         finally
         {
             stopDownload.Cancel();
+            NetworkPolicy.LoopbackModelPort.Value = 0;
             await stopServer.CancelAsync();
             try { await server; }
             catch (OperationCanceledException) { }

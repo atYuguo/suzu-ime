@@ -17,8 +17,8 @@ public sealed class OfflineSetupPanel : StackPanel
 
     // 加入模式卡片
     private readonly DialogSheet.GroupCard _joinCard;
-    private readonly TextBox _pasted = new() { PlaceholderText = "粘贴加入信息或同步码", CornerRadius = new CornerRadius(6) };
-    private readonly TextBlock _pastedNote;
+    private readonly TextBox _inviteText = new() { PlaceholderText = "输入加入信息或同步码", CornerRadius = new CornerRadius(6) };
+    private readonly TextBlock _inviteTextNote;
 
     // 主表单容器（分组 1：服务器连接；分组 2：账号凭证；路径胶囊）
     private readonly StackPanel _server = new() { Spacing = 16 };
@@ -30,15 +30,12 @@ public sealed class OfflineSetupPanel : StackPanel
     private readonly TextBlock _addressLabel;
     private readonly UIElement _placeRow;
     private readonly TextBlock _placeNote;
-    private readonly UIElement _httpRow;
-    private readonly ToggleSwitch _allows = new() { MinWidth = 0, OnContent = "", OffContent = "" };
 
     private readonly DialogSheet.GroupCard _authCard;
     private readonly TextBlock _accountLabel;
     private readonly TextBox _account = new() { CornerRadius = new CornerRadius(6) };
     private readonly TextBlock _passwordLabel;
     private readonly PasswordBox _password = new() { CornerRadius = new CornerRadius(6), PasswordRevealMode = PasswordRevealMode.Peek };
-    private readonly HyperlinkButton _help = new() { Content = "如何获取应用密码", Padding = new Thickness(0), FontSize = 13 };
 
     private readonly Border _wherePill;
     private readonly TextBlock _where;
@@ -53,16 +50,12 @@ public sealed class OfflineSetupPanel : StackPanel
 
     private OfflineSetupKind _kind;
     private OfflineInvite? _invite;
-    private readonly OfflineOffer? _offer;   // 另一台设备经蓝牙发来的，用它时不用粘贴
-    private readonly string _from;
     private string _checked = "";     // 已经找过的地址，免得每次都重新找
     private bool _filling, _working, _cancelled;
     private ContentDialog? _dialog;
 
-    public OfflineSetupPanel(OfflineViewModel vm, OfflineSetupKind kind, ElementTheme theme, OfflineOffer? offer = null, string from = "")
+    public OfflineSetupPanel(OfflineViewModel vm, OfflineSetupKind kind, ElementTheme theme)
     {
-        _offer = offer;
-        _from = from;
         _vm = vm;
         _kind = kind;
         _theme = theme;
@@ -71,11 +64,11 @@ public sealed class OfflineSetupPanel : StackPanel
 
         // 1. 加入信息分组卡（Join 模式显示）
         _joinCard = new DialogSheet.GroupCard(_theme);
-        _pastedNote = Caption("");
+        _inviteTextNote = Caption("");
         var pasteBox = new StackPanel { Spacing = 6, Padding = new Thickness(18, 14, 18, 14) };
         pasteBox.Children.Add(new TextBlock { Text = "加入信息", FontSize = 14, Foreground = Brush("TextFillColorPrimaryBrush") });
-        pasteBox.Children.Add(_pasted);
-        pasteBox.Children.Add(_pastedNote);
+        pasteBox.Children.Add(_inviteText);
+        pasteBox.Children.Add(_inviteTextNote);
         _joinCard.AddRow(pasteBox);
 
         // 2. 服务器连接分组卡
@@ -113,13 +106,6 @@ public sealed class OfflineSetupPanel : StackPanel
         _placeRow = placeStack;
         _connCard.AddRow(_placeRow);
 
-        _httpRow = DialogSheet.Row(
-            "允许不加密的连接",
-            _allows,
-            _theme,
-            description: "同一网络里的人可能看到 WebDAV 密码，词库内容仍是加密的");
-        _connCard.AddRow(_httpRow);
-
         // 3. 账号凭证分组卡
         _authCard = new DialogSheet.GroupCard(_theme);
         _accountLabel = RowLabel("账号");
@@ -128,13 +114,11 @@ public sealed class OfflineSetupPanel : StackPanel
         _passwordLabel = RowLabel("密码");
         var pwStack = new StackPanel { Spacing = 4, Padding = new Thickness(18, 14, 18, 14) };
         pwStack.Children.Add(LabelControlRow(_passwordLabel, _password, ControlWidth, padded: false));
-        _help.HorizontalAlignment = HorizontalAlignment.Right;
-        pwStack.Children.Add(_help);
         _authCard.AddRow(pwStack);
 
         // 4. 路径预览胶囊条
         _where = Caption("");
-        _where.IsTextSelectionEnabled = true;
+        _where.IsTextSelectionEnabled = false;
         _where.FontFamily = new FontFamily("Consolas, Segoe UI Variable Text, Microsoft YaHei UI");
         _where.Foreground = Brush("TextFillColorPrimaryBrush");
         _wherePill = DialogSheet.InfoPill("\uE8B7", _where, _theme);
@@ -169,14 +153,13 @@ public sealed class OfflineSetupPanel : StackPanel
         Children.Add(_notice);
 
         Load();
-        _pasted.TextChanged += (_, _) => Paste();
+        _inviteText.TextChanged += (_, _) => ReadInvite();
         _service.SelectionChanged += (_, _) => PickService();
         _address.TextChanged += (_, _) => AddressChanged();
-        _address.LostFocus += (_, _) => FullAddress = FullAddress;   // 连着端口一起粘贴的，分到两格里
+        _address.LostFocus += (_, _) => FullAddress = FullAddress;   // 连着端口一起输入的，分到两格里
         _port.TextChanged += (_, _) => AddressChanged();
         _port.BeforeTextChanging += (_, e) => e.Cancel = !e.NewText.All(char.IsAsciiDigit);
         _account.TextChanged += (_, _) => Refresh();
-        _allows.Toggled += (_, _) => Refresh();
         _test.Click += (_, _) => _ = SubmitAsync(testing: true);
         Say();
         Refresh();
@@ -187,7 +170,6 @@ public sealed class OfflineSetupPanel : StackPanel
 
     public string Title => _kind switch
     {
-        OfflineSetupKind.Join when _offer != null => $"使用“{_from}”的 WebDAV 同步",
         OfflineSetupKind.Join => "加入 WebDAV 同步",
         OfflineSetupKind.Edit => "配置 WebDAV 同步",
         _ => "开启 WebDAV 同步",
@@ -195,7 +177,7 @@ public sealed class OfflineSetupPanel : StackPanel
 
     private string Subtitle => _kind switch
     {
-        OfflineSetupKind.Join when _offer == null => "粘贴另一台设备的加入信息或同步码",
+        OfflineSetupKind.Join => "输入另一台设备的加入信息或同步码",
         _ => "词库与词频将加密后存入你的网盘",
     };
 
@@ -275,7 +257,7 @@ public sealed class OfflineSetupPanel : StackPanel
         return port.Length > 0 && !RemoteAddress.IsPort(port) ? "端口应为 1～65535" : null;
     }
 
-    private OfflineDraft Draft => new(Adapter?.Id ?? "", FullAddress, _account.Text, _password.Password, _allows.IsOn);
+    private OfflineDraft Draft => new(Adapter?.Id ?? "", FullAddress, _account.Text, _password.Password);
     private bool HasPassword => OfflineActions.HasPassword(Draft, _vm.Service) && !_vm.NeedsPassword;
 
     private void Fill(string service, string address, string? account = null)
@@ -292,16 +274,9 @@ public sealed class OfflineSetupPanel : StackPanel
     private void Load()
     {
         _service.SelectedIndex = RemoteAdapter.All.Count > 0 ? 0 : -1;
-        if (_offer is { } o)
-        {
-            Fill(o.Service, o.Address, o.Account);
-            _password.Password = o.Password;
-            _allows.IsOn = o.AllowsHttp;
-        }
-        else if (_vm.Service is { } s)
+        if (_vm.Service is { } s)
         {
             Fill(s.Service, s.Address, s.Account);
-            _allows.IsOn = s.AllowsHttp;
         }
         else
         {
@@ -309,13 +284,12 @@ public sealed class OfflineSetupPanel : StackPanel
         }
     }
 
-    private void Paste()
+    private void ReadInvite()
     {
-        _invite = OfflineInvite.Parse(_pasted.Text);
+        _invite = OfflineInvite.Parse(_inviteText.Text);
         Say();
         if (_invite is { Address.Length: > 0 } v)
         {
-            if (FullAddress != v.Address) _allows.IsOn = false;   // 每台设备各自确认
             Fill(v.Service, v.Address, v.Account);
         }
         Refresh();
@@ -332,11 +306,11 @@ public sealed class OfflineSetupPanel : StackPanel
 
     private void Refresh()
     {
-        bool join = _kind == OfflineSetupKind.Join && _offer == null, ready = !join || _invite != null;
+        bool join = _kind == OfflineSetupKind.Join, ready = !join || _invite != null;
         Show(_joinCard, join);
-        bool bad = _pasted.Text.Length > 0 && _invite == null;
-        _pastedNote.Text = bad ? "没有认出来，请检查是否复制完整" : "在已开启的设备上点“复制加入信息”";
-        _pastedNote.Foreground = Brush(bad ? "SystemFillColorCautionBrush" : "TextFillColorSecondaryBrush");
+        bool bad = _inviteText.Text.Length > 0 && _invite == null;
+        _inviteTextNote.Text = bad ? "没有认出来，请检查是否输入完整" : "在已开启的设备上点“查看同步码”";
+        _inviteTextNote.Foreground = Brush(bad ? "SystemFillColorCautionBrush" : "TextFillColorSecondaryBrush");
         Show(_server, ready);
         Show(_notice, _kind != OfflineSetupKind.Edit);
 
@@ -346,7 +320,6 @@ public sealed class OfflineSetupPanel : StackPanel
         Show(_placeRow, place);
         Show(_placeNote, place && wrong != null);
         _placeNote.Text = wrong ?? "";
-        Show(_httpRow, d.OffersHttp);
         _connCard.RefreshDividers();
 
         _addressLabel.Text = Adapter?.Field("url")?.Label ?? "地址";
@@ -356,11 +329,8 @@ public sealed class OfflineSetupPanel : StackPanel
         Uri? root = d.Remote.Root;
         Show(_wherePill, root != null);
         _where.Text = root == null ? "" : "同步目录：" + Uri.UnescapeDataString(root.AbsoluteUri);
-        string help = Adapter?.Field("password")?.HelpUrl ?? "";
-        Show(_help, help.Length > 0);
-        if (help.Length > 0) _help.NavigateUri = new Uri(help);
 
-        foreach (Control c in new Control[] { _pasted, _service, _address, _port, _allows, _account, _password }) c.IsEnabled = !_working;
+        foreach (Control c in new Control[] { _inviteText, _service, _address, _port, _account, _password }) c.IsEnabled = !_working;
         _test.IsEnabled = !_working && ready && wrong == null;
         if (_dialog != null) _dialog.IsPrimaryButtonEnabled = !_working && ready && wrong == null;
     }
@@ -404,7 +374,7 @@ public sealed class OfflineSetupPanel : StackPanel
                 if (problem == null) note = "连接正常";
                 return;
             }
-            OfflineSetupResult r = await _vm.SetUpAsync(Draft, _kind, _offer?.Code ?? _invite?.Code ?? "");
+            OfflineSetupResult r = await _vm.SetUpAsync(Draft, _kind, _invite?.Code ?? "");
             problem = r.Problem;
             Found = r.Found;
             close = problem == null;

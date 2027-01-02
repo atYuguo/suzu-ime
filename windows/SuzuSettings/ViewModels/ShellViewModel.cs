@@ -226,7 +226,7 @@ public sealed partial class ShellViewModel : ObservableObject, IFeedbackService,
         NetworkRoutes.Shared.BindDefault();
         RefreshUpdateBadge();
         // 先并发探测各站点与 CDN 线路，各功能共用结果；再静默查更新与词库更新，避免原站不通时傻等
-        _ = RunStartupNetworkChecksAsync();
+        if (NetworkPolicy.Internet) _ = RunStartupNetworkChecksAsync();
         await RefreshStatusAsync();
     }
 

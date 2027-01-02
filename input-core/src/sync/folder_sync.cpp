@@ -267,6 +267,22 @@ Step FolderSync::advance_held(uint64_t run, const Report & report) {
     busy(true);
     try {
         step(report, &v);
+        // out/ 在两次同步之间可能被改写。只授权本机包和旧空间的换码标记。
+        // 搬运层没有密钥，必须对实际发送的同一块内存复核摘要。
+        for (const auto & name : v.upload) {
+            std::string bytes;
+            if (!sync_file_name(name) || !folder::read_file(out(name), &bytes))
+                throw Stop{"无法读取待上传的加密文件"};
+            const auto own = [&](const std::optional<Space> & space) {
+                return space && name == space->own() && authenticated_payload(space->key, space->slot, bytes);
+            };
+            bool ok = own(s_.cur) || own(s_.next);
+            for (const auto & old : s_.old) {
+                if (name == moved_name(old.key.id)) ok = authenticated_payload(old.key, "moved", bytes);
+            }
+            if (!ok) throw Stop{"同步文件未通过端到端加密校验，已阻止上传"};
+            v.sealed.push_back(to_hex(blake2b(bytes, 32)));
+        }
         if (v.done() && v.error.empty() && !v.moved && report.unread.empty()) {
             s_.last_check_ms = now_ms();
             s_.error.clear();

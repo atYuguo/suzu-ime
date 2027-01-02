@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nv_network">Allow downloads and web links</string>
+    <string name="nv_network_summary">Allows read-only catalog, dictionary and model requests, updates from atYuguo/suzu-ime and links opened by you. Bluetooth and WebDAV have separate switches.</string>
+    <string name="nv_network_disabled">Downloads and web links are off in settings.</string>
+    <string name="nv_model_title">Allow this model download?</string>
+    <string name="nv_model_notice">%1$s\n\nThis download needs internet access to Hugging Face or its mirrors and the Suzu resource mirrors. They can see your IP address and which files you request. Only this download is authorized, until it finishes, fails or is cancelled. Your network settings stay unchanged.</string>
+    <string name="nv_model_once">Allow once</string>
+    <string name="nv_webdav">Allow WebDAV sync</string>
+    <string name="nv_webdav_summary">Allows HTTPS connections to your server, independently of downloads. Sync content is end-to-end encrypted. Your server sees your login and traffic metadata. Automatic sync is optional.</string>
+    <string name="nv_bluetooth">Allow Bluetooth sync</string>
+    <string name="nv_bluetooth_summary">While this page is open, nearby devices may see your device name. Sync only with trusted paired devices. This works independently of downloads.</string>
+    <string name="nv_privacy">Privacy</string>
+    <string name="nv_erase">Delete old clipboard history</string>
+    <string name="nv_erase_summary">Remove any history and favorites stored by older versions of this app.</string>
+    <string name="nv_erase_warning">History, pinned items and favorites saved by older versions will be permanently deleted. This leaves the system clipboard untouched.</string>
+    <string name="nv_erase_confirm">Delete permanently</string>
+    <string name="nv_erased">No old history remains.</string>
+    <string name="nv_erase_failed">Some history could not be removed.</string>
+    <string name="nv_export_notice">This unencrypted ZIP may include learned words, recent words, custom mappings and personal settings. Only save it to trusted local storage. Do not share it publicly.</string>
+    <string name="nv_local_file">Choose a file on this device.</string>
+</resources>

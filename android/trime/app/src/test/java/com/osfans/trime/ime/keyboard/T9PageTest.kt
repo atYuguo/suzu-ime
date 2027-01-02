@@ -57,7 +57,7 @@ class T9PageTest : BehaviorSpec({
         Then("九宫格只显示 1 到 9，侧栏和空格保留长按动作") {
             keys.map { it.cornerLabel(chinese) }.joinToString("") shouldBe "123456789"
             find { it.command == KeyCommand.Char('2') }.cornerLabel(KeyState(asciiMode = true)) shouldBe ""
-            find { it.composing == KeyCommand.T9Pick(1) }.long shouldBe KeyCommand.OpenClipboard
+            find { it.composing == KeyCommand.T9Pick(1) }.long shouldBe null
             val space = find { it.slideCursor }
             space.displayLabel(chinese) shouldBe "空格"
             space.long shouldBe KeyCommand.HoldVoice

@@ -47,13 +47,19 @@ std::string wrap(const SpaceKey & space, const std::string & what, const std::st
     return out.size() > kMaxBundle ? std::string() : out;
 }
 
-Opened unwrap(const SpaceKey & space, const std::string & what, const std::string & data, std::string * plain) {
+Opened authenticate(const SpaceKey & space, const std::string & what, const std::string & data, std::string * packed) {
     if (data.size() < kHead || data.compare(0, 7, kMagic, 7) != 0) return Opened::Damaged;
     if (data[7] > kOuter) return Opened::Newer;
     if (data[7] != kOuter || data.size() < kHead + kNonce + kMac || data.size() > kMaxBundle) return Opened::Damaged;
-    std::string packed;
     if (!open(space.key, reinterpret_cast<const uint8_t *>(data.data()) + kHead, data.substr(0, kHead) + space.id + "/" + what,
-              data.substr(kHead + kNonce), &packed)) return Opened::Damaged;
+              data.substr(kHead + kNonce), packed)) return Opened::Damaged;
+    return Opened::Ok;
+}
+
+Opened unwrap(const SpaceKey & space, const std::string & what, const std::string & data, std::string * plain) {
+    std::string packed;
+    const auto status = authenticate(space, what, data, &packed);
+    if (status != Opened::Ok) return status;
     // 能解密，说明内容来自持有同步码的设备，这时才解压
     return unpack(packed, kMaxBundle, plain) ? Opened::Ok : Opened::Damaged;
 }
@@ -73,6 +79,13 @@ bool read_items(const std::string & plain, uint32_t * format, std::map<std::stri
 }
 
 }  // namespace
+
+bool authenticated_payload(const SpaceKey & space, const std::string & what, const std::string & data) {
+    std::string packed;
+    const bool ok = authenticate(space, what, data, &packed) == Opened::Ok;
+    if (!packed.empty()) wipe(packed.data(), packed.size());
+    return ok;
+}
 
 std::string seal_bundle(const SpaceKey & space, const std::string & slot, const Bundle & b, const uint8_t * nonce) {
     std::string plain = u32(kFormat);

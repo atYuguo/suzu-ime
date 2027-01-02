@@ -78,7 +78,6 @@ const SuzuCoreApi *suzu_core_api_load(const char *path, char *error_buf, unsigne
   *(void **)&api->suzu_sync_link_ready = dlsym(lib, "suzu_sync_link_ready");
   *(void **)&api->suzu_sync_link_close = dlsym(lib, "suzu_sync_link_close");
   *(void **)&api->suzu_sync_link_free = dlsym(lib, "suzu_sync_link_free");
-  *(void **)&api->suzu_sync_send_offer = dlsym(lib, "suzu_sync_send_offer");
   *(void **)&api->suzu_sync_accept_offers = dlsym(lib, "suzu_sync_accept_offers");
   *(void **)&api->suzu_sync_offline_create = dlsym(lib, "suzu_sync_offline_create");
   *(void **)&api->suzu_sync_offline_join = dlsym(lib, "suzu_sync_offline_join");

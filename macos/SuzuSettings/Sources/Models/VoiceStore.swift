@@ -40,14 +40,22 @@ final class VoiceStore: ObservableObject {
 
     func download() {
         guard task == nil, !VoiceFiles.isReady(in: userDataDir) else { return refresh() }
+        guard ModelStore.confirmDownload(String(localized: "语音及纠错模型")) else {
+            setEnabled(false)
+            return
+        }
+        let permit = NetworkAccess.current.internet ? nil : ReadOnlyHTTP.ModelPermit()
         state = .downloading(0)
         let user = userDataDir
         task = Task { [weak self] in
             var failure: String?
             do {
-                try await Self.install(in: user) { done in
-                    Task { @MainActor in
-                        if let self, case .downloading(let now) = self.state { self.state = .downloading(max(now, done)) }
+                defer { permit?.end() }
+                try await ReadOnlyHTTP.$modelPermit.withValue(permit) {
+                    try await Self.install(in: user) { done in
+                        Task { @MainActor in
+                            if let self, case .downloading(let now) = self.state { self.state = .downloading(max(now, done)) }
+                        }
                     }
                 }
             } catch {

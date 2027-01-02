@@ -18,7 +18,7 @@ public partial class App : Application
     public App()
     {
         InitializeComponent();
-        // 未处理的 XAML 异常会让进程崩溃，崩溃前先把堆栈记下来。
+        // 仅记录未处理异常的错误码和类型。
         UnhandledException += (_, e) => Models.ErrorLog.Write("Unhandled", e.Exception);
     }
 
@@ -27,6 +27,7 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        Views.EditorFocus.ProtectEditors();
         ApplyAccentPalette();
         // 组合根：服务与视图模型都在这里手工装配，没有 DI 容器。
         var pickers = new WindowPickerService();
@@ -40,10 +41,7 @@ public partial class App : Application
         window.Closed += (_, _) => _window = null;   // 关闭途中又被激活时不再动它
         FlushOnClose(window);
         _window.Activate();
-        // 界面卡住 5 秒时记日志并写转储，见 HangWatchdog。
-        HangWatchdog.Start(window.DispatcherQueue);
         PopupGuard.Start(window);
-        ClickWatch.Start(window, pickers.WindowHandle);
         // 新用户第一次打开设置：装上默认外观（流溢）
         if (s_gallery != null) _ = s_gallery.InstallDefaultThemeIfPendingAsync();
 

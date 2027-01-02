@@ -18,7 +18,7 @@ enum OfflinePreview {
             return OfflineState(o)
         }
         let service = RemoteService(service: "webdav", address: "https://cloud.example.com/dav/", account: "someone@example.com")
-        let home = OfflineStore(preview: state("ok"), service: RemoteService(service: "webdav", address: "http://192.168.1.20:5244/dav/", account: "suzu", allowsHTTP: true))
+        let home = OfflineStore(preview: state("ok"), service: RemoteService(service: "webdav", address: "https://192.168.1.20:5244/dav/", account: "suzu"))
         let states: [(String, OfflineStore)] = [
             ("off", OfflineStore(preview: OfflineState(["joined": false]), service: nil)),
             ("on", OfflineStore(preview: state("ok"), service: service)),
@@ -38,8 +38,6 @@ enum OfflinePreview {
                 try draw(OfflineSetupSheet(store: states[0].1, mode: .join), width: 480, dark, dir.appendingPathComponent("join-\(tail).png"))
                 try draw(OfflineSetupSheet(store: states[1].1, mode: .edit), width: 480, dark, dir.appendingPathComponent("edit-\(tail).png"))
                 try draw(OfflineSetupSheet(store: home, mode: .edit), width: 480, dark, dir.appendingPathComponent("edit-home-\(tail).png"))
-                let offer = OfflineOffer(service: "webdav", address: "http://192.168.1.20:5244/dav/", account: "suzu", password: "password", code: "K7M2Q-9XPTD-4HWRA-B6N3E-Y8CFJ", allows_http: true)
-                try draw(OfflineSetupSheet(store: states[0].1, mode: .offered(.init(from: "书房的 Mac", offer: offer))), width: 480, dark, dir.appendingPathComponent("offered-\(tail).png"))
                 try draw(OfflineCodeSheet(store: states[1].1), width: 440, dark, dir.appendingPathComponent("code-\(tail).png"))
             }
             return 0

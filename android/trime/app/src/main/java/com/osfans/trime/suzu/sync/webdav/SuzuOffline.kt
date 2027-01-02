@@ -5,6 +5,8 @@
 
 package com.osfans.trime.suzu.sync.webdav
 
+import com.osfans.trime.suzu.NetworkAccess
+
 import android.content.Context
 import android.os.Build
 import com.osfans.trime.TrimeApplication
@@ -40,12 +42,7 @@ internal object SuzuOffline {
         val working: OfflineTask? = null,
         val blocked: Blocked? = null,
         val notice: Notice? = null,
-        /** 另一台设备经蓝牙发来的设置，等用户确认 */
-        val offer: OfflineOffer? = null,
     ) {
-        /** 可以把设置发给别的设备 */
-        val canOffer: Boolean get() = state?.joined == true && state.phase != OfflineState.Phase.MOVED && !incomplete
-
         /** 本机没有存服务设置或密码 */
         val incomplete: Boolean get() = state?.phase != OfflineState.Phase.MOVED && (service == null || !hasPassword)
     }
@@ -64,7 +61,7 @@ internal object SuzuOffline {
     /** 同步服务没能启动时返回 null */
     @Synchronized
     fun actions(ctx: Context): OfflineActions? {
-        if (!supported) return null
+        if (!supported || !NetworkAccess.webdav) return null
         made?.let { return it }
         val app = ctx.applicationContext
         val files = OfflineFiles(app)
@@ -136,33 +133,6 @@ internal object SuzuOffline {
 
     /** 界面已经在问了 */
     fun takeBlocked(): Blocked? = _view.value.blocked?.also { _view.update { it.copy(blocked = null) } }
-
-    // ---- 经蓝牙传设置
-
-    fun sendOffer(
-        ctx: Context,
-        peer: String,
-    ) = launch {
-        val (offer, why) = actions(ctx)?.offer() ?: return@launch
-        if (offer == null) return@launch say(ctx.getString(why))
-        if (!SuzuSync.sendOffer(peer, offer)) say(ctx.getString(com.osfans.trime.R.string.suzu_sync_not_nearby))
-    }
-
-    fun receive(
-        ctx: Context,
-        text: String,
-        from: String,
-    ) = launch {
-        val offer = OfflineOffer.parse(text, from)
-        when {
-            offer == null -> say(ctx.getString(com.osfans.trime.R.string.suzu_webdav_offer_bad, from))
-            actions(ctx)?.conflicts(offer) != false -> say(ctx.getString(com.osfans.trime.R.string.suzu_webdav_offer_conflict, from))
-            else -> _view.update { it.copy(offer = offer) }
-        }
-    }
-
-    /** 界面已经在问了，或者离开了页面 */
-    fun takeOffer(): OfflineOffer? = _view.value.offer?.also { _view.update { it.copy(offer = null) } }
 
     private fun say(text: String) = _view.update { it.copy(notice = Notice(++seq, text)) }
 

@@ -5,6 +5,8 @@
 
 package com.osfans.trime.suzu.dict
 
+import com.osfans.trime.suzu.LocalDocuments
+
 import android.content.Context
 import android.os.Bundle
 import androidx.preference.PreferenceViewHolder
@@ -266,7 +268,7 @@ class DictPackFragment : PaddingPreferenceFragment() {
 
     // ---------------------------------------------------------------- 外部词库（ime-151）
 
-    private val pickFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    private val pickFile = registerForActivityResult(LocalDocuments.Open()) { uri ->
         if (uri != null) importPicked(uri)
     }
 

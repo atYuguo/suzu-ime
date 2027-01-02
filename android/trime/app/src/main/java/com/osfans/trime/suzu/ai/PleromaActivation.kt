@@ -5,6 +5,8 @@
 
 package com.osfans.trime.suzu.ai
 
+import com.osfans.trime.suzu.ModelPermit
+
 import android.os.Handler
 import android.os.Looper
 import com.osfans.trime.util.appContext
@@ -26,7 +28,7 @@ class PleromaActivation(
     private val write: (Combination) -> PleromaCore.Result,
     private val reload: () -> Unit,
     /** 开始下载缺失的模型；返回是否开始。onFinish 在下载结束时调用（成功为 true，失败或停止为 false），线程不限 */
-    private val download: (missing: List<PleromaCore.Model>, onFinish: (Boolean) -> Unit) -> Boolean,
+    private val download: (missing: List<PleromaCore.Model>, permit: ModelPermit?, onFinish: (Boolean) -> Unit) -> Boolean,
     /** 切到主线程执行 */
     private val post: (() -> Unit) -> Unit,
 ) {
@@ -90,7 +92,7 @@ class PleromaActivation(
     }
 
     /** 用户确认“下载并使用”。资产已齐时等同 [choose] */
-    fun downloadAndUse(c: Combination, onSettled: (Outcome) -> Unit = {}): Outcome {
+    fun downloadAndUse(c: Combination, permit: ModelPermit? = null, onSettled: (Outcome) -> Unit = {}): Outcome {
         val missing = missingOf(c)
         if (missing.isEmpty()) {
             synchronized(this) { pending = null }
@@ -99,7 +101,7 @@ class PleromaActivation(
         val intent = Intent(c, armed = true, onSettled)
         synchronized(this) { pending = intent }
         if (missing.any { !it.canDownload }) return Outcome.NotStarted
-        val started = download(missing) { ok -> post { finish(intent, ok) } }
+        val started = download(missing, permit) { ok -> post { finish(intent, ok) } }
         return if (started) Outcome.Downloading else Outcome.NotStarted
     }
 
