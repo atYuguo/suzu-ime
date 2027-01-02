@@ -3,6 +3,7 @@
 // 主题里的部件放到画面上：找到挂靠的矩形，算出此刻的样子。
 
 #include <functional>
+#include <utility>
 #include <vector>
 
 #include "suzu/render/scene_theme.h"
@@ -30,6 +31,8 @@ struct Anchors {
 };
 
 // 伸缩之后有多大。没有伸缩时不动
+// 立在外壳左右两侧、挡在候选前面的模型往里占多宽，dp。提示框没有翻页箭头可让，要自己避开
+std::pair<float, float> SidesTaken(const SceneTheme& theme) noexcept;
 void StretchedHalf(const SceneThemeModel& m, const RectF& at, float s, float& half_w, float& half_h) noexcept;
 void SpriteHalf(const SceneThemeSprite& m, const RectF& at, float s, float& half_w, float& half_h) noexcept;
 

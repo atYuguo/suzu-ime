@@ -826,6 +826,18 @@ const DisplayList& RenderSession::BuildNotice(int width, int height, float radiu
   return list_;
 }
 
+const DisplayList& RenderSession::BuildNotice(int width, int height, float radius, const RectF& card, float card_radius) {
+  BuildNotice(width, height, radius, false);
+  DrawCommand c{};
+  c.selected = true;
+  c.layer = RenderLayer::kHighlight;
+  c.rect = card;
+  c.radius = std::min(std::max(0.0f, card_radius), std::min(card.Width(), card.Height()) * 0.5f);
+  list_.cells = {card}, list_.selected = 0, list_.highlight = card;
+  list_.commands.push_back(c);
+  return list_;
+}
+
 std::vector<HitRegion> CollectHitRegions(const DisplayList& list) {
   std::vector<HitRegion> out;
   if (list.panel_w <= 0 || list.panel_h <= 0) return out;

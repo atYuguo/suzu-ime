@@ -169,6 +169,8 @@ class RenderSession {
   // 只有一块底板的列表：“中/英”一类的提示框，文字由平台自己画。as_selected 为 true 时按选中框处理，
   // 供没有整块底板的场景主题使用。尺寸为物理像素
   const DisplayList& BuildNotice(int width, int height, float radius, bool as_selected);
+  // 外壳里再放一张选中样式的候选卡片，供既有整块底板、又有候选卡片的场景主题使用，提示和候选是同一套外观
+  const DisplayList& BuildNotice(int width, int height, float radius, const RectF& card, float card_radius);
 
   const DisplayList& CurrentList() const noexcept { return list_; }
 

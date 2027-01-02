@@ -69,6 +69,8 @@ final class SceneTheme: @unchecked Sendable {
     let template: UInt8?      // 主题指定的排版模板
     let userColors: Bool
     let hasPanel: Bool
+    let hasCards: Bool        // 每个候选各有一张卡片
+    let sides: (left: CGFloat, right: CGFloat)   // 外壳两侧的模型往里占多宽
     let takesText: Bool       // 文字交给场景画，见 CandidateLayout.ink
     let pixel: Bool           // 像素装置：没选中的标记与注释同色，泡到才亮
     let frosted: Bool         // 底板想透出背后模糊过的画面
@@ -86,6 +88,8 @@ final class SceneTheme: @unchecked Sendable {
         template = info.has_template != 0 ? info.template_kind : nil
         userColors = info.user_colors != 0
         hasPanel = info.has_panel != 0
+        hasCards = info.has_cards != 0
+        sides = (CGFloat(info.side_left_pt), CGFloat(info.side_right_pt))
         takesText = info.takes_text != 0
         pixel = info.pixel != 0
         frosted = info.frost > 0

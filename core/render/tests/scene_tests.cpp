@@ -855,6 +855,11 @@ void TestSceneCApi() {
   SuzuRenderList* notice = suzu_render_list_notice(64, 48, 14.0f, 0);
   CHECK(suzu_render_scene_draw(canvas, notice, scene, 2.0f, 0, 0, &image) == 1 && image.width >= 64);
   CHECK(suzu_render_list_notice(0, 48, 14.0f, 0) == nullptr);
+  {
+    suzu::render::RenderSession session;
+    const auto& list = session.BuildNotice(90, 70, 6.0f, suzu::render::RectF{12, 6, 80, 62}, 6.0f);
+    CHECK(list.commands.size() == 2 && !list.commands[0].selected && list.commands[1].selected && list.cells.size() == 1 && list.selected == 0);
+  }
 
   suzu_render_list_destroy(notice);
   suzu_render_list_destroy(list);

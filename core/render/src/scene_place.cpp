@@ -109,6 +109,19 @@ void StretchedHalf(const SceneThemeModel& m, const RectF& at, float s, float& ha
   Fit(m.props.stretch, at, s, half_w, half_h);
 }
 
+std::pair<float, float> SidesTaken(const SceneTheme& theme) noexcept {
+  float left = 0.0f, right = 0.0f;
+  for (const SceneThemeModel& m : theme.models) {
+    if (m.anchor != SceneAnchor::kPanel || m.mesh == nullptr || m.z <= 0.0f || m.props.stretch.x || (m.u > 0.1f && m.u < 0.9f)) continue;
+    float half_w = 0.0f, half_h = 0.0f;
+    MeshHalf(*m.mesh, half_w, half_h);
+    half_w *= m.size * 0.5f * m.squash.x;
+    if (m.u <= 0.1f) left = std::max(left, m.offset_x + half_w);
+    else right = std::max(right, half_w - m.offset_x);
+  }
+  return {left, right};
+}
+
 void SpriteHalf(const SceneThemeSprite& m, const RectF& at, float s, float& half_w, float& half_h) noexcept {
   half_w = static_cast<float>(m.art->width) * m.unit * s * 0.5f, half_h = static_cast<float>(m.art->height) * m.unit * s * 0.5f;
   Fit(m.props.stretch, at, s, half_w, half_h);

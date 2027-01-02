@@ -406,19 +406,29 @@ final class CandidateTypesetter {
     func notice(_ message: String, scale: CGFloat) -> CandidateLayout? {
         let single = message.count == 1
         let font = single ? NSFont.systemFont(ofSize: 15, weight: .semibold) : NSFont.systemFont(ofSize: 13, weight: .medium)
-        let asSelected = style.scene?.hasPanel == false
+        let cards = style.scene.map { $0.hasPanel && $0.hasCards } ?? false   // 外壳里再放一张候选卡片，和候选是同一套外观
+        let asSelected = cards || style.scene?.hasPanel == false
         let color: SuzuRenderRgba = asSelected ? style.config.hl_fg_color : style.config.text_color
         func written(_ color: SuzuRenderRgba) -> NSAttributedString { NSAttributedString(string: message, attributes: [.font: font, .foregroundColor: NSColor(color)]) }
         let string = written(color)
         let m = Self.bounds(string)
-        let size = CGSize(width: single ? 32 : max(32, m.width.rounded(.up) + 22), height: 32)
+        let c = style.config
+        func pad(_ own: Float, _ both: Float) -> CGFloat { CGFloat(own >= 0 ? own : both) }
+        let left = max(pad(c.padding_left_pt, c.padding_x_pt), style.scene?.sides.left ?? 0), right = max(pad(c.padding_right_pt, c.padding_x_pt), style.scene?.sides.right ?? 0)
+        let top = pad(c.padding_top_pt, c.padding_y_pt), bottom = pad(c.padding_bottom_pt, c.padding_y_pt), tall = max(24, CGFloat(c.item_height_pt))
+        let card = CGRect(x: left, y: top, width: single ? max(32, tall) : max(tall, m.width.rounded(.up) + 22), height: tall)
+        let size = cards ? CGSize(width: card.maxX + right, height: card.maxY + bottom) : CGSize(width: single ? 32 : max(32, m.width.rounded(.up) + 22), height: 32)
         let px = CGSize(width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
-        guard let list = suzu_render_list_notice(Int32(px.width), Int32(px.height), Float(Self.noticeRadius * scale),
-                                                 asSelected ? 1 : 0) else { return nil }
+        let corner = Float(scale) * (c.hl_corner_radius_pt >= 0 ? c.hl_corner_radius_pt : c.corner_radius_pt)
+        func edge(_ v: CGFloat) -> Float { Float((v * scale).rounded()) }
+        guard let list = cards ? suzu_render_list_notice_card(Int32(px.width), Int32(px.height), c.corner_radius_pt * Float(scale),
+                                                              .init(left: edge(card.minX), top: edge(card.minY), right: edge(card.maxX), bottom: edge(card.maxY)), corner)
+            : suzu_render_list_notice(Int32(px.width), Int32(px.height), Float(Self.noticeRadius * scale), asSelected ? 1 : 0) else { return nil }
         // 用字形实际轮廓垂直居中；无底板场景把提示当选中卡片画时，文字同步随卡片抬高
         let glyph = CTLineGetBoundsWithOptions(CTLineCreateWithAttributedString(string), .useGlyphPathBounds)
-        let baselineY = glyph.height > 0 ? size.height / 2 + glyph.midY : (size.height + m.ascent - m.descent) / 2
-        let origin = CGPoint(x: (size.width - m.width) / 2, y: baselineY)
+        let middle = cards ? CGPoint(x: card.midX, y: card.midY) : CGPoint(x: size.width / 2, y: size.height / 2)
+        let baselineY = glyph.height > 0 ? middle.y + glyph.midY : middle.y + (m.ascent - m.descent) / 2
+        let origin = CGPoint(x: middle.x - m.width / 2, y: baselineY)
         return CandidateLayout(scale: scale, size: px,
                                texts: [.init(string: string, origin: CGPoint(x: origin.x * scale, y: origin.y * scale), selected: asSelected,
                                              clipped: false, hasAttachment: false,

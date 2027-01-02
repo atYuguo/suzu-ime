@@ -333,13 +333,15 @@ typedef struct SuzuRenderSceneInfo {
   uint8_t has_panel;       // 有整块底板
   uint8_t takes_text;      // 文字要交给场景画，见 suzu_render_scene_canvas_set_text
   uint8_t pixel;           // 像素装置：没选中的标记只是一道刻痕，与注释同色
-  uint8_t reserved0;
+  uint8_t has_cards;       // 有候选卡片
   SuzuRenderRgba panel_color;  // 主题自己的底板色与选中色
   SuzuRenderRgba selected_color;
   const char* name_utf8;   // 显示名，与 scene 同寿命
   float frost;             // 大于 0 时底板想透出背后模糊过的画面，见 suzu_render_scene_canvas_set_backdrop
   float text_grid;         // 大于 0 时平台先把每个字画成这么多格高，再按字号放大，用什么字体都一样
   float hdr;               // 大于 0 时高光可以超过白色，见 suzu_render_scene_canvas_set_headroom
+  float side_left_pt;      // 外壳两侧的模型往里占多宽，提示框里的卡片要避开
+  float side_right_pt;
 } SuzuRenderSceneInfo;
 int suzu_render_scene_info(const SuzuRenderScene* scene, SuzuRenderSceneInfo* out_info);
 
@@ -364,6 +366,8 @@ SuzuRenderScene* suzu_render_scene_adjust(const SuzuRenderScene* scene, const Su
 SuzuRenderList* suzu_render_list_copy(const SuzuRenderSession* session);
 // 只有一块底板的提示框，见 RenderSession::BuildNotice
 SuzuRenderList* suzu_render_list_notice(int32_t width_px, int32_t height_px, float radius_px, int as_selected);
+// 外壳里再放一张选中样式的候选卡片
+SuzuRenderList* suzu_render_list_notice_card(int32_t width_px, int32_t height_px, float radius_px, SuzuRenderRectF card, float card_radius_px);
 void suzu_render_list_destroy(SuzuRenderList* list);
 
 SuzuRenderSceneCanvas* suzu_render_scene_canvas_create(void);

@@ -7,6 +7,7 @@
 #include <memory>
 #include <new>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -16,6 +17,7 @@
 #include "suzu/render/scene_theme.h"
 #include "suzu/render/text_style.h"
 #include "suzu/render/pixel_text.h"
+#include "scene_anchor.h"
 #include "scene_internal.h"
 #include "scene_refract.h"
 
@@ -511,6 +513,8 @@ int suzu_render_scene_info(const SuzuRenderScene* scene, SuzuRenderSceneInfo* ou
   info.template_kind = static_cast<uint8_t>(t.layout_template);
   info.user_colors = t.user_colors ? 1 : 0;
   info.has_panel = t.panel.enabled ? 1 : 0;
+  info.has_cards = t.item.enabled ? 1 : 0;
+  std::tie(info.side_left_pt, info.side_right_pt) = suzu::render::SidesTaken(t);
   info.takes_text = (t.pixel != nullptr || t.transitions.select.TakesText()) ? 1 : 0;
   info.pixel = t.pixel != nullptr ? 1 : 0;
   info.panel_color = FromRgba(t.panel_color);
@@ -589,6 +593,16 @@ SuzuRenderList* suzu_render_list_notice(int32_t width_px, int32_t height_px, flo
   try {
     suzu::render::RenderSession session;
     return new SuzuRenderList{session.BuildNotice(width_px, height_px, radius_px, as_selected != 0)};
+  } catch (...) {
+    return nullptr;
+  }
+}
+
+SuzuRenderList* suzu_render_list_notice_card(int32_t width_px, int32_t height_px, float radius_px, SuzuRenderRectF card, float card_radius_px) {
+  if (width_px <= 0 || height_px <= 0) return nullptr;
+  try {
+    suzu::render::RenderSession session;
+    return new SuzuRenderList{session.BuildNotice(width_px, height_px, radius_px, suzu::render::RectF{card.left, card.top, card.right, card.bottom}, card_radius_px)};
   } catch (...) {
     return nullptr;
   }
