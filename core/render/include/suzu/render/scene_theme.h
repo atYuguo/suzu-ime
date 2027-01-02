@@ -258,4 +258,7 @@ float SceneTextLift(const SceneTheme& theme, const DrawCommand& cmd, float dpi_s
 // 已由场景画掉、平台后端应跳过的指令（底板、描边、阴影）
 bool SceneConsumes(const DrawCommand& cmd) noexcept;
 
+// 立在外壳左右两侧、挡在候选前面的模型往里占多宽，dp。提示框没有翻页箭头可让，要自己避开
+std::pair<float, float> SidesTaken(const SceneTheme& theme) noexcept;
+
 }  // namespace suzu::render

@@ -625,19 +625,37 @@ void CandidateRenderer::ShowToast(uint32_t kind) {
   const float pad_x = 12.0f * s;
   const float pad_y = 6.0f * s;
   has_rows_ = false;
-  const float box_w = std::max(tm.width + pad_x * 2.0f + (toast_voice_ ? (render::kVoiceIcon + render::kVoiceWave) * s : 0.0f), 36.0f * s);
-  const float box_h = std::max(tm.height + pad_y * 2.0f, 32.0f * s);
-  width_ = static_cast<int>(std::ceil(box_w));
-  height_ = static_cast<int>(std::ceil(box_h));
+  const bool cards = scene_ != nullptr && scene_->panel.enabled && scene_->item.enabled;
+  const float content_w = std::max(tm.width + pad_x * 2.0f + (toast_voice_ ? (render::kVoiceIcon + render::kVoiceWave) * s : 0.0f), 36.0f * s);
+  suzu::render::RectF card{};
+  if (cards) {
+    const auto pad = [](float own, float both) { return own >= 0.0f ? own : both; };
+    const auto [side_l, side_r] = suzu::render::SidesTaken(*scene_);
+    const float left = std::round(std::max(pad(appearance_.own.padding_left, appearance_.panel_padding_x), side_l) * s);
+    const float right = std::round(std::max(pad(appearance_.own.padding_right, appearance_.panel_padding_x), side_r) * s);
+    const float top = std::round(pad(appearance_.own.padding_top, appearance_.panel_padding_y) * s);
+    const float bottom = std::round(pad(appearance_.own.padding_bottom, appearance_.panel_padding_y) * s);
+    const float tall = std::round(std::max(24.0f, appearance_.item_height) * s);
+    const float card_w = std::round(std::max(content_w, tall));
+    card = suzu::render::RectF{left, top, left + card_w, top + tall};
+    width_ = static_cast<int>(std::ceil(card.right + right));
+    height_ = static_cast<int>(std::ceil(card.bottom + bottom));
+  } else {
+    const float box_h = std::max(tm.height + pad_y * 2.0f, 32.0f * s);
+    width_ = static_cast<int>(std::ceil(content_w));
+    height_ = static_cast<int>(std::ceil(box_h));
+  }
+  const float mid_x = cards ? (card.left + card.right) * 0.5f : width_ * 0.5f;
+  const float mid_y = cards ? (card.top + card.bottom) * 0.5f : height_ * 0.5f;
   // 只有一个字，按笔画的实际范围居中：字体在字的上下留白不等，按行高居中会偏低
-  toast_x_ = (width_ - tm.width) * 0.5f;
-  toast_y_ = (height_ - tm.height) * 0.5f;
+  toast_x_ = mid_x - tm.width * 0.5f;
+  toast_y_ = mid_y - tm.height * 0.5f;
   DWRITE_OVERHANG_METRICS ink{};
   if (SUCCEEDED(toast_layout_->GetOverhangMetrics(&ink))) {
-    toast_x_ = (width_ - (toast_layout_->GetMaxWidth() + ink.right - ink.left)) * 0.5f;
-    toast_y_ = (height_ - (toast_layout_->GetMaxHeight() + ink.bottom - ink.top)) * 0.5f;
+    toast_x_ = mid_x - (toast_layout_->GetMaxWidth() + ink.right - ink.left) * 0.5f;
+    toast_y_ = mid_y - (toast_layout_->GetMaxHeight() + ink.bottom - ink.top) * 0.5f;
   }
-  if (toast_voice_) toast_x_ = pad_x + render::kVoiceIcon * s;
+  if (toast_voice_) toast_x_ = (cards ? card.left : 0.0f) + pad_x + render::kVoiceIcon * s;
   if (scene_ != nullptr) {
     toast_list_ = {};
     toast_list_.canvas_w = toast_list_.panel_w = width_;
@@ -649,6 +667,20 @@ void CandidateRenderer::ShowToast(uint32_t kind) {
     panel.rect = suzu::render::RectF{0, 0, static_cast<float>(width_), static_cast<float>(height_)};
     panel.SetCorners(PanelCorners());
     toast_list_.commands.push_back(panel);
+    if (cards) {
+      suzu::render::DrawCommand hl{};
+      hl.selected = true;
+      hl.layer = suzu::render::RenderLayer::kHighlight;
+      hl.rect = card;
+      const float half = std::min(card.Width(), card.Height()) * 0.5f;
+      const float hl_r = std::min(std::clamp(appearance_.own.hl_corner_radius >= 0.0f ? appearance_.own.hl_corner_radius : appearance_.corner_radius,
+                                             0.0f, suzu::render::kMostCorner) * s, half);
+      hl.SetCorners(suzu::render::ResolveCorners(appearance_.own.hl_corners, hl_r, s, half));
+      toast_list_.cells = {card};
+      toast_list_.selected = 0;
+      toast_list_.highlight = card;
+      toast_list_.commands.push_back(hl);
+    }
   }
 
   UpdateCanvas();
@@ -1234,20 +1266,29 @@ void CandidateRenderer::Render() {
           }
         }
         if (toast_layout_ != nullptr) {
-          // 当作选中卡片画时，字随卡片一起抬起
+          // 当作选中卡片画时，字随卡片一起抬起，用选中文字色
+          const bool as_selected = scene && !toast_list_.commands.empty() && toast_list_.commands.back().selected;
           const float lift = scene && !toast_list_.commands.empty()
-                                 ? suzu::render::SceneTextLift(*scene_, toast_list_.commands.front(), s) : 0.0f;
+                                 ? suzu::render::SceneTextLift(*scene_, toast_list_.commands.back(), s) : 0.0f;
           // 底画完先落到位图上，按实际画出来的颜色判断字看不看得清
           suzu::render::Rgba under{0, 0, 0, 0};
           if (SUCCEEDED(rt_->EndDraw())) {
             GdiFlush();
-            const int x0 = margin_left_ + width_ / 4;
-            const int y0 = margin_top_ + height_ / 4 - static_cast<int>(lift);
-            under = AverageColor(static_cast<const uint8_t*>(bits_), full_w, full_h, x0, y0,
-                                 x0 + width_ / 2, y0 + height_ / 2);
+            int x0 = margin_left_ + width_ / 4, y0 = margin_top_ + height_ / 4 - static_cast<int>(lift);
+            int x1 = x0 + width_ / 2, y1 = y0 + height_ / 2;
+            if (!toast_list_.cells.empty()) {
+              const suzu::render::RectF& c = toast_list_.cells.front();
+              x0 = margin_left_ + static_cast<int>(c.left + c.Width() * 0.25f);
+              y0 = margin_top_ + static_cast<int>(c.top + c.Height() * 0.25f - lift);
+              x1 = x0 + static_cast<int>(c.Width() * 0.5f);
+              y1 = y0 + static_cast<int>(c.Height() * 0.5f);
+            }
+            under = AverageColor(static_cast<const uint8_t*>(bits_), full_w, full_h, x0, y0, x1, y1);
           }
           rt_->BeginDraw();
-          brush->SetColor(ToD2D(ReadableOn(toast_chinese_ ? toast_colors.preedit : toast_colors.text, under)));
+          const suzu::render::Rgba want = as_selected ? toast_colors.hl_fg
+                                                      : (toast_chinese_ ? toast_colors.preedit : toast_colors.text);
+          brush->SetColor(ToD2D(ReadableOn(want, under)));
           rt_->DrawTextLayout(D2D1::Point2F(std::round(toast_x_), std::round(toast_y_ - lift)),
                               toast_layout_, brush,
                               D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
