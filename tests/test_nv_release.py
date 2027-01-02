@@ -41,6 +41,17 @@ class NVRelease(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 nv.check_ref("windows", "refs/tags/NV-Hardened-v" + v, v)
 
+    def test_build_only_retry(self):
+        branch = f"refs/heads/{TAG}-windows-build1"
+        self.assertEqual(nv.check_ref("windows", branch, VERSION), TAG)
+        nv.check_build_changes(["core/CMakeLists.txt", "windows/Installer/build_nv_release.ps1"])
+        for path in ("windows/SuzuServer/src/main.cpp", "core/voice/voice_service.cpp",
+                     "windows/Installer/version.txt", "macos/scripts/package_ci.sh"):
+            with self.assertRaises(SystemExit):
+                nv.check_build_changes([path])
+        with self.assertRaises(SystemExit):
+            nv.check_ref("macos", branch, VERSION)
+
     def test_fail_closed(self):
         sidecar, installer = self.make("windows")
         installer.write_bytes(b"MZchanged")

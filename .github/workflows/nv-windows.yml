@@ -4,6 +4,7 @@ run-name: Windows · ${{ github.ref_name }}
 on:
   push:
     tags: ['NV-Hardened-v*']
+    branches: ['NV-Hardened-v*-windows-build*']
 
 permissions:
   contents: read

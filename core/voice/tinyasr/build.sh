@@ -13,9 +13,12 @@ PATH="$HOME/.cargo/bin:$PATH"
 
 STAMP="$REV $(git hash-object "$HERE/suzu.patch")"
 if [[ "$(cat "$SRC/.suzu-stamp" 2>/dev/null || true)" != "$STAMP" ]]; then
-  [[ -d "$SRC/.git" ]] || git clone -q --filter=blob:none --no-checkout https://github.com/dkaraush/tinyasr.git "$SRC" >&2
-  git -C "$SRC" checkout -q -f "$REV" -- Cargo.toml src include LICENSE README.md >&2 ||
-    { git -C "$SRC" fetch -q origin "$REV" >&2; git -C "$SRC" checkout -q -f "$REV" -- Cargo.toml src include LICENSE README.md >&2; }
+  # Fetch the pinned source in one pass without the large model blobs.
+  # The checked-in patch and all required source files fit below this limit.
+  [[ -d "$SRC/.git" ]] || git init -q "$SRC"
+  git -C "$SRC" fetch -q --filter=blob:limit=1m --no-tags --depth=1 https://github.com/dkaraush/tinyasr.git "$REV" >&2
+  test "$(git -C "$SRC" rev-parse 'FETCH_HEAD^{commit}')" = "$REV"
+  git -C "$SRC" checkout -q -f "$REV" -- Cargo.toml src include LICENSE README.md >&2
   rm -f "$SRC/src/suzu.rs"
   git -C "$SRC" apply "$HERE/suzu.patch" >&2
   echo "$STAMP" > "$SRC/.suzu-stamp"

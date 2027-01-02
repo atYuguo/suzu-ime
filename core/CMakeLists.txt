@@ -117,7 +117,8 @@ if(SUZU_TINYASR_LIB)
   add_library(suzu_voice STATIC voice/recognizer.cpp)
   target_link_libraries(suzu_voice PUBLIC suzu_voice_correct "${SUZU_TINYASR_LIB}")
   if(WIN32)   # Rust 标准库要的系统库
-    target_link_libraries(suzu_voice PUBLIC ws2_32 userenv ntdll bcrypt dbghelp)
+    # rustc --print native-static-libs：RwLock 等使用 WaitOnAddress/WakeByAddress*。
+    target_link_libraries(suzu_voice PUBLIC ws2_32 userenv ntdll bcrypt dbghelp synchronization)
   endif()
   # 桌面端的语音进程，用法见 voice/voice_service.cpp
   add_executable(suzu_voice_service EXCLUDE_FROM_ALL voice/voice_service.cpp)
