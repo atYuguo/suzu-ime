@@ -4,6 +4,8 @@
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $version = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'version.txt') -Raw).Trim()
@@ -104,7 +106,7 @@ try {
         & choco install nsis -y --no-progress
     }
 
-    Write-Host 'Preparing pinned Vulkan headers and shader compiler'
+    Write-Host 'NV build step: Preparing pinned Vulkan headers and shader compiler'
     $vk = '1.4.363.0'
     $vkInstaller = Join-Path (Resolve-Path $work).Path 'VulkanSDK-Installer.exe'
     Get-VerifiedFile "https://sdk.lunarg.com/sdk/download/$vk/windows/vulkansdk-windows-X64-$vk.exe" `
@@ -116,7 +118,7 @@ try {
     Require-File "$env:VULKAN_SDK\Include\vulkan\vulkan.h"
 
     Invoke-NativeBuild 'vcvars64.bat' {
-        Write-Host 'Building TinyASR from the pinned commit and local Suzu patch'
+        Write-Host 'NV build step: Building TinyASR from the pinned commit and local Suzu patch'
         # Normalize temporary copies in case the Windows checkout uses CRLF.
         foreach ($filename in @('build.sh', 'suzu.patch')) {
             $src = [IO.File]::ReadAllText((Resolve-Path "core/voice/tinyasr/$filename").Path)
@@ -127,7 +129,7 @@ try {
         Require-File $lib
         $tiny = (Resolve-Path $lib).Path.Replace('\', '/')
 
-        Write-Host 'Building and testing input core, GPU backend and speech service'
+        Write-Host 'NV build step: Building and testing input core, GPU backend and speech service'
         $previousPath = $env:PATH
         try {
             $env:PATH = "$env:ProgramFiles\LLVM\bin;$vs\VC\Tools\Llvm\x64\bin;$env:PATH"
@@ -148,11 +150,12 @@ try {
     }
     Invoke-NativeBuild 'vcvarsamd64_x86.bat' { Build-Desktop $x86 '14C machine \(x86\)' }
 
-    Write-Host 'Testing Windows settings against the x64 control bridge'
+    Write-Host 'NV build step: Testing Windows settings against the x64 control bridge'
     $control = (Resolve-Path "$x64/SuzuControl/SuzuControl.dll").Path
     Push-Location windows
     try {
         & dotnet test SuzuSettings.Tests/SuzuSettings.Tests.csproj -c Release "-p:SuzuControlDll=$control"
+        Write-Host 'NV build step: Publishing the self-contained Windows settings app'
         & dotnet publish SuzuSettings/SuzuSettings.csproj -c Release -r win-x64 --self-contained true `
             -p:Platform=x64 -p:SuzuEnableTestCli=false -o (Join-Path $root $settings)
     } finally { Pop-Location }
@@ -160,7 +163,7 @@ try {
         throw "The WinUI version does not match $version."
     }
 
-    Write-Host 'Exporting pinned Rime configuration and verified resources'
+    Write-Host 'NV build step: Exporting pinned Rime configuration and verified resources'
     $ref = (Get-Content android/trime/rime-suzu.ref -Raw).Trim()
     if ($ref -cnotmatch '^[a-f0-9]{40}$') { throw 'Invalid rime-suzu.ref.' }
     $rime = "$work/rime-suzu"
@@ -172,6 +175,7 @@ try {
         throw 'Unexpected Frost archive URL.'
     }
     Get-VerifiedFile $pack.url "$work/frost.zip" $pack.sha256
+    Write-Host 'NV build step: Staging Windows runtime and resources'
     & "$PSScriptRoot/stage_artifacts.ps1" -X64BuildDir $x64 -X86BuildDir $x86 -SettingsOutDir $settings `
         -CoreDir $core -RimeSuzuRepo $rime -RimeSuzuRef $ref -DictPackArchive "$work/frost.zip" -StageDir $stage
     foreach ($file in @('rime_llm.dll', 'suzu-voice.exe', 'SuzuServer.exe', 'SuzuMcp.exe', 'vcruntime140.dll',
@@ -181,11 +185,12 @@ try {
         Require-File (Join-Path $stage $file)
     }
     if (!(Test-Path "$stage/share/cn_dicts" -PathType Container)) { throw 'Chinese dictionaries are missing.' }
+    Write-Host 'NV build step: Checking the release server entry point'
     $server = Start-Process -FilePath "$stage/SuzuServer.exe" -ArgumentList '--stall-ping' -NoNewWindow -PassThru
     if (!$server.WaitForExit(10000)) { $server.Kill(); throw 'Release server accepted a test-only argument.' }
     if ($server.ExitCode -ne 2) { throw "Unexpected release server exit code $($server.ExitCode)" }
 
-    Write-Host 'Packaging the verified Windows stage'
+    Write-Host 'NV build step: Packaging the verified Windows stage'
     & "$PSScriptRoot/build_installer.ps1" -StageDir $stage -OutDir $out
     $name = "suzu-windows-v$version-x64.exe"
     $exe = Join-Path $out $name
