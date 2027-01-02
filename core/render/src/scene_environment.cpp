@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "scene_crew.h"
 #include "scene_internal.h"
 
 namespace suzu::render {
@@ -21,7 +22,8 @@ void SceneRenderer::Reflect(const Scene& s, Box area) {
   if (f.metal.empty()) return;
   const Surroundings around(s);
   const LinearColor sky = env.sky, ground = env.ground, win = env.window, amb = s.ambient;
-  for (int y = area.y0; y < area.y1; ++y) {
+  Rows(crew_.get(), area.y0, area.y1, [&](int first, int last) {
+  for (int y = first; y < last; ++y) {
     const size_t row = SurfaceRow(y);
     for (int x = area.x0; x < area.x1; x += 4) {
       const size_t p = row + x;
@@ -57,6 +59,7 @@ void SceneRenderer::Reflect(const Scene& s, Box area) {
       add(steady_b_, f.b, sky.b, ground.b, win.b, amb.b);
     }
   }
+  });
 }
 
 // 高处的边缘挡住旁边低处的一部分天光，越贴近越暗。灯都有大小，贴着墙脚的地方也照不全，所以直接压在底色上
@@ -73,7 +76,8 @@ void SceneRenderer::Occlude(const Scene& s, Box area) {
     const int x0 = std::max(area.x0, static_cast<int>(e.rect.left - reach)) / 4 * 4, x1 = std::min(area.x1, static_cast<int>(e.rect.right + reach) + 1);
     const int y0 = std::max(area.y0, static_cast<int>(e.rect.top - reach)), y1 = std::min(area.y1, static_cast<int>(e.rect.bottom + reach) + 1);
     const F4 self = static_cast<float>(i);
-    for (int y = y0; y < y1; ++y) {
+    Rows(crew_.get(), y0, y1, [&](int first, int last) {
+    for (int y = first; y < last; ++y) {
       const size_t row = SurfaceRow(y);
       for (int x = x0; x < x1; x += 4) {
         const size_t p = row + x;
@@ -88,6 +92,7 @@ void SceneRenderer::Occlude(const Scene& s, Box area) {
         if (!f.mirror.empty()) (F4::Load(&f.mirror[p]) * keep).Store(&f.mirror[p]);
       }
     }
+    });
   }
 }
 

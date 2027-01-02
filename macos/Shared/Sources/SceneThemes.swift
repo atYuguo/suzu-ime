@@ -158,20 +158,21 @@ final class SceneSource: @unchecked Sendable {
     private let queue = DispatchQueue(label: "izumiii.suzu.scene-source", qos: .userInitiated)
     private let lock = NSLock()
     private var latest: UInt64 = 0
+    private var wanted: (id: String, dir: URL)?   // 最后一次要的是哪个主题
     // 以下只在 queue 上访问
     private var request: Request?
     private var source: SceneTheme?
     private var stamps: [URL: Date?] = [:]
     private var result = Result(theme: nil, failed: false, reason: nil)
 
-    /// 连续调用时中间的请求会跳过，只为最后一次回调
+    /// 连续调用时，还没开始读的中间请求会跳过。读好的只要仍是这个主题就先用上：拖动部件时请求来得比读得快，都等最后一次画面就不动了
     func load(_ r: Request, completion: @escaping @MainActor @Sendable (Result) -> Void) {
-        let ticket = lock.withLock { latest += 1; return latest }
+        let ticket = lock.withLock { latest += 1; wanted = (r.id, r.userDataDir); return latest }
         queue.async { [self] in
             guard lock.withLock({ latest }) == ticket else { return }
             let out = read(r)
             DispatchQueue.main.async {
-                guard self.lock.withLock({ self.latest }) == ticket else { return }
+                guard self.lock.withLock({ self.latest == ticket || self.wanted?.id == r.id && self.wanted?.dir == r.userDataDir }) else { return }
                 MainActor.assumeIsolated { completion(out) }
             }
         }

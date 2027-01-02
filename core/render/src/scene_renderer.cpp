@@ -149,6 +149,8 @@ void SceneRenderer::RasterElement(const Scene& s, int index, Box area) {
   const int fx0 = std::clamp(static_cast<int>(std::ceil(e.rect.left + inset)), x0, x1);
   const int fx1 = std::clamp(static_cast<int>(std::floor(e.rect.right - inset)), fx0, x1);
   const float normal_grain = m.grain * 0.05f, base_grain = m.grain * 0.06f;
+  const bool plain = e.hole.Empty() && e.clip.Empty() && light == nullptr;  // 离边够远的像素全盖住、也不倾斜，不必量距离
+  Rows(crew_.get(), y0, y1, [&](int first, int last) {
   std::vector<float> mix(m.gradient && flat ? static_cast<size_t>(x1 - x0) : 0);
   LinearColor from = m.base, to_end = m.base_end;  // 这一行的底色
   std::array<LinearColor, 4> row_stops = m.stop_base;
@@ -195,7 +197,7 @@ void SceneRenderer::RasterElement(const Scene& s, int index, Box area) {
       x += n;
     }
   };
-  for (int y = y0; y < y1; ++y) {
+  for (int y = first; y < last; ++y) {
     const float *n0 = NoiseRow(y), *n1 = NoiseRow(y + 71);
     const float to_top = y + 0.5f - e.rect.top, to_bottom = e.rect.bottom - (y + 0.5f);
     const float depth = std::min(to_top, to_bottom);
@@ -218,7 +220,7 @@ void SceneRenderer::RasterElement(const Scene& s, int index, Box area) {
       if (flat_row && x == fx0) x = fx1;
       if (x >= x1) break;
       const float px = x + 0.5f, py = y + 0.5f;
-      const float d = ShapeDistance(e, px, py);
+      const float d = plain && depth >= inset && x >= fx0 && x < fx1 ? -inset : ShapeDistance(e, px, py);
       const float shape = Sat(0.5f - d), k = shape * m.opacity;
       if (k <= 0.0f) continue;
       float nx = 0.0f, ny = 0.0f;
@@ -257,6 +259,7 @@ void SceneRenderer::RasterElement(const Scene& s, int index, Box area) {
       }
     }
   }
+  });
 
   if (m.dot_spacing < 2.0f || m.dot_strength <= 0.0f || m.texture_front) return;
   const LinearColor tint = ToLinear(m.dot_color);
@@ -441,15 +444,20 @@ void SceneRenderer::SaveBehindModels(const Scene& s) {
   }
   under_ = under_.Meet(solid_);  // 模型挪到边上时，留的这圈会超出已有的表面
   if (under_.Empty()) return;
-  under_surface_.clear();
-  under_top_.clear();
   under_light_.clear();
-  for (int y = under_.y0; y < under_.y1; ++y) {
-    const size_t row = SurfaceRow(y);
-    surface_.EachChannel([&](std::vector<float>& v) {
-      under_surface_.insert(under_surface_.end(), v.begin() + static_cast<std::ptrdiff_t>(row + under_.x0), v.begin() + static_cast<std::ptrdiff_t>(row + under_.x1));
-    });
-    under_top_.insert(under_top_.end(), surface_.top.begin() + static_cast<std::ptrdiff_t>(row + under_.x0), surface_.top.begin() + static_cast<std::ptrdiff_t>(row + under_.x1));
+  const size_t n = static_cast<size_t>(under_.x1 - under_.x0), rows = static_cast<size_t>(under_.y1 - under_.y0);
+  size_t planes = 0;
+  surface_.EachChannel([&](std::vector<float>&) { ++planes; });
+  under_surface_.resize(n * rows * planes), under_top_.resize(n * rows);
+  Rows(crew_.get(), under_.y0, under_.y1, [&](int first, int last) {
+    for (int y = first; y < last; ++y) {
+      const size_t row = SurfaceAt(under_.x0, y), line = static_cast<size_t>(y - under_.y0) * n;
+      size_t at = line * planes;
+      surface_.EachChannel([&](std::vector<float>& v) { std::copy_n(&v[row], n, &under_surface_[at]), at += n; });
+      std::copy_n(&surface_.top[row], n, &under_top_[line]);
+    }
+  });
+  for (int y = under_.y0; y < under_.y1 && !emitters_.empty(); ++y) {
     for (const Emitter& e : emitters_) {
       for (int x = under_.x0; x < under_.x1; ++x) {
         if (e.Contains(x, y)) under_light_.push_back(e.At(x, y));
@@ -465,16 +473,17 @@ bool SceneRenderer::RepaintModels(const Scene& s) {
     if (Same(a, b)) continue;
     if (!order_.separate[i] || a.mesh != b.mesh || a.radius != b.radius || !under_.Holds(ModelBox(s, a))) return false;
   }
-  size_t at = 0, at_top = 0, at_light = 0;
-  const size_t n = static_cast<size_t>(under_.x1 - under_.x0);
-  for (int y = under_.y0; y < under_.y1; ++y) {
-    const size_t row = SurfaceAt(under_.x0, y);
-    surface_.EachChannel([&](std::vector<float>& v) {
-      std::copy_n(under_surface_.begin() + at, n, v.begin() + row);
-      at += n;
-    });
-    std::copy_n(under_top_.begin() + at_top, n, surface_.top.begin() + row);
-    at_top += n;
+  size_t at_light = 0;
+  const size_t n = static_cast<size_t>(under_.x1 - under_.x0), planes = under_surface_.size() / std::max<size_t>(1, under_top_.size());
+  Rows(crew_.get(), under_.y0, under_.y1, [&](int first, int last) {
+    for (int y = first; y < last; ++y) {
+      const size_t row = SurfaceAt(under_.x0, y), line = static_cast<size_t>(y - under_.y0) * n;
+      size_t at = line * planes;
+      surface_.EachChannel([&](std::vector<float>& v) { std::copy_n(&under_surface_[at], n, &v[row]), at += n; });
+      std::copy_n(&under_top_[line], n, &surface_.top[row]);
+    }
+  });
+  for (int y = under_.y0; y < under_.y1 && !emitters_.empty(); ++y) {
     for (Emitter& e : emitters_) {
       for (int x = under_.x0; x < under_.x1; ++x) {
         if (e.Contains(x, y)) e.At(x, y) = under_light_[at_light++];

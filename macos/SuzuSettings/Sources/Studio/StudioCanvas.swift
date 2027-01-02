@@ -152,21 +152,30 @@ final class StudioCanvasView: NSView {
 
     private var drawnScale = 1.0
     private var redrawing = false
+    /// 正拖着的部件重画太慢时，先按小一些的倍数出图，松手再画清楚
+    private var lighter: Double?
+    private var wantedScale: Double { min(lighter ?? .infinity, viewport.renderScale) }
+
+    private func lighten() {
+        guard lighter == nil, surface.contentCost > 0.02 else { return }
+        lighter = max(1.25, (drawnScale * (0.016 / surface.contentCost).squareRoot() * 4).rounded() / 4)
+        if wantedScale != drawnScale { redraw() }
+    }
 
     /// 缩放倍数换了档，就按新的大小重新出图。等这一轮摆放完再画
     private func sharpen() {
-        guard viewport.renderScale != drawnScale, !redrawing else { return }
+        guard wantedScale != drawnScale, !redrawing else { return }
         redrawing = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             redrawing = false
-            if viewport.renderScale != drawnScale { redraw() }
+            if wantedScale != drawnScale { redraw() }
         }
     }
 
     /// 按当前缩放倍数出图
     private func redraw() {
-        drawnScale = viewport.renderScale
+        drawnScale = wantedScale
         let scale = (window?.backingScaleFactor ?? 2) * drawnScale
         let page = SurfaceHolder.sample(Self.sampleRows, highlighted: previewHighlighted)
         surface.show(page: page, message: nil, maxWidth: 4000, scale: scale)
@@ -409,7 +418,7 @@ final class StudioCanvasView: NSView {
         }
         if live?.from != scene.text { live = (scene, scene.text) }
         studio.movePart(part.id, in: &live!.doc, to: at, part.anchor.size, snap: snap)
-        if let data = live?.doc.data, data != applied?.draft { show(data) }
+        if let data = live?.doc.data, data != applied?.draft { lighten(); show(data) }
         handOver?.cancel()
         let item = DispatchWorkItem { [weak self] in self?.commitLive() }
         handOver = item
@@ -426,6 +435,7 @@ final class StudioCanvasView: NSView {
 
     fileprivate func release() {
         commitLive()
+        lighter = nil
         let click = drag?.click
         drag = nil
         pan = nil

@@ -191,7 +191,7 @@ template <class P>
 void SceneRenderer::Compose(const Scene& s, float glow, bool blooms, std::vector<P>& out) {
   for (size_t i = 0; i < s.elements.size(); ++i) DrawShadow(s, static_cast<int>(i), out);
   for (size_t i = 0; i < s.elements.size(); ++i) DrawOutline(s, static_cast<int>(i), out);
-  DrawSurfaceFx(s, out);
+  DrawSurfaceFx(s, out, crew_.get());
   PlanRefraction(s);
   DrawOverlays(s, glow, out);
   DrawSprites(s, false, out);

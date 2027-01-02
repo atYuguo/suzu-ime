@@ -317,6 +317,8 @@ final class CandidateSurface: NSView {
     private static let editorThreads = min(4, max(1, ProcessInfo.processInfo.activeProcessorCount / 2))
     private static let viewPadding: CGFloat = 12
 
+    /// 上一次换内容后画整张场景用了多久，秒。绘境拖动部件时据此决定要不要先画小一些
+    private(set) var contentCost: CFTimeInterval = 0
     private var sceneSettling = false
     private var staleHeadroom = false     // 正在画的时候余量变了，画完再补一帧
     private var reduced: Bool { holdsStill || !animates }     // 只画一帧的缩略图直接画动作做完的样子
@@ -346,6 +348,7 @@ final class CandidateSurface: NSView {
                 MainActor.assumeIsolated {
                     // 正在拖动或调参数时每一帧都是新内容，动画顺带往前走，不另外画，免得排在手前面
                     self?.nextTick = smooth ? (job.drawsContent ? CACurrentMediaTime() + 0.05 : 0) : Self.nextFrame(after: CACurrentMediaTime(), cost: cost)
+                    if job.drawsContent { self?.contentCost = cost }
                     self?.finish(job, image: image, content: content, margin: margin)
                 }
             }

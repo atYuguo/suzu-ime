@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "scene_crew.h"
 #include "scene_linear.h"
 #include "scene_surface.h"
 #include "suzu/render/scene_parts.h"
@@ -127,7 +128,7 @@ template void SceneRenderer::DrawSprites(const Scene&, bool, std::vector<uint8_t
 template void SceneRenderer::DrawSprites(const Scene&, bool, std::vector<float>&);
 
 template <class P>
-void DrawSurfaceFx(const Scene& s, std::vector<P>& out) {
+void DrawSurfaceFx(const Scene& s, std::vector<P>& out, Crew* crew) {
   for (size_t i = 0; i < s.elements.size(); ++i) {
     const SceneElement& e = s.elements[i];
     const SceneSurfaceFx& f = e.fx;
@@ -137,7 +138,8 @@ void DrawSurfaceFx(const Scene& s, std::vector<P>& out) {
     const float ca = std::cos(f.sweep_angle), sa = std::sin(f.sweep_angle), w = e.rect.Width(), h = e.rect.Height();
     const float span = std::max(1.0f, std::fabs(ca) * w + std::fabs(sa) * h), mx = (e.rect.left + e.rect.right) * 0.5f, my = (e.rect.top + e.rect.bottom) * 0.5f;
     const Rgba white{255, 255, 255, 255}, black{0, 0, 0, 255};
-    for (int y = y0; y < y1; ++y) {
+    Rows(crew, y0, y1, [&](int first, int last) {
+    for (int y = first; y < last; ++y) {
       const float py = static_cast<float>(y) + 0.5f;
       float line = 0.0f;
       if (f.line_strength > 0.0f && f.line_spacing > 0.0f) {
@@ -181,11 +183,12 @@ void DrawSurfaceFx(const Scene& s, std::vector<P>& out) {
         }
       }
     }
+    });
   }
 }
 
-template void DrawSurfaceFx(const Scene&, std::vector<uint8_t>&);
-template void DrawSurfaceFx(const Scene&, std::vector<float>&);
+template void DrawSurfaceFx(const Scene&, std::vector<uint8_t>&, Crew*);
+template void DrawSurfaceFx(const Scene&, std::vector<float>&, Crew*);
 
 // 形状的边落在整格上，模型每格只取一次色，边缘就是硬的
 bool SceneRenderer::RenderSmall(const Scene& s, int cell, int& w, int& h, std::vector<uint8_t>& out) {

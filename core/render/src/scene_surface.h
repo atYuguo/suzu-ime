@@ -7,8 +7,10 @@
 
 namespace suzu::render {
 
+class Crew;
+
 // 扫描线、雪花点和光带，叠在各形状的表面上，不受光照
 template <class P>
-void DrawSurfaceFx(const Scene& s, std::vector<P>& out);
+void DrawSurfaceFx(const Scene& s, std::vector<P>& out, Crew* crew = nullptr);
 
 }  // namespace suzu::render
