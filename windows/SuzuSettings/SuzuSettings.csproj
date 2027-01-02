@@ -14,6 +14,8 @@
     <WindowsPackageType>None</WindowsPackageType>
     <SelfContained>true</SelfContained>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <!-- .NET 9 起默认开 CET，补丁较旧的 Win10 缺少支持，运行时一启动就退出（0x80131506）。改这一项后要删掉 obj 里的 apphost.exe 再编 -->
+    <CETCompat>false</CETCompat>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
