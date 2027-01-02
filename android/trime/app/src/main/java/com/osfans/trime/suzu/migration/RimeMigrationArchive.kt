@@ -21,6 +21,8 @@ internal object RimeMigrationArchive {
                     p.startsWith("ctx_reset") || p.startsWith("llm_token") || p.contains("_stats") ||
                     p.endsWith(".enabled") || p.endsWith(".log") || p.endsWith(".jsonl") ||
                     p.endsWith(".key") || p.endsWith(".pem") || p.endsWith(".db") || p.endsWith(".tmp") ||
+                    p.endsWith(".nv-tmp") || p.contains(".archive.") || p.startsWith("llm_errors.txt") ||
+                    p.startsWith("rime_llm_log.txt") || p.startsWith("suzu_ai_log.txt") ||
                     p.endsWith(".part") || p.endsWith(".part.sha256")
             }
         ) return false

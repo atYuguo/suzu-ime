@@ -51,6 +51,8 @@ class PrivacyPolicyTest :
                 "suzu_sync/peers.tsv", "custom/identity.key", "sync/remote.json", "suzu_offline/secret",
                 "select_2026.txt", "foo/ctx_reset.txt", "custom/input_log_01", "Stats/old.jsonl",
                 "log.txt/../user.yaml", "Clipboard.DB", "installation.yaml", "suzu/index/1",
+                "llm_errors.txt", "rime_llm_log.txt.old", "suzu_ai_log.txt", "recent_pairs.archive.tsv",
+                "recent_words.tsv.nv-tmp",
             )) RimeMigrationArchive.includes(path) shouldBe false
             RimeMigrationArchive.includes("default.custom.yaml") shouldBe true
         }

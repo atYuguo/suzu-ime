@@ -18,6 +18,8 @@ public static class InstallerDownloads
     {
         string? presetId = Arg(args, "--preset");
         string? progressFile = Arg(args, "--progress-file");
+        // The progress channel is local even when the one-time model grant is accepted.
+        if (progressFile != null && !NetworkPolicy.LocalInstallerProgress(progressFile)) return 1;
         var report = new ProgressFile(progressFile);
         try
         {
@@ -95,9 +97,11 @@ public static class InstallerDownloads
             {
                 try
                 {
-                    string tmp = _path + ".tmp";
-                    File.WriteAllText(tmp, line, new System.Text.UnicodeEncoding(false, false));
-                    File.Move(tmp, _path, overwrite: true);
+                    string tmp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    using (var file = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        file.Write(System.Text.Encoding.Unicode.GetBytes(line));
+                    try { File.Move(tmp, _path, overwrite: true); }
+                    finally { File.Delete(tmp); }
                     return;
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

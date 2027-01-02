@@ -15,6 +15,15 @@ public sealed class NetworkPolicyTests : IDisposable
     }
 
     [Fact]
+    public void InstallerProgressIsLocalOnly()
+    {
+        Assert.False(NetworkPolicy.LocalInstallerProgress(@"\\host\share\SuzuSetup-download.txt"));
+        Assert.False(NetworkPolicy.LocalInstallerProgress("https://example.invalid/SuzuSetup-download.txt"));
+        Assert.False(NetworkPolicy.LocalInstallerProgress(Path.Combine(_state, "unexpected.txt")));
+        Assert.True(NetworkPolicy.LocalInstallerProgress(Path.Combine(_state, "SuzuSetup-download.txt")));
+    }
+
+    [Fact]
     public void GrantsAreIndependentAndOldSettingsAreNotConsent()
     {
         File.WriteAllText(Path.Combine(_state, "update_state.json"), """{"autoCheckEnabled":true}""");
