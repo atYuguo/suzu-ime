@@ -170,39 +170,56 @@ private struct RampStrip: View {
 
     var body: some View {
         GeometryReader { g in
-            let width = max(1, g.size.width - Self.knob)
+            let width: CGFloat = max(1, g.size.width - Self.knob)
+            let gradientStops = stops.map { Gradient.Stop(color: Self.color($0.hex), location: CGFloat($0.at)) }
             ZStack(alignment: .leading) {
                 RoundedRectangle(cornerRadius: 5)
-                    .fill(LinearGradient(stops: stops.map { .init(color: Self.color($0.hex), location: $0.at) }, startPoint: .leading, endPoint: .trailing))
+                    .fill(LinearGradient(stops: gradientStops, startPoint: .leading, endPoint: .trailing))
                     .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(.primary.opacity(0.15)) }
                     .frame(width: width, height: 14)
                     .contentShape(Rectangle())
-                    .gesture(SpatialTapGesture().onEnded { add($0.location.x / width) })
+                    .gesture(SpatialTapGesture().onEnded { add(Double($0.location.x / width)) })
                     .offset(x: Self.knob / 2)
                 ForEach(stops.indices, id: \.self) { i in
-                    Circle()
-                        .fill(Self.color(stops[i].hex))
-                        .overlay { Circle().strokeBorder(.white, lineWidth: 2) }
-                        .overlay { Circle().strokeBorder(i == picked ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary.opacity(0.35)), lineWidth: i == picked ? 2 : 1).padding(-1) }
-                        .frame(width: Self.knob, height: Self.knob)
-                        .offset(x: stops[i].at * width)
-                        .zIndex(i == picked ? 1 : 0)
-                        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global).onChanged { d in
-                            pick(i)
-                            let start = from ?? stops[i].at
-                            if from == nil { from = start }
-                            if d.translation.width != 0 { move(i, start + d.translation.width / width) }
-                        }.onEnded { _ in from = nil })
-                        .accessibilityLabel("色标 \(i + 1)")
-                        .accessibilityValue("\(Int((stops[i].at * 100).rounded()))%")
-                        .accessibilityAddTraits(i == picked ? [.isButton, .isSelected] : .isButton)
-                        .accessibilityAction { pick(i) }
+                    marker(at: i, width: width)
                 }
             }
             .frame(maxHeight: .infinity)
         }
         .frame(height: 22)
         .help("拖动色标调整位置，点击空白处添加色标")
+    }
+
+    private func marker(at index: Int, width: CGFloat) -> some View {
+        let stop = stops[index]
+        let selected = index == picked
+        let outline: AnyShapeStyle = selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary.opacity(0.35))
+        let traits: AccessibilityTraits = selected ? [.isButton, .isSelected] : .isButton
+        let number = index + 1
+        let percent = Int((stop.at * 100).rounded())
+        return Circle()
+            .fill(Self.color(stop.hex))
+            .overlay { Circle().strokeBorder(.white, lineWidth: 2) }
+            .overlay { Circle().strokeBorder(outline, lineWidth: selected ? 2 : 1).padding(-1) }
+            .frame(width: Self.knob, height: Self.knob)
+            .offset(x: CGFloat(stop.at) * width)
+            .zIndex(selected ? 1 : 0)
+            .gesture(dragMarker(at: index, width: width))
+            .accessibilityLabel(Text("色标 \(number)"))
+            .accessibilityValue(Text("\(percent)%"))
+            .accessibilityAddTraits(traits)
+            .accessibilityAction { pick(index) }
+    }
+
+    private func dragMarker(at index: Int, width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            .onChanged { drag in
+                pick(index)
+                let start = from ?? stops[index].at
+                if from == nil { from = start }
+                if drag.translation.width != 0 { move(index, start + Double(drag.translation.width / width)) }
+            }
+            .onEnded { _ in from = nil }
     }
 
     private static func color(_ hex: String) -> Color { Color(nsColor: AppearanceSettings.nsColor(hex: hex, fallback: .white)) }

@@ -6,7 +6,7 @@ Suzu for macOS 是基于 macOS 原生输入法框架开发的独立输入法，�
 
 系统要求：Apple 芯片，macOS 15 及以上。
 
-从 [NV-Hardened 发布列表](https://github.com/atYuguo/suzu-ime/releases?q=NV-Hardened-v) 选择带 macOS 安装包的正式版本。例如，`NV-Hardened-v4.2.0.1` 对应 `suzu-macos-v4.2.0.1.pkg`。Windows 与 macOS 可分别发布，同一版本可能暂时只有一种安装包。安装前请核对同名 `.pkg.sha256`。
+从 [NV-Hardened 发布列表](https://github.com/atYuguo/suzu-ime/releases?q=NV-Hardened-v) 选择带 macOS 安装包的正式版本。例如，`NV-Hardened-v4.2.0.2` 对应 `suzu-macos-v4.2.0.2.pkg`。Windows 与 macOS 可分别发布，同一版本可能暂时只有一种安装包。安装前请核对同名 `.pkg.sha256`。
 
 安装时可以选位置：“仅为我安装”装到 `~/Library/Input Methods`，不需要管理员密码；“为所有用户安装”装到 `/Library/Input Methods`，需要管理员授权。位置在首次安装时选定，之后升级请选同一个位置。安装包还会在“应用程序”里放一个“Suzu 设置”（`/Applications` 不可写时放在 `~/Applications`），没有输入框聚焦时也能从 Spotlight 或启动台打开设置。首次安装结束后会打开 Suzu 设置的使用引导，依次完成三步：
 
@@ -33,11 +33,11 @@ macos/scripts/install_dev.sh              # 签名后装到 ~/Library/Input Meth
 
 ### NV-Hardened 发布构建
 
-在安装完整 Xcode 26 或以上、CMake、Ninja 和 Rust 的 macOS 构建机上，运行 `VERSION=4.2.0.1 bash macos/scripts/build_nv_release.sh`。脚本取固定的方案与语音依赖并校验词库，输出只含顶层 `Suzu.app` 的 `tmp/Suzu.tar`。Apple 芯片机器直接运行测试。Intel 机器交叉编译 ARM64 发布包，在单独的 x86_64 构建目录运行本机测试，发布产物仍只支持 Apple 芯片。
+在安装完整 Xcode 26 或以上、CMake、Ninja 和 Rust 的 macOS 构建机上，运行 `VERSION=4.2.0.2 bash macos/scripts/build_nv_release.sh`。脚本取固定的方案与语音依赖并校验词库，输出只含顶层 `Suzu.app` 的 `tmp/Suzu.tar`。Apple 芯片机器直接运行测试。Intel 机器交叉编译 ARM64 发布包，在单独的 x86_64 构建目录运行本机测试，发布产物仍只支持 Apple 芯片。
 
 签名任务在隔离的 GitHub 托管机上将归档解到 `tmp/build-macos`，使用 `macos-release` 环境运行 `bash macos/scripts/package_ci.sh`。应用、动态库、辅助程序和密码保管 XPC 服务都使用 Hardened 的同一固定应用证书。签名任务逐一核对指纹，任一不符即停止。安装包和摘要输出到 `tmp/release-macos`。该证书用于应用代码，安装器本身没有 Apple Developer ID Installer 签名或 Apple 公证。
 
-应用使用 `SuzuReleaseVersion` 记录四段版本。`4.2.0.1` 的系统短版本号为 `4.2.0`，构建号为 `4.2.1`。应用只识别本仓库 `NV-Hardened-vX.Y.Z.N` 正式标签下文件名、下载地址、大小和 SHA-256 均匹配的 macOS 包。更新缓存与 Hardened 独立。
+应用使用 `SuzuReleaseVersion` 记录四段版本。`4.2.0.2` 的系统短版本号为 `4.2.0`，构建号为 `4.2.2`。应用只识别本仓库 `NV-Hardened-vX.Y.Z.N` 正式标签下文件名、下载地址、大小和 SHA-256 均匹配的 macOS 包。更新缓存与 Hardened 独立。
 
 ## 目录结构
 

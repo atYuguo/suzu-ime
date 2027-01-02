@@ -172,8 +172,10 @@ struct CandidateThumbnail: NSViewRepresentable {
             let solid = content.intersection(CGRect(origin: .zero, size: box).insetBy(dx: -60, dy: -48))
             let (origin, zoom) = CanvasThumbnail.place(in: CGSize(width: bounds.width + 20, height: bounds.height + 24), box: box, content: solid,
                                             backing: Double(window?.backingScaleFactor ?? 2))
-            settled = (CGPoint(x: origin.x - 10, y: origin.y - 12), zoom)
-            holder.place(origin: CGPoint(x: origin.x - 10, y: origin.y - 12), zoom: zoom, frame: presented)
+            let thumbnailOrigin = CGPoint(x: origin.x - 10, y: origin.y - 12)
+            let thumbnailZoom = CGFloat(zoom)
+            settled = (thumbnailOrigin, thumbnailZoom)
+            holder.place(origin: thumbnailOrigin, zoom: thumbnailZoom, frame: presented)
         }
     }
 }

@@ -2,7 +2,7 @@
 ; 安装生命周期里的其余步骤交给 SuzuSetup.exe（停服务、迁移旧 MSI 版、替换被占用的 TIP、
 ; 加入输入法列表），见 windows/SuzuSetup/src/main.cpp。
 ;
-; 编译：makensis /DVERSION=4.2.0.1 /DSTAGE=<stage 目录> /DOUTFILE=<输出路径> windows\Installer\suzu.nsi
+; 编译：makensis /DVERSION=4.2.0.2 /DSTAGE=<stage 目录> /DOUTFILE=<输出路径> windows\Installer\suzu.nsi
 ;
 ; 约定：
 ; - 整个安装只有一个进度条。旧 MSI 版在后台静默卸载，不出第二个窗口。
