@@ -623,6 +623,7 @@ void TextService::UnadviseSinks() {
   StopRefreshTimer();
   StopHintTimer();
   StopEnglishTimer();
+  StopIdleTimer();
   UnadviseLayoutSink();
   if (thread_mgr_ == nullptr) return;
 
@@ -1371,6 +1372,7 @@ HRESULT TextService::ToggleInputMode() noexcept {
       return S_FALSE;
     }
 
+    const bool shown_ascii = key_flow_.ascii_mode();
     const uint32_t gen_before = ipc_client_.focus_generation();
     RestoreServerSession(context.Get(), /*may_edit=*/true,
                          /*sync_uncertain=*/false);
@@ -1392,7 +1394,6 @@ HRESULT TextService::ToggleInputMode() noexcept {
           (state.allowed_actions & protocol::kMenuAllowInputOptions) == 0) {
         return S_FALSE;
       }
-      const bool shown_ascii = key_flow_.ascii_mode();
       SyncMode(key_flow_.composing(), state.ascii_mode);
       menu_state_uncertain_ = false;
       if (IsMenuInputBusy()) return S_FALSE;

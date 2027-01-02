@@ -4,6 +4,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <objbase.h>
 #include <shellapi.h>
 
 #include <chrono>
@@ -26,8 +27,13 @@ bool LaunchPathAsync(std::wstring path) {
   if (path.empty()) return false;
   try {
     std::thread([target = std::move(path)]() {
+      const HRESULT com = CoInitializeEx(
+          nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
       const INT_PTR rc = reinterpret_cast<INT_PTR>(ShellExecuteW(
           nullptr, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+      if (SUCCEEDED(com)) {
+        CoUninitialize();
+      }
       if (rc <= 32) {
         ServerLog("stage=menu_launch failed code=%lld", static_cast<long long>(rc));
       }
