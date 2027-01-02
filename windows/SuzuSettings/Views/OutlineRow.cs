@@ -38,7 +38,8 @@ public sealed partial class OutlineRow : ObservableObject
     public string Name { get; }
 
     /// <summary>段标题右边的小字。</summary>
-    public string Trailing { get; } = "";
+    [ObservableProperty]
+    private string _trailing = "";
 
     /// <summary>段标题是否显示“新建分组”按钮。</summary>
     [ObservableProperty]

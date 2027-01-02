@@ -239,6 +239,7 @@ public sealed partial class AppearanceOutliner : UserControl
                     dst.Expanded = src.Expanded;
                     dst.PartCount = src.PartCount;
                     dst.Indent = src.Indent;
+                    dst.Trailing = src.Trailing;
                     dst.ShowNewGroup = src.ShowNewGroup;
                 }
             }

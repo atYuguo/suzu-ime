@@ -30,7 +30,7 @@ public sealed class NumberCell : UserControl
     private bool _focused, _following;
     private bool _scrubPending, _scrubbing;
     private Point _scrubStart;
-    private double _scrubLastY, _scrubUp, _scrubBase;
+    private double _scrubLastY, _scrubRaw;
     private uint _scrubPointerId;
 
     public NumberCell(FieldAxis? axis = null)
@@ -87,15 +87,26 @@ public sealed class NumberCell : UserControl
     public double Step { get; set; } = 1;
     public bool Dragging => _grip?.Dragging == true || _scrubbing;
 
-    /// <summary>往上拖 up 像素后的数值，按步长取整；按住 Shift 快 10 倍。与 Mac NumberScrub.value 一致。</summary>
-    public static double ScrubValue(double from, double up, bool fast, double min, double max, double step)
+    /// <summary>往上拖 up 像素后的连续数值（不取整），用于增量累加，途中按松 Shift 不跳变。</summary>
+    public static double ScrubAdvance(double current, double deltaUp, bool fast, double min, double max, double step)
     {
         double hi = Math.Max(min, max);
         double perPoint = Math.Max(step / 2, (hi - min) / 600) * (fast ? 10 : 1);
-        double raw = Math.Clamp(from + up * perPoint, min, hi);
-        if (step <= 0) return raw;
-        return Math.Clamp(Math.Round(min + Math.Round((raw - min) / step) * step, 4), min, hi);
+        return Math.Clamp(current + deltaUp * perPoint, min, hi);
     }
+
+    /// <summary>将连续数值按步长取整并夹紧到区间内。</summary>
+    public static double ScrubSnap(double raw, double min, double max, double step)
+    {
+        double hi = Math.Max(min, max);
+        double clamped = Math.Clamp(raw, min, hi);
+        if (step <= 0) return clamped;
+        return Math.Clamp(Math.Round(min + Math.Round((clamped - min) / step) * step, 4), min, hi);
+    }
+
+    /// <summary>往上拖 up 像素后的数值，按步长取整；按住 Shift 快 10 倍。与 Mac NumberScrub.value 一致。</summary>
+    public static double ScrubValue(double from, double up, bool fast, double min, double max, double step) =>
+        ScrubSnap(ScrubAdvance(from, up, fast, min, max, step), min, max, step);
 
     private void OnScrubPressed(object sender, PointerRoutedEventArgs e)
     {
@@ -119,6 +130,7 @@ public sealed class NumberCell : UserControl
             EndScrub();
             return;
         }
+        double deltaUp;
         if (!_scrubbing)
         {
             double dx = pt.Position.X - _scrubStart.X, dy = pt.Position.Y - _scrubStart.Y;
@@ -133,18 +145,19 @@ public sealed class NumberCell : UserControl
             if (!_scrubArea.CapturePointer(e.Pointer)) return;
             Commit();
             _scrubbing = true;
-            _scrubBase = _value;
-            _scrubUp = _scrubStart.Y - pt.Position.Y;
+            _scrubRaw = _value;
+            deltaUp = _scrubStart.Y - pt.Position.Y;
             _scrubLastY = pt.Position.Y;
             ProtectedCursor = InputSystemCursor.Create(InputSystemCursorShape.SizeNorthSouth);
         }
         else
         {
-            _scrubUp += _scrubLastY - pt.Position.Y;
+            deltaUp = _scrubLastY - pt.Position.Y;
             _scrubLastY = pt.Position.Y;
         }
         bool fast = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
-        Push(ScrubValue(_scrubBase, _scrubUp, fast, Minimum, Maximum, Step));
+        _scrubRaw = ScrubAdvance(_scrubRaw, deltaUp, fast, Minimum, Maximum, Step);
+        Push(ScrubSnap(_scrubRaw, Minimum, Maximum, Step));
         e.Handled = true;
     }
 

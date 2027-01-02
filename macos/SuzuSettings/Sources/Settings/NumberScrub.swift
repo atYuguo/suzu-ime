@@ -18,33 +18,54 @@ struct NumberScrub: NSViewRepresentable {
         view.enabled = enabled
     }
 
+    /// 往上拖 up 点后的连续数值（不取整），用于增量累加，途中按松 ⇧ 不跳变
+    static func advance(_ current: Double, up: Double, fast: Bool, range: ClosedRange<Double>, step: Double) -> Double {
+        let perPoint = max(step / 2, (range.upperBound - range.lowerBound) / 600) * (fast ? 10 : 1)
+        return (current + up * perPoint).clamped(to: range)
+    }
+
+    /// 按步长取整并夹紧到区间内
+    static func snap(_ raw: Double, range: ClosedRange<Double>, step: Double) -> Double {
+        let clamped = raw.clamped(to: range)
+        guard step > 0 else { return clamped }
+        return (range.lowerBound + ((clamped - range.lowerBound) / step).rounded() * step).clamped(to: range)
+    }
+
     /// 往上拖 up 点后的数值，按步长取整
     static func value(from base: Double, up: Double, fast: Bool, range: ClosedRange<Double>, step: Double) -> Double {
-        let perPoint = max(step / 2, (range.upperBound - range.lowerBound) / 600) * (fast ? 10 : 1)
-        let raw = (base + up * perPoint).clamped(to: range)
-        guard step > 0 else { return raw }
-        return (range.lowerBound + ((raw - range.lowerBound) / step).rounded() * step).clamped(to: range)
+        snap(advance(base, up: up, fast: fast, range: range, step: step), range: range, step: step)
     }
 
     final class ScrubView: NSView {
         var spec: NumberScrub?
         var enabled = true
         private var press: NSEvent?
-        /// 正在拖：按下时的数值、累计往上的距离、上次给出的数值。整段用按下时的那份设置，单位中途变了也不跳
-        private var drag: (spec: NumberScrub, base: Double, up: Double, last: Double)?
+        private var cursorPushed = false
+        /// 正在拖：按下时的设置、连续累加值、上次给出的数值。整段用按下时的那份设置，单位中途变了也不跳
+        private var drag: (spec: NumberScrub, raw: Double, last: Double)?
 
         override func hitTest(_ point: NSPoint) -> NSView? { enabled ? super.hitTest(point) : nil }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { false }
         override func resetCursorRects() {
             if enabled { addCursorRect(bounds, cursor: spec?.editing == true ? .iBeam : .resizeUpDown) }
         }
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil { endDrag() }
+            super.viewWillMove(toWindow: newWindow)
+        }
 
         override func mouseDown(with event: NSEvent) { press = event }
 
+        override func rightMouseDown(with event: NSEvent) {
+            guard let field = field(in: window?.contentView) else { super.rightMouseDown(with: event); return }
+            if field.currentEditor() == nil { window?.makeFirstResponder(field) }
+            if let editor = field.currentEditor() as? NSTextView { editor.rightMouseDown(with: event) } else { field.rightMouseDown(with: event) }
+        }
+
         override func mouseDragged(with event: NSEvent) {
             if var d = drag {
-                d.up -= event.deltaY
-                let next = NumberScrub.value(from: d.base, up: d.up, fast: event.modifierFlags.contains(.shift), range: d.spec.range, step: d.spec.step)
+                d.raw = NumberScrub.advance(d.raw, up: -event.deltaY, fast: event.modifierFlags.contains(.shift), range: d.spec.range, step: d.spec.step)
+                let next = NumberScrub.snap(d.raw, range: d.spec.range, step: d.spec.step)
                 if next != d.last { d.spec.change(next) }
                 d.last = next
                 drag = d
@@ -55,8 +76,8 @@ struct NumberScrub: NSViewRepresentable {
             guard max(abs(dx), abs(dy)) >= 3 else { return }
             if abs(dy) >= abs(dx) {
                 let base = spec.begin()
-                drag = (spec, base, 0, base)
-                NSCursor.resizeUpDown.set()
+                drag = (spec, base, base)
+                if !cursorPushed { NSCursor.resizeUpDown.push(); cursorPushed = true }
             } else {
                 self.press = nil
                 forward(press)   // 横着划选
@@ -64,10 +85,17 @@ struct NumberScrub: NSViewRepresentable {
         }
 
         override func mouseUp(with event: NSEvent) {
-            defer { (press, drag) = (nil, nil) }
-            guard drag == nil, let press else { return }
+            let wasDragging = drag != nil
+            let pressed = press
+            endDrag()
+            guard !wasDragging, let pressed else { return }
             window?.postEvent(event, atStart: true)   // 输入框按下后要等到这个松开
-            forward(press)
+            forward(pressed)
+        }
+
+        private func endDrag() {
+            (press, drag) = (nil, nil)
+            if cursorPushed { NSCursor.pop(); cursorPushed = false }
         }
 
         private func forward(_ event: NSEvent) {

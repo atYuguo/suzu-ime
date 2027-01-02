@@ -441,7 +441,7 @@ private struct GalleryThemeCard: View {
                     .frame(maxWidth: .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: 9))
                 if !loading, item.settings.usesScene || media.animated {
-                    GalleryKindBadge(kind: media.traced ? .traced : item.settings.usesScene ? .scene : .motion)
+                    GalleryKindBadge(kind: item.settings.usesScene ? (media.traced ? .traced : .scene) : .motion)
                         .frame(maxWidth: .infinity, alignment: .topTrailing)
                         .padding(8)
                 }
