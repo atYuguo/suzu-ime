@@ -80,6 +80,7 @@ class FakeMenuServer {
   void SetFailExecBusyAfterApply(bool fail) {
     fail_exec_busy_after_apply_.store(fail);
   }
+  void SetEnglishIdleRevert(bool on) { english_idle_revert_.store(on); }
   void SetSupportMenuState(bool support) {
     support_menu_state_.store(support);
   }
@@ -130,6 +131,7 @@ class FakeMenuServer {
               snap.session_id = req.session_id;
               snap.focus_gen = req.focus_gen;
               snap.ascii_mode = ascii_.load();
+              snap.english_idle_revert = english_idle_revert_.load();
               EncodeSnapshotResponse(snap, out);
               conn.SendFrame(
                   static_cast<uint16_t>(MessageType::kSnapshotResponse),
@@ -228,6 +230,7 @@ class FakeMenuServer {
   std::atomic<bool> ascii_{false};
   std::atomic<bool> fail_exec_busy_after_apply_{false};
   std::atomic<bool> support_menu_state_{true};
+  std::atomic<bool> english_idle_revert_{false};
   std::atomic<bool> process_key_toggles_ascii_{false};
   std::atomic<bool> reply_composing_on_alpha_{false};
   std::mutex mu_;
@@ -900,6 +903,41 @@ int main() {
     CHECK(GetButtonText(btn.Get()) == L"英");
     CHECK(server.TakeLog() == std::vector<std::string>{"state"});
     CHECK(SUCCEEDED(svc->Deactivate()));
+  }
+
+  // Case 7b: The server went back to Chinese by itself (English idle). The timer
+  // corrects the button; a click on a stale button only corrects it.
+  {
+    server.SetSupportMenuState(true);
+    server.SetEnglishIdleRevert(true);
+    server.ResetAscii(true);
+    ComPtr<FakeThreadMgr> tm;
+    tm.Attach(new FakeThreadMgr(doc.Get()));
+    ComPtr<TextService> svc;
+    svc.Attach(new TextService(pipe));
+    CHECK(SUCCEEDED(svc->ActivateEx(tm.Get(), 1, 0)));
+    auto btn = tm->GetButton();
+    CHECK(btn != nullptr && GetButtonText(btn.Get()) == L"英");
+    (void)server.TakeLog();
+
+    svc->OnIdleTimer();
+    CHECK(GetButtonText(btn.Get()) == L"英");
+    server.ResetAscii(false);
+    svc->OnIdleTimer();
+    CHECK(GetButtonText(btn.Get()) == L"中");
+    CHECK(server.TakeLog() == (std::vector<std::string>{"state", "state"}));
+    svc->OnIdleTimer();
+    CHECK(server.TakeLog().empty());
+
+    CHECK(btn->OnClick(TF_LBI_CLK_LEFT, pt, &area) == S_OK);
+    CHECK(GetButtonText(btn.Get()) == L"英");
+    server.ResetAscii(false);
+    (void)server.TakeLog();
+    CHECK(btn->OnClick(TF_LBI_CLK_LEFT, pt, &area) == S_OK);
+    CHECK(GetButtonText(btn.Get()) == L"中");
+    CHECK(server.TakeLog() == std::vector<std::string>{"state"});
+    CHECK(SUCCEEDED(svc->Deactivate()));
+    server.SetEnglishIdleRevert(false);
   }
 
   // Case 8: Left-click toggles 中 -> 英 -> 中 via input menu state/commands,

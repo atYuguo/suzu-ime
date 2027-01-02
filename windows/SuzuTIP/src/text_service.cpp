@@ -690,6 +690,7 @@ void TextService::ResetInputState() {
   CancelSwap();
   StopHintTimer();
   StopEnglishTimer();
+  StopIdleTimer();
   english_key_ms_ = 0;
   candidate_window_.Hide();
   key_flow_.Reset((GetKeyState(VK_SHIFT) & 0x8000) != 0);
@@ -1175,6 +1176,8 @@ bool TextService::SendCapsLock(ITfContext* context, int32_t modifiers) {
 void TextService::SyncMode(bool composing, bool ascii) {
   key_flow_.OnSnapshot(composing, ascii);
   if (auto button = mode_button_) button->Update(ascii);
+  if (!ascii) StopIdleTimer();
+  else if (idle_timer_ == 0) StartIdleTimer();
 }
 
 void TextService::SetSecureFocus(bool secure) {
@@ -1259,7 +1262,7 @@ HRESULT TextService::ShowInputMenu(POINT pt, const RECT* area) noexcept {
     if (!active_ || focus_secure_ || ipc_client_.focus_generation() != gen_before) {
       return S_FALSE;
     }
-    if (menu_state_uncertain_ && state.has_session) {
+    if (state.has_session) {
       SyncMode(key_flow_.composing(), state.ascii_mode);
       menu_state_uncertain_ = false;
     }
@@ -1389,11 +1392,17 @@ HRESULT TextService::ToggleInputMode() noexcept {
           (state.allowed_actions & protocol::kMenuAllowInputOptions) == 0) {
         return S_FALSE;
       }
-      if (menu_state_uncertain_) {
-        SyncMode(key_flow_.composing(), state.ascii_mode);
-        menu_state_uncertain_ = false;
-      }
+      const bool shown_ascii = key_flow_.ascii_mode();
+      SyncMode(key_flow_.composing(), state.ascii_mode);
+      menu_state_uncertain_ = false;
       if (IsMenuInputBusy()) return S_FALSE;
+      // 显示的已经过时：用户要的正是现在这个状态，更正显示就够了，再切反而切回去。
+      if (state.ascii_mode != shown_ascii) {
+        protocol::SnapshotResponse now{};
+        now.ascii_mode = state.ascii_mode;
+        ShowModeToast(context.Get(), now, shown_ascii);
+        return S_OK;
+      }
 
       const protocol::InputMenuCommand cmd =
           state.ascii_mode ? protocol::InputMenuCommand::kSetAsciiModeOff
@@ -1563,6 +1572,7 @@ STDMETHODIMP TextService::OnSetFocus(ITfDocumentMgr* dim_focus,
 
     ITfContext* context = nullptr;
     if (FAILED(dim_focus->GetTop(&context)) || context == nullptr) {
+      SetSecureFocus(false);  // 上一个框的标记不能留着，按键时再读
       return S_OK;
     }
     AdviseLayoutSink(context);
@@ -2197,6 +2207,14 @@ void CALLBACK EnglishTimerProc(HWND, UINT, UINT_PTR, DWORD) {
   if (t_english_owner != nullptr) t_english_owner->OnEnglishTimer();
 }
 
+constexpr ULONGLONG kIdleRevertMs = 600 * 1000 + 2000;  // 比服务的 EnglishIdle::kTimeoutMs 稍晚
+constexpr UINT kIdlePollMs = 15000;
+thread_local TextService* t_idle_owner = nullptr;
+
+void CALLBACK IdleTimerProc(HWND, UINT, UINT_PTR, DWORD) {
+  if (t_idle_owner != nullptr) t_idle_owner->OnIdleTimer();
+}
+
 thread_local TextService* t_hint_owner = nullptr;
 
 void CALLBACK HintTimerProc(HWND, UINT, UINT_PTR, DWORD) {
@@ -2386,6 +2404,42 @@ void TextService::StopEnglishTimer() noexcept {
     english_timer_ = 0;
   }
   if (t_english_owner == this) t_english_owner = nullptr;
+}
+
+// 英文闲置够久，服务会自己切回中文，但没法通知 TIP，只能去问，任务栏上的“英”才会变。
+// 这个框里按过键就等到点再问；没按过时不知道服务从何时算起，隔一会儿问一次。
+void TextService::StartIdleTimer() noexcept {
+  StopIdleTimer();
+  if (!mode_button_ || !ipc_client_.english_idle_revert() || !ipc_client_.CanInputMenu() || !ipc_client_.IsConnected()) return;
+  UINT wait = kIdlePollMs;
+  if (english_key_ms_ != 0) {
+    const ULONGLONG passed = GetTickCount64() - english_key_ms_;
+    if (passed + kIdlePollMs < kIdleRevertMs) wait = static_cast<UINT>(kIdleRevertMs - passed);
+  }
+  t_idle_owner = this;
+  idle_timer_ = SetTimer(nullptr, 0, wait, IdleTimerProc);
+}
+
+void TextService::StopIdleTimer() noexcept {
+  if (idle_timer_ != 0) {
+    KillTimer(nullptr, idle_timer_);
+    idle_timer_ = 0;
+  }
+  if (t_idle_owner == this) t_idle_owner = nullptr;
+}
+
+void TextService::OnIdleTimer() {
+  try {
+    StopIdleTimer();
+    if (!active_ || !key_flow_.ascii_mode()) return;
+    const bool recent = english_key_ms_ != 0 && GetTickCount64() - english_key_ms_ < kIdleRevertMs;
+    protocol::InputMenuStateResponse state{};
+    if (!recent && !menu_open_ && !IsMenuInputBusy() && ipc_client_.GetInputMenuState(state) && state.has_session) {
+      SyncMode(false, state.ascii_mode);
+    }
+    if (key_flow_.ascii_mode() && idle_timer_ == 0) StartIdleTimer();
+  } catch (...) {
+  }
 }
 
 void TextService::StartHintTimer() noexcept {

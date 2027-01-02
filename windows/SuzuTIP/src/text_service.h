@@ -110,6 +110,7 @@ class TextService final : public ITfTextInputProcessorEx,
   void OnRefreshTimer();
   // 停在英文时按过键：报给服务，重新计时。
   void OnEnglishTimer();
+  void OnIdleTimer();
   // 焦点停稳了：停在英文就在光标旁提示。
   void OnHintTimer();
 
@@ -174,6 +175,8 @@ class TextService final : public ITfTextInputProcessorEx,
   void StartHintTimer() noexcept;
   void StopHintTimer() noexcept;
   void StopEnglishTimer() noexcept;
+  void StartIdleTimer() noexcept;
+  void StopIdleTimer() noexcept;
 
   // ---- 语音输入（见 text_service_voice.cpp）----
   enum class VoiceState { kIdle, kListening, kFinishing };
@@ -324,6 +327,7 @@ class TextService final : public ITfTextInputProcessorEx,
   bool catching_up_ = false;  // 这段组字里排过队或某一键等得久
   UINT_PTR refresh_timer_ = 0;
   UINT_PTR english_timer_ = 0;
+  UINT_PTR idle_timer_ = 0;
   UINT_PTR hint_timer_ = 0;
   VoiceHold voice_hold_;
   VoiceState voice_state_ = VoiceState::kIdle;
