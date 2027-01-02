@@ -92,6 +92,9 @@ function Test-Settings([string]$ControlPath) {
         Pop-Location
         if (Test-Path -LiteralPath $report) {
             [xml]$trx = Get-Content -LiteralPath $report -Raw -Encoding UTF8
+            $counts = $trx.TestRun.ResultSummary.Counters
+            Write-Host "::notice title=Windows settings tests::$($counts.passed) passed, $($counts.failed) failed, $($counts.total) total"
+            if ([int]$counts.executed -eq 0) { throw 'No Windows settings tests ran.' }
             foreach ($test in $trx.TestRun.Results.UnitTestResult) {
                 if ($test.outcome -ne 'Failed') { continue }
                 $message = "$($test.testName) $($test.Output.ErrorInfo.Message) $($test.Output.ErrorInfo.StackTrace)"

@@ -182,7 +182,21 @@ public class UpdateDialogViewModelTests
         _updater.State = new UpdateState { CachedLatest = Rel("4.2.0.2") };
         AboutViewModel vm = Create();
         await vm.ActivateAsync(CancellationToken.None);
-        await vm.InstallUpdateCommand.ExecuteAsync(null);
+        // FakeUpdater 同步报告进度并返回结果。避免 xUnit 把进度调度到另一个工作线程，
+        // 让进度回调与安装完成提示并发写入。WinUI 在同一 UI 线程处理这两步。
+        SynchronizationContext? previous = SynchronizationContext.Current;
+        Task install;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(null);
+            install = vm.InstallUpdateCommand.ExecuteAsync(null);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
+        await install;
+        Assert.Equal(100, vm.DownloadPercent);
         Assert.Equal(@"C:\dl\suzu-windows-v4.2.0.2-x64.exe", _updater.Launched);
         Assert.Equal(_updater.Launched, vm.LaunchedInstaller);
         Assert.False(vm.CanDownloadInDialog);
