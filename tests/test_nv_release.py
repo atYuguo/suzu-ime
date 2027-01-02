@@ -61,6 +61,17 @@ class NVRelease(unittest.TestCase):
         with self.assertRaises(SystemExit):
             nv.check_ref("macos", branch, VERSION)
 
+    def test_separate_mac_source_does_not_change_windows_or_bypass_source_check(self):
+        self.assertNotIn(("windows", "4.2.0.2"), nv.PLATFORM_SOURCES)
+        tag, pinned = nv.PLATFORM_SOURCES["macos", "4.2.0.2"]
+        self.assertEqual(tag, "NV-Hardened-macos-v4.2.0.2")
+        self.assertEqual(len(pinned), 40)
+        with self.assertRaises(SystemExit):
+            nv.check_build_changes(["macos/SuzuSettings/Sources/Settings/ParametersView.swift"])
+        with patch.object(nv, "api", return_value={"sha": COMMIT}):
+            with self.assertRaisesRegex(SystemExit, "platform source tag changed"):
+                nv.publish("NV-Hardened-v4.2.0.2", "4.2.0.2", COMMIT, {}, "b" * 40, "macos")
+
     def test_fail_closed(self):
         sidecar, installer = self.make("windows")
         installer.write_bytes(b"MZchanged")

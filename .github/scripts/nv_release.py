@@ -10,6 +10,11 @@ import sys
 REPO = "atYuguo/suzu-ime"
 BASE = "1f4a65036cf4caa416add5719673392e46b0182d"  # Suzu-ime-v4.2.0
 CHANNEL = "NV-Hardened-v"
+# Windows was published before the Swift 6.3 IRGen problem was isolated.
+# Pin the first macOS build separately without moving the original tag.
+PLATFORM_SOURCES = {
+    ("macos", "4.2.0.2"): ("NV-Hardened-macos-v4.2.0.2", "835b07729b8247023478143fbd364b995ef51e63"),
+}
 INSTALLERS = {"windows": "suzu-windows-v{}-x64.exe", "macos": "suzu-macos-v{}.pkg"}
 
 
@@ -60,7 +65,14 @@ def validate(platform, publishing):
     source = output("git", "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}")
     if ref.startswith(f"refs/heads/{tag}-{platform}-build"):
         subprocess.run(["git", "merge-base", "--is-ancestor", source, commit], check=True)
-        changes = output("git", "diff", "--no-renames", "--name-only", source, commit, "--")
+        baseline = source
+        if (platform, version) in PLATFORM_SOURCES:
+            tag_name, baseline = PLATFORM_SOURCES[platform, version]
+            require(output("git", "rev-parse", "--verify", f"refs/tags/{tag_name}^{{commit}}") == baseline,
+                    "Unexpected platform source tag")
+            subprocess.run(["git", "merge-base", "--is-ancestor", source, baseline], check=True)
+            subprocess.run(["git", "merge-base", "--is-ancestor", baseline, commit], check=True)
+        changes = output("git", "diff", "--no-renames", "--name-only", baseline, commit, "--")
         check_build_changes(changes.splitlines())
     else:
         require(commit == source, "Version tag does not match build")
@@ -124,6 +136,10 @@ def api(path, *args):
 
 def publish(tag, version, commit, files, build=None, platform=None):
     require(api(f"commits/{tag}")["sha"] == commit, "Remote version tag changed")
+    snapshot = PLATFORM_SOURCES.get((platform, version))
+    if snapshot:
+        tag_name, pinned = snapshot
+        require(api(f"commits/{tag_name}")["sha"] == pinned, "Remote platform source tag changed")
     title = f"Suzu IME · NV-Hardened v{version}"
     notes = Path(".github/NV-RELEASE.md").read_text().strip()
     source = f"https://github.com/{REPO}/tree/{commit}"
@@ -146,7 +162,13 @@ def publish(tag, version, commit, files, build=None, platform=None):
         label = {"windows": "Windows", "macos": "macOS"}[platform]
         recipe = f"[{label} 构建配置](https://github.com/{REPO}/commit/{build})"
         if recipe not in release["body"]:
-            body = release["body"].rstrip() + f"\n\n{recipe} · 应用源码与版本标签一致。"
+            body = release["body"].rstrip()
+            if snapshot:
+                body = body.replace(f"[构建源码]({source})", f"[Windows 源码]({source})")
+                body += (f"\n\n[macOS 源码](https://github.com/{REPO}/tree/{pinned}) · {recipe}"
+                         f" · `{tag_name}` 使用显式闭包，修复 Swift 编译器在生成设置界面时的崩溃。")
+            else:
+                body += f"\n\n{recipe} · 应用源码与版本标签一致。"
             edits.extend(["-f", "body=" + body])
     if release["draft"]:
         edits.extend(["-F", "draft=false"])
