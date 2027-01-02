@@ -14,11 +14,16 @@ class PrivacyPolicyTest :
             ReadHttp.accepts(url.toHttpUrl(), source, redirect)
 
         "only the fork can supply an APK or update metadata" {
-            val asset = "https://github.com/atYuguo/suzu-ime/releases/download/Suzu-ime-v4.2.0/suzu-android-v4.2.0-arm64-i8mm.apk"
+            val asset = "https://github.com/atYuguo/suzu-ime/releases/download/NV-Hardened-v4.2.0.1/suzu-android-v4.2.0.1-arm64-i8mm.apk"
             accepts(asset, Source.UPDATE) shouldBe true
-            accepts("$asset.sha256", Source.UPDATE) shouldBe true
+            accepts("$asset.sha256", Source.UPDATE) shouldBe false
+            accepts(asset.replace("-i8mm.apk", ".apk"), Source.UPDATE) shouldBe true
             accepts(AppUpdater.RELEASES_API, Source.UPDATE) shouldBe true
             for (url in listOf(
+                "https://github.com/atYuguo/suzu-ime/releases/latest",
+                asset.replace("NV-Hardened-v", "Suzu-ime-v"),
+                asset.replace("4.2.0.1", "4.2.0"),
+                asset.replace("android-v4.2.0.1", "android-v4.2.0.2"),
                 asset.replace("atYuguo", "1zumiii"), asset.replace("github.com", "download.suzu-ime.com"),
                 asset.replace("https:", "http:"), asset.replace("github.com", "github.com.example"),
                 "$asset?message=test", "https://mirror.suzu-ime.com/catalog/models.json",

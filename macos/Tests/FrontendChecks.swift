@@ -702,63 +702,51 @@ struct FrontendChecks {
         try check(v1 != nil && v2 != nil && v3 != nil, "Parse semantic versions")
         try check(v1! < v2! && v2! < v3!, "Compare semantic versions numerically")
 
-        // 从混合多平台 GitHub Releases 中筛选最新 macOS 正式版
-        let json = """
-        [
-          {
-            "tag_name": "android-v0.9.0",
-            "name": "Android v0.9.0",
-            "body": "Android release",
-            "html_url": "https://github.com/atYuguo/suzu-ime/releases/tag/android-v0.9.0",
-            "draft": false,
-            "prerelease": false,
-            "assets": [
-              {"name": "suzu-android-0.9.0.apk", "size": 1024, "browser_download_url": "https://example.com/a.apk"}
-            ]
-          },
-          {
-            "tag_name": "macos-v0.4.0-beta1",
-            "name": "macOS Beta",
-            "body": "Pre-release",
-            "html_url": "https://github.com/atYuguo/suzu-ime/releases/tag/macos-v0.4.0-beta1",
-            "draft": false,
-            "prerelease": true,
-            "assets": [
-              {"name": "suzu-macos-0.4.0.pkg", "size": 2048, "browser_download_url": "https://example.com/beta.pkg"}
-            ]
-          },
-          {
-            "tag_name": "Suzu-ime-v0.3.0",
-            "name": "Suzu macOS v0.3.0",
-            "body": "修复若干问题",
-            "html_url": "https://github.com/atYuguo/suzu-ime/releases/tag/Suzu-ime-v0.3.0",
-            "draft": false,
-            "prerelease": false,
-            "assets": [
-              {
-                "name": "suzu-macos-v0.3.0.pkg",
-                "size": 12345678,
-                "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-                "browser_download_url": "https://github.com/atYuguo/suzu-ime/releases/download/Suzu-ime-v0.3.0/suzu-macos-v0.3.0.pkg"
-              }
-            ]
-          }
+        // 同一个仓库内有不同发布通道、只发布一端的版本和分批到达的资产。
+        let current = SemanticVersion(major: 4, minor: 2, patch: 0, revision: 1)
+        try check(SemanticVersion.parse("4.2.0.1") == current && current.description == "4.2.0.1", "Four-part NV version")
+        try check(SemanticVersion.parse("4.2.0")! < current && current < SemanticVersion.parse("4.2.0.10")!, "Numeric comparison of revisions")
+        let hash = String(repeating: "abcdef01", count: 8)
+        func row(_ version: String, channel: String = "NV-Hardened-v", windowsOnly: Bool = false) -> String {
+            let tag = "\(channel)\(version)"
+            let base = "https://github.com/atYuguo/suzu-ime/releases"
+            let file = windowsOnly ? "suzu-windows-v\(version).zip" : "suzu-macos-v\(version).pkg"
+            return """
+            {"tag_name":"\(tag)","html_url":"\(base)/tag/\(tag)","draft":false,"prerelease":false,
+             "assets":[{"name":"\(file).sha256","size":88,"browser_download_url":"\(base)/download/\(tag)/\(file).sha256"},
+                       {"name":"\(file)","size":12345678,"digest":"sha256:\(hash)","browser_download_url":"\(base)/download/\(tag)/\(file)"}]}
+            """
+        }
+        func pick(_ rows: [String]) throws -> GitHubReleaseInfo? {
+            try AppUpdater.selectLatestMacRelease(from: Data("[\(rows.joined(separator: ","))]".utf8))
+        }
+        let good = row("4.2.0.10")
+        let ignored = [
+            row("5.0.0.1", windowsOnly: true),
+            row("5.0.0.1", channel: "Hardened-v"), row("5.0.0.1", channel: "Suzu-ime-v"),
+            row("5.0.0.1", channel: "nv-hardened-v"), row("5.0.0"), row("5.0.0.0"), row("5.0.0.01"),
+            row("5.0.0.1-beta"), row("5.0.0.1.2"), row("5.0.0.65536"),
+            good.replacingOccurrences(of: "atYuguo", with: "1zumiii"),
+            good.replacingOccurrences(of: "https://github.com/", with: "https://mirror.suzu-ime.com/"),
+            good.replacingOccurrences(of: "sha256:", with: "sha1:"),
+            good.replacingOccurrences(of: "digest", with: "missing"),
+            good.replacingOccurrences(of: hash, with: String(repeating: "g", count: 64)),
+            good.replacingOccurrences(of: hash, with: String(hash.dropLast())),
+            good.replacingOccurrences(of: "releases/download/", with: "releases/download/../"),
+            good.replacingOccurrences(of: "suzu-macos-v4.2.0.10", with: "suzu-macos-v4.2.0.1"),
+            good.replacingOccurrences(of: "12345678", with: "0"),
+            good.replacingOccurrences(of: "\"draft\":false", with: "\"draft\":true"),
+            good.replacingOccurrences(of: "\"prerelease\":false", with: "\"prerelease\":true")
         ]
-        """
-        let picked = try AppUpdater.selectLatestMacRelease(from: Data(json.utf8))
-        try check(picked?.version == SemanticVersion(major: 0, minor: 3, patch: 0), "Pick latest stable macOS release")
-        try check(picked?.assetName == "suzu-macos-v0.3.0.pkg", "Pick macOS pkg asset")
-        try check(picked?.assetSHA256?.count == 64, "Extract sha256 digest")
-
-        // Reject old update channels, non-hex and missing hashes, and unexpected URLs.
-        for changed in [
-            json.replacingOccurrences(of: "atYuguo", with: "1zumiii"),
-            json.replacingOccurrences(of: "https://github.com/", with: "https://mirror.suzu-ime.com/"),
-            json.replacingOccurrences(of: "sha256:", with: "sha1:"),
-            json.replacingOccurrences(of: "0123456789abcdef", with: "0123456789abcdeg"),
-            json.replacingOccurrences(of: "releases/download/", with: "releases/download/../")
-        ] {
-            try check(try AppUpdater.selectLatestMacRelease(from: Data(changed.utf8)) == nil, "Reject untrusted release")
+        for bad in ignored { try check(try pick([bad]) == nil, "Reject unrelated or incomplete package") }
+        let picked = try pick(ignored + [row("4.2.0.9"), good, row("4.2.0.2")])
+        try check(picked?.version == SemanticVersion(major: 4, minor: 2, revision: 10), "Pick highest stable macOS revision")
+        try check(picked?.assetName == "suzu-macos-v4.2.0.10.pkg" && picked?.assetSHA256 == hash, "Pick exact asset and SHA-256")
+        let download = ReadOnlyHTTP(.package)
+        try check(download.accepts(URLRequest(url: picked!.assetURL)), "NV-Hardened package endpoint")
+        for bad in ["Hardened-v", "Suzu-ime-v", "NV-Hardened-v0."] {
+            let url = URL(string: picked!.assetURL.absoluteString.replacingOccurrences(of: "NV-Hardened-v", with: bad))!
+            try check(!download.accepts(URLRequest(url: url)), "Reject unrelated tag at download boundary")
         }
 
         // 节流与通知频控：每 6 小时自动检查，应用内持续显示，同版本系统通知 3 天冷却，跳过后静默
@@ -770,7 +758,7 @@ struct FrontendChecks {
         try check(!AppUpdater.shouldAutoCheck(state: st, now: t0.addingTimeInterval(5 * 3600)), "Skip within 6 hours")
         try check(AppUpdater.shouldAutoCheck(state: st, now: t0.addingTimeInterval(6 * 3600 + 1)), "Due after 6 hours")
 
-        let cur = SemanticVersion(major: 0, minor: 2, patch: 1)
+        let cur = current
         try check(AppUpdater.shouldNotify(release: picked!, current: cur, state: st, now: t0), "Notify first time")
         st.lastNotifiedVersion = picked!.version.description
         st.lastNotifiedAt = t0
@@ -784,9 +772,18 @@ struct FrontendChecks {
 
         // 持久化读写
         let dir = root.appendingPathComponent("updater-state", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data(#"{"autoCheckEnabled":false,"skippedVersion":"4.2.0.10"}"#.utf8)
+            .write(to: dir.appendingPathComponent("update_state.hardened.json"))
+        let migrated = UpdateState.load(from: dir)
+        try check(!migrated.autoCheckEnabled && migrated.skippedVersion == nil, "Only inherit legacy opt-out")
         st.cachedLatest = picked
         st.save(to: dir)
         let reloaded = UpdateState.load(from: dir)
-        try check(reloaded.skippedVersion == "0.3.0" && reloaded.cachedLatest?.assetName == "suzu-macos-v0.3.0.pkg", "Persist update state")
+        try check(reloaded.skippedVersion == "4.2.0.10" && reloaded.cachedLatest?.assetName == "suzu-macos-v4.2.0.10.pkg", "Persist update state")
+        let file = dir.appendingPathComponent(UpdateState.fileName)
+        let stale = try String(contentsOf: file, encoding: .utf8).replacingOccurrences(of: "NV-Hardened-v", with: "Hardened-v")
+        try Data(stale.utf8).write(to: file)
+        try check(UpdateState.load(from: dir).cachedLatest == nil, "Discard stale cross-channel cache")
     }
 }

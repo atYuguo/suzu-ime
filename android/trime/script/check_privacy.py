@@ -61,8 +61,11 @@ require("suzu/voice/VoiceModels.kt", "permit.bind(", "scope.launch(permit)")
 for screen in ("ui/setup/SetupFragment", "suzu/settings/PleromaPrefs", "suzu/settings/VoiceModelPreference"):
     require(screen + ".kt", "ModelPermit.ask(")
 require("suzu/AppUpdater.kt", "api.github.com/repos/atYuguo/suzu-ime/", "github.com/atYuguo/suzu-ime/",
-        "SuzuAssets.downloadUpdate(", 'it.str("browser_download_url") == template.apk.url')
-check(not re.search("ReleaseMirror|1zumiii|mirror.suzu", SOURCES["suzu/AppUpdater.kt"]), "unexpected APK source")
+        "SuzuAssets.downloadUpdate(", 'it.str("browser_download_url") == url')
+require("suzu/AppUpdater.kt", 'TAG_PREFIX = "NV-Hardened-v"', 'it.str("state") == "uploaded"')
+require(read, "Source.UPDATE -> AppUpdater.acceptsApkUrl(url.toString())")
+check(not re.search("ReleaseMirror|1zumiii|mirror.suzu|Suzu-ime-v|/latest", SOURCES["suzu/AppUpdater.kt"]), "unexpected APK source")
+check("/latest" not in SOURCES[read], "cross-channel latest redirect in HTTP policy")
 require(dav, "if (!NetworkAccess.webdav)", "if (!root.isHttps", "isRedirect(res.code)", "RemoteAddress.isInside(",
         'setOf("PROPFIND", "GET", "PUT", "MKCOL", "DELETE")')
 require("suzu/sync/webdav/OfflineActions.kt", 'if (!runningSync && verb != "PROPFIND")')

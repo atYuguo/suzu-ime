@@ -9,7 +9,7 @@ param(
 $ErrorActionPreference = "Stop"
 $here = $PSScriptRoot
 $version = (Get-Content (Join-Path $here "version.txt") -Raw).Trim()
-if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "version.txt 格式不对：$version" }
+if ($version -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw "version.txt 格式不对：$version" }
 
 if (-not $Makensis) {
   $cmd = Get-Command makensis.exe -ErrorAction SilentlyContinue

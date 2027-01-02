@@ -105,17 +105,19 @@ enum MirrorChecks {
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
         var st = UpdateState()
         st.lastCheckedAt = t0
-        st.lastNotifiedVersion = "0.3.0"
+        st.lastNotifiedVersion = "4.2.0.1"
         st.lastNotifiedAt = t0
         try check(!AppUpdater.shouldAutoCheck(state: st, now: t0.addingTimeInterval(30 * 60), interval: AppUpdater.settingsLaunchCheckInterval),
                   "Skip launch check within 1 hour")
         try check(AppUpdater.shouldAutoCheck(state: st, now: t0.addingTimeInterval(3601), interval: AppUpdater.settingsLaunchCheckInterval),
                   "Due launch check after 1 hour")
-        let page = URL(string: "https://github.com/atYuguo/suzu-ime/releases/tag/Suzu-ime-v0.3.1")!
-        let hotfix = GitHubReleaseInfo(tagName: "Suzu-ime-v0.3.1", version: SemanticVersion(major: 0, minor: 3, patch: 1),
-                                       title: "v0.3.1", notes: "", htmlURL: page, assetName: "suzu-macos-v0.3.1.pkg",
-                                       assetURL: page, assetSize: 100, assetSHA256: nil, publishedAt: nil)
-        try check(AppUpdater.shouldNotify(release: hotfix, current: SemanticVersion(major: 0, minor: 2, patch: 1),
+        let tag = "NV-Hardened-v4.2.0.2", name = "suzu-macos-v4.2.0.2.pkg"
+        let page = URL(string: "\(AppUpdater.repoWebURL)/releases/tag/\(tag)")!
+        let asset = URL(string: "\(AppUpdater.repoWebURL)/releases/download/\(tag)/\(name)")!
+        let hotfix = GitHubReleaseInfo(tagName: tag, version: SemanticVersion(major: 4, minor: 2, revision: 2),
+                                       title: "v4.2.0.2", notes: "", htmlURL: page, assetName: name,
+                                       assetURL: asset, assetSize: 100, assetSHA256: String(repeating: "01234567", count: 8), publishedAt: nil)
+        try check(AppUpdater.shouldNotify(release: hotfix, current: SemanticVersion(major: 4, minor: 2, revision: 1),
                                           state: st, now: t0.addingTimeInterval(3600)),
                   "Newer hotfix version bypasses previous version cooldown")
     }

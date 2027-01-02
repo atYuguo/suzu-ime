@@ -205,7 +205,7 @@ public sealed class NetworkRoutes
 
     public static string ProbeUrl(RouteEndpoint endpoint) => endpoint switch
     {
-        RouteEndpoint.GitHub => "https://github.com/atYuguo/suzu-ime/releases/latest",
+        RouteEndpoint.GitHub => UpdateService.ReleasesPage,
         RouteEndpoint.Cloudflare => "https://download.suzu-ime.com/catalog/dicts.json",
         RouteEndpoint.EdgeOne => "https://mirror.suzu-ime.com/catalog/dicts.json",
         RouteEndpoint.HuggingFace => "https://huggingface.co/",

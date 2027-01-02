@@ -77,7 +77,8 @@ if(ANDROID)
   # 不带 i8mm：没有 i8mm 的手机（约 2022 年以前的芯片）一运行就崩溃
   set(SUZU_ANDROID_ARM_ARCH "armv8.2-a+dotprod+fp16" CACHE STRING "Android 的指令集")
   list(APPEND _suzu_infer_flags "-march=${SUZU_ANDROID_ARM_ARCH}")
-elseif(APPLE)
+elseif(APPLE AND (CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR
+    (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")))
   list(APPEND _suzu_infer_flags "-march=armv8.4-a+dotprod+fp16")
 endif()
 if(NOT MSVC)

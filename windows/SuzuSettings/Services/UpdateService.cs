@@ -9,30 +9,29 @@ using System.Text.RegularExpressions;
 
 namespace SuzuSettings.Services;
 
-/// <summary>语义化版本号（主.次.修订）。</summary>
-public readonly record struct SemVer(int Major, int Minor, int Patch) : IComparable<SemVer>
+/// <summary>外观等资源可用三段版本号。NV-Hardened 安装包必须还有第四段修订号。</summary>
+public readonly record struct SemVer(int Major, int Minor, int Patch, int? Revision = null) : IComparable<SemVer>
 {
-    private static readonly Regex Pattern = new(@"(?:^|[^0-9])v?(\d+)\.(\d+)(?:\.(\d+))?(?:$|[^0-9])");
+    private static readonly Regex Pattern = new(@"(?:^|[^0-9])v?([0-9]+\.[0-9]+(?:\.[0-9]+){0,2})(?:$|[^0-9])");
 
-    /// <summary>从版本串、tag 或安装包名里取第一组版本号，例如 suzu-windows-v0.1.22-preview-x64.msi 取 0.1.22。</summary>
     public static SemVer? Parse(string? raw)
     {
         if (string.IsNullOrEmpty(raw)) return null;
         Match m = Pattern.Match(raw);
-        if (!m.Success) return null;
-        int patch = m.Groups[3].Success ? int.Parse(m.Groups[3].Value) : 0;
-        return new SemVer(int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), patch);
+        if (!m.Success || !Version.TryParse(m.Groups[1].Value, out var v)) return null;
+        return new SemVer(v.Major, v.Minor, Math.Max(0, v.Build), v.Revision >= 0 ? v.Revision : null);
     }
 
     public int CompareTo(SemVer other) =>
         Major != other.Major ? Major.CompareTo(other.Major)
         : Minor != other.Minor ? Minor.CompareTo(other.Minor)
-        : Patch.CompareTo(other.Patch);
+        : Patch != other.Patch ? Patch.CompareTo(other.Patch)
+        : Revision.GetValueOrDefault().CompareTo(other.Revision.GetValueOrDefault());
 
     public static bool operator >(SemVer a, SemVer b) => a.CompareTo(b) > 0;
     public static bool operator <(SemVer a, SemVer b) => a.CompareTo(b) < 0;
 
-    public override string ToString() => $"{Major}.{Minor}.{Patch}";
+    public override string ToString() => Revision is { } n ? $"{Major}.{Minor}.{Patch}.{n}" : $"{Major}.{Minor}.{Patch}";
 }
 
 /// <summary>GitHub Release 里的一个 Windows 安装包。</summary>
@@ -67,7 +66,9 @@ public sealed record UpdateState
 /// </summary>
 public static class UpdateService
 {
-    public const string ReleasesApi = "https://api.github.com/repos/atYuguo/suzu-ime/releases?per_page=20";
+    public const string RepoWeb = "https://github.com/atYuguo/suzu-ime";
+    public const string ChannelPrefix = "NV-Hardened-v";
+    public const string ReleasesApi = "https://api.github.com/repos/atYuguo/suzu-ime/releases?per_page=100";
     public const string ReleasesPage = "https://github.com/atYuguo/suzu-ime/releases";
     public static readonly TimeSpan CheckInterval = TimeSpan.FromHours(6);
     public static readonly TimeSpan SettingsLaunchCheckInterval = TimeSpan.FromHours(1);
@@ -91,18 +92,40 @@ public static class UpdateService
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
-    internal static bool IsRepositoryUrl(Uri uri) =>
-        uri.AbsoluteUri == ReleasesApi || uri.AbsoluteUri == ReleasesPage + "/latest" ||
-        (uri.IdnHost == "github.com" && uri.AbsolutePath.StartsWith("/atYuguo/suzu-ime/releases/download/", StringComparison.Ordinal)
-         && uri.Query.Length == 0 && uri.Fragment.Length == 0);
+    private static SemVer? ChannelVersion(string? tag)
+    {
+        if (tag == null || !tag.StartsWith(ChannelPrefix, StringComparison.Ordinal) ||
+            !Version.TryParse(tag.AsSpan(ChannelPrefix.Length), out var v) ||
+            v.Revision < 0 || v.Major > ushort.MaxValue || v.Minor > ushort.MaxValue ||
+            v.Build > ushort.MaxValue || v.Revision > ushort.MaxValue || tag != ChannelPrefix + v) return null;
+        return new SemVer(v.Major, v.Minor, v.Build, v.Revision);
+    }
+
+    public static string? TagOfReleaseUrl(string? url)
+    {
+        const string prefix = ReleasesPage + "/tag/";
+        if (url == null || !url.StartsWith(prefix, StringComparison.Ordinal)) return null;
+        string tag = url[prefix.Length..];
+        return ChannelVersion(tag) == null ? null : tag;
+    }
+
+    private static string InstallerName(SemVer version) => $"suzu-windows-v{version}-x64.exe";
+
+    internal static bool IsRepositoryUrl(Uri uri)
+    {
+        if (uri.AbsoluteUri == ReleasesApi) return true;
+        const string prefix = ReleasesPage + "/download/";
+        if (!uri.AbsoluteUri.StartsWith(prefix, StringComparison.Ordinal)) return false;
+        string[] parts = uri.AbsoluteUri[prefix.Length..].Split('/');
+        return parts.Length == 2 && ChannelVersion(parts[0]) is { } version && parts[1] == InstallerName(version);
+    }
 
     internal static bool IsTrustedAsset(ReleaseInfo release) =>
-        release.AssetSha256 is { Length: 64 } hash && hash.All(Uri.IsHexDigit) &&
-        !string.IsNullOrEmpty(release.TagName) && release.TagName.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_') &&
-        TagOfReleaseUrl(release.HtmlUrl) == release.TagName &&
-        SemVer.Parse(release.TagName) is { } version && version.ToString() == release.Version &&
-        release.AssetName == $"suzu-windows-v{version}-x64.exe" &&
-        release.AssetUrl == $"{RepoWeb}/releases/download/{release.TagName}/{release.AssetName}";
+        ChannelVersion(release.TagName) is { } version && release.Version == version.ToString() &&
+        release.AssetSize > 0 && release.AssetSha256 is { Length: 64 } hash && hash.All(Uri.IsHexDigit) &&
+        release.HtmlUrl == $"{ReleasesPage}/tag/{release.TagName}" &&
+        release.AssetName == InstallerName(version) &&
+        release.AssetUrl == $"{ReleasesPage}/download/{release.TagName}/{release.AssetName}";
 
     public static string DefaultStatePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Suzu", "state",
@@ -118,7 +141,7 @@ public static class UpdateService
 
     public static bool ShouldNotify(ReleaseInfo release, SemVer current, UpdateState state, DateTimeOffset now)
     {
-        if (SemVer.Parse(release.Version) is not { } v || !(v > current)) return false;
+        if (!IsTrustedAsset(release) || ChannelVersion(release.TagName) is not { } v || !(v > current)) return false;
         if (state.SkippedVersion == release.Version) return false;
         // 同一新版本 3 天内不重复系统通知；发布更高的新版本（例如热修）时不受旧版冷却限制
         if (state.LastNotifiedVersion == release.Version && state.LastNotifiedAt is { } at)
@@ -129,51 +152,39 @@ public static class UpdateService
     public static ReleaseInfo? AvailableUpdate(UpdateState state, SemVer? current)
     {
         if (current is not { } cur || state.CachedLatest is not { } latest) return null;
-        if (SemVer.Parse(latest.Version) is not { } v || !(v > cur)) return null;
+        if (!IsTrustedAsset(latest) || ChannelVersion(latest.TagName) is not { } v || !(v > cur)) return null;
         return state.SkippedVersion == latest.Version ? null : latest;
     }
 
-    /// <summary>
-    /// 从 GitHub Releases 列表里选出版本号最高的 Windows x64 安装包（跳过草稿与预发布）。
-    /// 0.1.29 起是 .exe 安装程序，之前是 .msi；同一版本两种都有时取 .exe。
-    /// </summary>
+    // Tags in the same GitHub repository belong to several channels. Only a
+    // published NV-Hardened release with a complete Windows asset is eligible.
     public static ReleaseInfo? SelectLatestWindowsRelease(string json)
     {
         using JsonDocument doc = JsonDocument.Parse(json);
         if (doc.RootElement.ValueKind != JsonValueKind.Array) return null;
         ReleaseInfo? best = null;
-        SemVer bestVer = default;
+        SemVer bestVersion = default;
         foreach (JsonElement rel in doc.RootElement.EnumerateArray())
         {
-            if (Bool(rel, "draft") || Bool(rel, "prerelease")) continue;
-            if (!rel.TryGetProperty("assets", out JsonElement assets) || assets.ValueKind != JsonValueKind.Array) continue;
+            if (rel.ValueKind != JsonValueKind.Object || !ExplicitlyFalse(rel, "draft") || !ExplicitlyFalse(rel, "prerelease") ||
+                !rel.TryGetProperty("assets", out JsonElement assets) || assets.ValueKind != JsonValueKind.Array) continue;
             string tag = Str(rel, "tag_name");
-            foreach (JsonElement a in assets.EnumerateArray())
+            if (ChannelVersion(tag) is not { } version || (best != null && !(version > bestVersion))) continue;
+            foreach (JsonElement asset in assets.EnumerateArray())
             {
-                string name = Str(a, "name");
-                string lower = name.ToLowerInvariant();
-                bool isExe = lower.EndsWith(".exe");
-                if (!(isExe || lower.EndsWith(".msi")) || !lower.Contains("windows") || lower.Contains("arm64")) continue;
-                if (SemVer.Parse(name) is not { } ver) continue;
-                bool sameAsBest = best != null && !(ver > bestVer) && !(bestVer > ver);
-                bool upgradesToExe = sameAsBest && isExe && !best!.AssetName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
-                if (best != null && !(ver > bestVer) && !upgradesToExe) continue;
-                string digest = Str(a, "digest");
-                string? sha = digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) && digest.Length == 7 + 64
-                    ? digest[7..].ToLowerInvariant()
-                    : null;
+                if (asset.ValueKind != JsonValueKind.Object || Str(asset, "name") != InstallerName(version) ||
+                    !asset.TryGetProperty("size", out JsonElement size) || size.ValueKind != JsonValueKind.Number ||
+                    !size.TryGetInt64(out long bytes)) continue;
+                string digest = Str(asset, "digest");
+                if (!digest.StartsWith("sha256:", StringComparison.Ordinal)) continue;
                 string title = Str(rel, "name");
-                best = new ReleaseInfo(
-                    tag,
-                    ver.ToString(),
-                    title.Length > 0 ? title : tag,
-                    Str(rel, "body").Trim(),
-                    Str(rel, "html_url"),
-                    name,
-                    Str(a, "browser_download_url"),
-                    a.TryGetProperty("size", out JsonElement sz) && sz.ValueKind == JsonValueKind.Number ? sz.GetInt64() : 0,
-                    sha);
-                bestVer = ver;
+                var candidate = new ReleaseInfo(tag, version.ToString(), title.Length > 0 ? title : tag,
+                    Str(rel, "body").Trim(), Str(rel, "html_url"), Str(asset, "name"),
+                    Str(asset, "browser_download_url"), bytes, digest[7..].ToLowerInvariant());
+                if (!IsTrustedAsset(candidate)) continue;
+                best = candidate;
+                bestVersion = version;
+                break;
             }
         }
         return best;
@@ -182,8 +193,8 @@ public static class UpdateService
     private static string Str(JsonElement e, string name) =>
         e.TryGetProperty(name, out JsonElement v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
 
-    private static bool Bool(JsonElement e, string name) =>
-        e.TryGetProperty(name, out JsonElement v) && v.ValueKind == JsonValueKind.True;
+    private static bool ExplicitlyFalse(JsonElement e, string name) =>
+        e.TryGetProperty(name, out JsonElement v) && v.ValueKind == JsonValueKind.False;
 
     // ---------------------------------------------------------------- 状态文件
 
@@ -193,7 +204,9 @@ public static class UpdateService
         {
             if (File.Exists(path))
             {
-                return JsonSerializer.Deserialize<UpdateState>(File.ReadAllText(path), JsonOptions) ?? new UpdateState();
+                var state = JsonSerializer.Deserialize<UpdateState>(File.ReadAllText(path), JsonOptions) ?? new UpdateState();
+                return state.CachedLatest is { } cached && !IsTrustedAsset(cached)
+                    ? state with { CachedLatest = null } : state;
             }
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
@@ -219,120 +232,17 @@ public static class UpdateService
         return http;
     }
 
-    // Always query the fork. Resource-route preferences do not apply to executables.
+    // GitHub's repository-wide latest release may belong to another channel
+    // or contain only another platform. Fail closed if the release list is unavailable.
     public static async Task<ReleaseInfo?> FetchLatestAsync(SemVer? current, CancellationToken ct)
     {
-        (string Tag, string Url)? page = null;
-        if (NetworkPolicy.Internet)
-        {
-            try
-            {
-                page = await LatestTagFromReleasePageAsync(current, ct);
-            }
-            catch (HttpRequestException)
-            {
-            }
-            catch (TaskCanceledException) when (!ct.IsCancellationRequested)
-            {
-            }
-        }
-        if (page is { } p && current is { } cur && FallbackRelease(p.Tag, p.Url, null, 0) is { } probe &&
-            !(SemVer.Parse(probe.Version)!.Value > cur))
-        {
-            return probe;
-        }
-
         using HttpClient http = CreateClient(current);
         using var req = new HttpRequestMessage(HttpMethod.Get, ReleasesApi);
         req.Headers.Accept.ParseAdd("application/vnd.github+json");
         using HttpResponseMessage resp = await http.SendAsync(req, ct);
         if (!resp.IsSuccessStatusCode)
-        {
-            int code = (int)resp.StatusCode;
-            if ((code == 403 || code == 429) && page is { } lp)
-            {
-                try
-                {
-                    if (await ReleaseFromAssetNamesAsync(lp.Tag, lp.Url, current, ct) is { } fb) return fb;
-                }
-                catch (HttpRequestException)
-                {
-                }
-                catch (TaskCanceledException) when (!ct.IsCancellationRequested)
-                {
-                }
-            }
-            throw new HttpRequestException($"GitHub 返回 HTTP {code}，请稍后重试。");
-        }
-        ReleaseInfo? latest = SelectLatestWindowsRelease(await resp.Content.ReadAsStringAsync(ct));
-        if (latest == null) return null;
-        if (!IsTrustedAsset(latest)) throw new HttpRequestException("更新包来源或 SHA-256 摘要无效");
-        return latest;
-    }
-
-    // ---------------------------------------------------------------- API 限流时的备用路径
-
-    public const string RepoWeb = "https://github.com/atYuguo/suzu-ime";
-    private const string ReleaseTagPath = "/atYuguo/suzu-ime/releases/tag/";
-
-    /// <summary>发布页 releases/latest 跳转地址里的 tag；不是本仓库的发布页时返回 null。</summary>
-    public static string? TagOfReleaseUrl(string? url)
-    {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? u) || u.Scheme != Uri.UriSchemeHttps || u.Host != "github.com" || !u.IsDefaultPort || u.UserInfo.Length != 0 || u.Query.Length != 0 || u.Fragment.Length != 0) return null;
-        string path = u.AbsolutePath;
-        if (!path.StartsWith(ReleaseTagPath, StringComparison.Ordinal)) return null;
-        string tag = Uri.UnescapeDataString(path[ReleaseTagPath.Length..]);
-        return tag.Length == 0 || !tag.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_') || tag is "." or ".." ? null : tag;
-    }
-
-    /// <summary>.sha256 文件（“哈希  文件名”）里的哈希。</summary>
-    public static string? Sha256FromChecksumFile(string? text)
-    {
-        string first = (text ?? "").Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
-        return first.Length == 64 && first.All(Uri.IsHexDigit) ? first.ToLowerInvariant() : null;
-    }
-
-    /// <summary>三端版本号与 tag 一致（1.9.0 起），安装包名由版本号拼出：suzu-windows-v&lt;版本&gt;-x64.exe。</summary>
-    public static ReleaseInfo? FallbackRelease(string tag, string pageUrl, string? sha256, long size)
-    {
-        if (SemVer.Parse(tag) is not { } ver) return null;
-        string name = $"suzu-windows-v{ver}-x64.exe";
-        return new ReleaseInfo(tag, ver.ToString(), tag, "", pageUrl, name, $"{RepoWeb}/releases/download/{tag}/{name}", size, sha256);
-    }
-
-    /// <summary>releases/latest 跳转（不跟过去）里的 tag。发布页本身跳过草稿与预发布，也不计入 API 次数。</summary>
-    public static async Task<(string Tag, string Url)?> LatestTagFromReleasePageAsync(SemVer? current, CancellationToken ct)
-    {
-        using var noRedirect = NetworkPolicy.Client(TimeSpan.FromSeconds(30), DownloadKind.Update, redirects: false);
-        noRedirect.DefaultRequestHeaders.UserAgent.ParseAdd("Suzu-Windows/1.0");
-        using var head = new HttpRequestMessage(HttpMethod.Head, $"{RepoWeb}/releases/latest");
-        using HttpResponseMessage resp = await noRedirect.SendAsync(head, ct);
-        int code = (int)resp.StatusCode;
-        if (code < 300 || code > 399 || resp.Headers.Location is not { } location ||
-            !Uri.TryCreate(head.RequestUri, location, out Uri? target) ||
-            TagOfReleaseUrl(target.AbsoluteUri) is not { } tag) return null;
-        return (tag, target.AbsoluteUri);
-    }
-
-    /// <summary>API 限流时：取同名 .sha256 与安装包大小，下载地址走 github.com。没有 .sha256 就当作这一版没有 Windows 包。</summary>
-    public static async Task<ReleaseInfo?> ReleaseFromAssetNamesAsync(string tag, string pageUrl, SemVer? current, CancellationToken ct)
-    {
-        if (FallbackRelease(tag, pageUrl, null, 0) is not { } probe) return null;
-        using HttpClient http = CreateClient(current);
-        using HttpResponseMessage shaResp = await http.GetAsync(probe.AssetUrl + ".sha256", ct);
-        if (!shaResp.IsSuccessStatusCode || Sha256FromChecksumFile(await shaResp.Content.ReadAsStringAsync(ct)) is not { } sha) return null;
-        long size = 0;
-        try
-        {
-            using var sizeReq = new HttpRequestMessage(HttpMethod.Head, probe.AssetUrl);
-            using HttpResponseMessage sizeResp = await http.SendAsync(sizeReq, ct);
-            size = sizeResp.IsSuccessStatusCode ? sizeResp.Content.Headers.ContentLength ?? 0 : 0;
-        }
-        catch (HttpRequestException)
-        {
-        }
-        var result = FallbackRelease(tag, pageUrl, sha, size);
-        return result != null && IsTrustedAsset(result) ? result : null;
+            throw new HttpRequestException($"GitHub 返回 HTTP {(int)resp.StatusCode}，请稍后重试。");
+        return SelectLatestWindowsRelease(await resp.Content.ReadAsStringAsync(ct));
     }
 
     public static Task<string> DownloadAsync(
@@ -377,7 +287,7 @@ public static class UpdateService
                     if (total > 0) progress?.Report((double)received / total);
                 }
             }
-            if (received == 0) throw new InvalidDataException("下载的安装包不完整，请重试。");
+            if (received != release.AssetSize) throw new InvalidDataException("下载的安装包不完整，请重试。");
             if (!string.Equals(Convert.ToHexString(sha.GetHashAndReset()), expectedSha256, StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidDataException("安装包校验失败，请重新下载。");
@@ -456,7 +366,6 @@ public static class UpdateService
         ReleaseInfo? latest;
         try
         {
-            // 发布页和 GitHub API 各有独立的超时。
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             latest = await fetch(cur, cts.Token);
         }
@@ -489,12 +398,7 @@ public sealed class GitHubUpdater : IUpdater
     private readonly Lazy<SemVer?> _installed = new(UpdateService.InstalledVersion);
 
     public SemVer? InstalledVersion => _installed.Value;
-    public UpdateState LoadState()
-    {
-        UpdateState state = UpdateService.LoadState(UpdateService.DefaultStatePath);
-        return state.CachedLatest is { } cached && !UpdateService.IsTrustedAsset(cached)
-            ? state with { CachedLatest = null } : state;
-    }
+    public UpdateState LoadState() => UpdateService.LoadState(UpdateService.DefaultStatePath);
     public void SaveState(UpdateState state) => UpdateService.SaveState(UpdateService.DefaultStatePath, state);
     public Task<ReleaseInfo?> FetchLatestAsync(CancellationToken ct) => UpdateService.FetchLatestAsync(InstalledVersion, ct);
     private (string Path, ReleaseInfo Release)? _download;

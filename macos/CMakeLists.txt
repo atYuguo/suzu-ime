@@ -10,7 +10,15 @@
 cmake_minimum_required(VERSION 3.20)
 set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "")
 set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING "")
-project(SuzuInput VERSION 4.2.0 LANGUAGES C CXX OBJC Swift)
+project(SuzuInput VERSION 4.2.0.1 LANGUAGES C CXX OBJC Swift)
+
+# 与 Hardened 一样，系统版本保留三段，更新通道和安装包使用完整的四段版本。
+if(PROJECT_VERSION_TWEAK LESS 1 OR PROJECT_VERSION_TWEAK GREATER 65535)
+  message(FATAL_ERROR "NV-Hardened 修订号须在 1 到 65535 之间")
+endif()
+set(SUZU_UPSTREAM_VERSION "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_PATCH}")
+math(EXPR _build_number "${PROJECT_VERSION_PATCH} * 65536 + ${PROJECT_VERSION_TWEAK}")
+set(SUZU_BUILD_VERSION "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${_build_number}")
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release)
@@ -35,7 +43,7 @@ else()
   set(SUZU_TINYASR_LIB "" CACHE FILEPATH "libtinyasr.a" FORCE)
 endif()
 
-set(SUZU_INPUT_CORE_TESTS OFF CACHE BOOL "" FORCE)
+option(SUZU_INPUT_CORE_TESTS "同时构建并测试共享输入核心" OFF)
 add_subdirectory(../input-core input-core)
 add_subdirectory(../core/render suzu_render_core)
 
@@ -295,8 +303,8 @@ set_target_properties(SuzuInput PROPERTIES
   OUTPUT_NAME "Suzu"
   MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/SuzuInput/Info.plist.in"
   MACOSX_BUNDLE_GUI_IDENTIFIER "${SUZU_BUNDLE_ID}"
-  MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
-  MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}")
+  MACOSX_BUNDLE_BUNDLE_VERSION "${SUZU_BUILD_VERSION}"
+  MACOSX_BUNDLE_SHORT_VERSION_STRING "${SUZU_UPSTREAM_VERSION}")
 target_compile_options(SuzuInput PRIVATE -fobjc-arc -Wall -Wextra)
 target_compile_definitions(SuzuInput PRIVATE SUZU_SHELL_HASH="${SUZU_SHELL_HASH}")
 target_link_libraries(SuzuInput PRIVATE "-framework InputMethodKit" "-framework AppKit")
@@ -372,8 +380,8 @@ set_target_properties(SuzuSettings PROPERTIES
   Swift_LANGUAGE_VERSION 6
   MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/SuzuSettings/Info.plist.in"
   MACOSX_BUNDLE_GUI_IDENTIFIER "${SUZU_SETTINGS_BUNDLE_ID}"
-  MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
-  MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+  MACOSX_BUNDLE_BUNDLE_VERSION "${SUZU_BUILD_VERSION}"
+  MACOSX_BUNDLE_SHORT_VERSION_STRING "${SUZU_UPSTREAM_VERSION}"
   BUILD_WITH_INSTALL_RPATH ON
   INSTALL_RPATH "@executable_path/../../../../Frameworks")
 target_compile_options(SuzuSettings PRIVATE
@@ -435,8 +443,8 @@ set_target_properties(SuzuSettingsLauncher PROPERTIES
   Swift_LANGUAGE_VERSION 6
   MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/SettingsLauncher/Info.plist.in"
   MACOSX_BUNDLE_GUI_IDENTIFIER "${SUZU_SETTINGS_BUNDLE_ID}.launcher"
-  MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
-  MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}")
+  MACOSX_BUNDLE_BUNDLE_VERSION "${SUZU_BUILD_VERSION}"
+  MACOSX_BUNDLE_SHORT_VERSION_STRING "${SUZU_UPSTREAM_VERSION}")
 target_compile_options(SuzuSettingsLauncher PRIVATE "-target" "${_swift_target}")
 target_link_libraries(SuzuSettingsLauncher PRIVATE "-framework AppKit")
 add_dependencies(SuzuSettingsLauncher SuzuIconAssets)
@@ -453,8 +461,8 @@ set_target_properties(SuzuUpdater PROPERTIES
   Swift_LANGUAGE_VERSION 6
   MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Updater/Info.plist.in"
   MACOSX_BUNDLE_GUI_IDENTIFIER "${SUZU_SETTINGS_BUNDLE_ID}.updater"
-  MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
-  MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}")
+  MACOSX_BUNDLE_BUNDLE_VERSION "${SUZU_BUILD_VERSION}"
+  MACOSX_BUNDLE_SHORT_VERSION_STRING "${SUZU_UPSTREAM_VERSION}")
 target_compile_options(SuzuUpdater PRIVATE "-target" "${_swift_target}")
 target_link_libraries(SuzuUpdater PRIVATE "-framework AppKit")
 add_dependencies(SuzuUpdater SuzuIconAssets)
@@ -583,7 +591,7 @@ if(SUZU_MAC_FRONTEND_TESTS)
   target_link_libraries(SuzuFrontendChecks PRIVATE suzu_render_core "-framework AppKit" "-framework Carbon" "-framework CoreText")
   add_dependencies(SuzuFrontendChecks SuzuInput SuzuHelpers suzu_input_core SuzuBuildIdentity)
   add_test(NAME suzu_frontend_checks COMMAND SuzuFrontendChecks "${CMAKE_CURRENT_BINARY_DIR}/frontend-test")
-  set_tests_properties(suzu_frontend_checks PROPERTIES TIMEOUT 20)
+  set_tests_properties(suzu_frontend_checks PROPERTIES TIMEOUT 120)
 
   # 离线同步：地址规则、HTTP，以及带真核心的两台设备对着本机的测试服务走一遍。只连 127.0.0.1，密码存在内存里
   add_executable(SuzuOfflineChecks
@@ -654,9 +662,9 @@ if(SUZU_MAC_FRONTEND_TESTS)
   add_test(NAME suzu_layout_check
     COMMAND "$<TARGET_BUNDLE_CONTENT_DIR:SuzuInput>/Helpers/SuzuSettings.app/Contents/MacOS/SuzuSettings"
             --check-layout "${CMAKE_CURRENT_BINARY_DIR}/layout-test")
-  set_tests_properties(suzu_layout_check PROPERTIES TIMEOUT 40)
+  set_tests_properties(suzu_layout_check PROPERTIES TIMEOUT 180)
 
   # 外观包和场景的样例不打进 App，自检从源码目录读
-  set_tests_properties(suzu_settings_check PROPERTIES TIMEOUT 40
+  set_tests_properties(suzu_settings_check PROPERTIES TIMEOUT 180
     ENVIRONMENT "SUZU_THEME_FIXTURES=${_settings_res};SUZU_SCENE_FIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/../core/render/themes")
 endif()

@@ -104,9 +104,7 @@ public sealed class NetworkPolicyTests : IDisposable
     [Fact]
     public void UpdatesArePinnedToTheForkAndRequireADigest()
     {
-        const string tag = "Suzu-ime-v4.2.1";
-        ReleaseInfo release = UpdateService.FallbackRelease(tag, UpdateService.ReleasesPage + "/tag/" + tag,
-            new string('a', 64), 42)!;
+        ReleaseInfo release = UpdateServiceTests.Rel("4.2.0.1");
         Assert.True(UpdateService.IsTrustedAsset(release));
         Assert.False(UpdateService.IsTrustedAsset(release with { AssetSha256 = null }));
         Assert.False(UpdateService.IsTrustedAsset(release with { AssetSha256 = new string('z', 64) }));
@@ -115,6 +113,9 @@ public sealed class NetworkPolicyTests : IDisposable
         NetworkPolicy.Set(NetworkAccess.Internet, true);
         Assert.True(Allowed(release.AssetUrl, DownloadKind.Update));
         Assert.True(Allowed(UpdateService.ReleasesApi, DownloadKind.Update));
+        Assert.False(Allowed(UpdateService.ReleasesPage + "/latest", DownloadKind.Update));
+        Assert.False(Allowed(release.AssetUrl.Replace("NV-Hardened", "Hardened"), DownloadKind.Update));
+        Assert.False(Allowed(release.AssetUrl.Replace("NV-Hardened", "Suzu-ime"), DownloadKind.Update));
         Assert.False(Allowed(release.AssetUrl.Replace("atYuguo", "other"), DownloadKind.Update));
         Assert.False(Allowed(ReleaseMirror.Base + release.AssetName, DownloadKind.Update));
         Assert.False(Allowed("https://github.com/example/other", DownloadKind.Update, true));

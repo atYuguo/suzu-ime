@@ -28,9 +28,6 @@ internal object ReadHttp {
     }
     private val mirrors = setOf("download.suzu-ime.com", "mirror.suzu-ime.com")
     private val blob = Regex("/blob/[a-f0-9]{64}")
-    private val releaseFile = Regex(
-        "/atYuguo/suzu-ime/releases/download/Suzu-ime-v[0-9]+[.][0-9]+[.][0-9]+/suzu-android-v[0-9]+[.][0-9]+[.][0-9]+-arm64(-i8mm)?[.]apk([.]sha256)?",
-    )
     private val modelFile = Regex("/(IzumiThe3rd/[A-Za-z0-9._-]+|TelegramMessenger/TinyASR)/resolve/[a-f0-9]{40}/(models/)?[A-Za-z0-9._-]+")
 
     internal fun accepts(url: HttpUrl, source: Source, redirect: Boolean): Boolean {
@@ -48,7 +45,7 @@ internal object ReadHttp {
         if (source == Source.UPDATE && url.toString() == AppUpdater.RELEASES_API) return true
         if (url.query != null) return false
         return when (source) {
-            Source.UPDATE -> host == "github.com" && (path == "/atYuguo/suzu-ime/releases/latest" || releaseFile.matches(path))
+            Source.UPDATE -> AppUpdater.acceptsApkUrl(url.toString())
             Source.CATALOG -> url.toString() == SuzuModels.CATALOG_URL ||
                 url.toString() == "https://raw.githubusercontent.com/1zumiii/suzu-ime/main/dicts.json" ||
                 host in mirrors && path in setOf("/catalog/models.json", "/catalog/dicts.json")
@@ -103,10 +100,10 @@ internal object ReadHttp {
                 throw e
             }
             val read = Read(response, call)
-            if (!response.isRedirect || value == AppUpdater.RELEASES_PAGE + "/latest") return read
+            if (!response.isRedirect) return read
             read.use {
                 val next = response.header("Location")?.let { url.resolve(it) } ?: throw IOException("Invalid redirect")
-                if (source == Source.UPDATE && !value.startsWith(AppUpdater.RELEASES_PAGE + "/download/")) {
+                if (source == Source.UPDATE && !AppUpdater.acceptsApkUrl(value)) {
                     throw IOException("Unexpected redirect")
                 }
                 url = next

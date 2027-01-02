@@ -1,5 +1,7 @@
 # Suzu IME · NV-Hardened
 
+> [NV-Hardened 桌面版下载](https://github.com/atYuguo/suzu-ime/releases?q=NV-Hardened-v) · Windows x64 和 macOS Apple Silicon 分别发布。首次从 Hardened 切换时请先备份数据并手动安装。
+>
 > 本分支默认关闭外网、蓝牙和 WebDAV。安装时可单次授权下载模型。请先阅读[加固版说明](docs/NV-Hardened.md)，核对更新来源、学习记录和旧数据迁移。下方上游截图可能与加固版有差异。
 
 <p align="center">
@@ -22,7 +24,7 @@ Suzu 是开源的本地 AI 拼音输入法，支持 Android、macOS 与 Windows�
 模型专为输入法场景设计，兼顾准确率、推理延迟与资源占用。所有 AI 推理均在设备本地完成，无需云端服务。
 
 <p align="center">
-  <b><a href="https://suzu-ime.com/">官方网站</a></b> · <b><a href="https://github.com/atYuguo/suzu-ime/releases/latest">加固版发布页</a></b> · <a href="#快速开始">快速开始</a> · <a href="#功能详情">功能详情</a> · <a href="https://github.com/atYuguo/suzu-ime/releases">更新日志</a> · <a href="https://github.com/1zumiii/Suzu">模型与训练</a> · <a href="EPITAPH.md">墓志铭</a>
+  <b><a href="https://suzu-ime.com/">官方网站</a></b> · <b><a href="https://github.com/atYuguo/suzu-ime/releases?q=NV-Hardened-v">加固版发布页</a></b> · <a href="#快速开始">快速开始</a> · <a href="#功能详情">功能详情</a> · <a href="https://github.com/atYuguo/suzu-ime/releases">更新日志</a> · <a href="https://github.com/1zumiii/Suzu">模型与训练</a> · <a href="EPITAPH.md">墓志铭</a>
 </p>
 
 ## 方寸绘境与方寸画廊
@@ -124,7 +126,7 @@ Android、macOS 与 Windows 共用同一套自研输入引擎 **Hollow** 与 AI 
 
 支持 arm64 设备，Android 11 及以上。
 
-1. 从 [Releases](https://github.com/atYuguo/suzu-ime/releases/latest) 下载并安装 APK。骁龙 8 Gen 1 及后续支持 i8mm 指令集的设备推荐 `i8mm` 版本，其余设备选择通用 `arm64` 版本。
+1. 本次桌面发布不含 APK。自行构建 Android 客户端时，骁龙 8 Gen 1 及后续支持 i8mm 指令集的设备推荐 `i8mm` 版本，其余设备选择通用 `arm64` 版本。
 2. 按引导启用并选择 Suzu 输入法，此时即可正常输入。
 3. 在引导页或“设置 → 模型与推理”中选择推理模式并下载模型。默认是汇流模式的“综合增强”组合。
 4. 下载完成后，AI 服务随输入法自动启动。键盘工具栏中的 AI 徽标为红色时，点击即可重新启动。
@@ -139,7 +141,7 @@ AI 推理在应用内运行，手机重启后无需手动启动。词库可在�
 
 支持 Apple 芯片，macOS 15 及以上。
 
-1. 从 [Releases](https://github.com/atYuguo/suzu-ime/releases/latest) 下载并双击 `suzu-macos-*.pkg` 完成安装（如遇系统拦截，见下方放行步骤）。首次安装时可选“仅为我安装”（无需管理员密码）或“为所有用户安装”（需要管理员授权），之后升级请选同一项。
+1. 从 [NV-Hardened 发布页](https://github.com/atYuguo/suzu-ime/releases?q=NV-Hardened-v) 下载并双击 `suzu-macos-*.pkg` 完成安装（如遇系统拦截，见下方放行步骤）。首次安装时可选“仅为我安装”（无需管理员密码）或“为所有用户安装”（需要管理员授权），之后升级请选同一项。
 2. 首次安装完成后会自动打开 Suzu 设置的使用引导。按引导在“系统设置 → 键盘 → 输入法”中添加 Suzu，添加后自动切换到 Suzu。
 3. 按引导完成辅助功能授权，并选择推理模式、下载模型。两步均可跳过，之后在设置中完成。未授予辅助功能权限时仍可正常输入，AI 使用已上屏的文字作为上文。
 
@@ -157,7 +159,7 @@ xattr -d com.apple.quarantine ~/Downloads/suzu-macos-*.pkg
 
 支持 64 位 Windows（x64），需要 Windows 10 或 Windows 11。
 
-1. 从 [Releases](https://github.com/atYuguo/suzu-ime/releases/latest) 下载并运行 `suzu-windows-*-x64.exe`。安装包尚未签名，运行时若触发 Windows SmartScreen 拦截，点按“更多信息 → 仍要运行”即可继续安装。
+1. 从 [NV-Hardened 发布页](https://github.com/atYuguo/suzu-ime/releases?q=NV-Hardened-v) 下载并运行 `suzu-windows-*-x64.exe`。安装包尚未签名，运行时若触发 Windows SmartScreen 拦截，点按“更多信息 → 仍要运行”即可继续安装。
 2. 在安装界面按需勾选要下载的模型并开始安装，也可跳过，稍后在设置的“模型”页下载。
 3. 安装后 Suzu 会自动加入系统输入法列表，不修改系统默认输入法。按 `Win + 空格` 或通过系统语言栏切换到 Suzu。
 

@@ -1,0 +1,43 @@
+name: Publish one NV-Hardened installer
+
+on:
+  workflow_call:
+    inputs:
+      platform:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+      commit:
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  upload:
+    if: github.repository == 'atYuguo/suzu-ime' && github.event_name == 'push' && github.event.created
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Only the short release edits share a lock across the two workflows.
+    concurrency:
+      group: nv-publish-${{ inputs.version }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.commit }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ inputs.platform }}
+          path: tmp/installer
+      - name: Verify the installer and add only missing assets
+        env:
+          PLATFORM: ${{ inputs.platform }}
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B .github/scripts/nv_release.py publish "$PLATFORM"

@@ -158,7 +158,7 @@ internal static class NetworkPolicy
                 Regex.IsMatch(uri.Query, @"^\?sha=[a-fA-F0-9]{40}&per_page=1$");
         if (uri.Query.Length != 0) return false;
         if (method == HttpMethod.Head && uri.AbsoluteUri is "https://huggingface.co/" or "https://hf-mirror.com/" or
-            "https://github.com/atYuguo/suzu-ime/releases/latest") return true;
+            UpdateService.ReleasesPage) return true;
         if (uri.IdnHost == "github.com")
             return uri.AbsolutePath.StartsWith("/1zumiii/rime-suzu/releases/download/dict-packs/", StringComparison.Ordinal) ||
                 uri.AbsolutePath.StartsWith("/outloudvi/mw2fcitx/releases/download/", StringComparison.Ordinal);

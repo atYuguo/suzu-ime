@@ -8,4 +8,6 @@ if [[ $# -ge 3 ]]; then
   cp "$2/Info.plist" "$target/Contents/Info.plist"
   cp "$2/PasswordKeeper" "$target/Contents/MacOS/PasswordKeeper"
 fi
-codesign --force --options runtime --sign "$1" "$target"
+flags=(--force --options runtime --sign "$1")
+if [[ -n "${SUZU_SIGN_KEYCHAIN:-}" ]]; then flags+=(--keychain "$SUZU_SIGN_KEYCHAIN"); fi
+codesign "${flags[@]}" "$target"

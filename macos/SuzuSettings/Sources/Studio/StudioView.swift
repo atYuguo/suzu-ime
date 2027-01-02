@@ -161,25 +161,33 @@ struct StudioStage: View {
     }
 
     private var telemetryBadge: some View {
+        // Keep the label and colour types explicit for the Swift 6 type checker on CI.
         let count = studio.scene?.parts.count ?? 0
+        let mode: LocalizedStringKey = studio.sceneActive ? "场景模式" : "普通模式"
+        let selection: LocalizedStringKey = studio.selected == .nothing ? "未选中" : "已选中：\(selectedLabel)"
+        let accent = dark ? Color.white.opacity(0.72) : Color.black.opacity(0.68)
+        let foreground = dark ? Color.white.opacity(0.46) : Color.black.opacity(0.5)
+        let background = dark ? Color.black.opacity(0.36) : Color.white.opacity(0.65)
+        let edge = (dark ? Color.white : Color.black).opacity(0.08)
+        let shape = RoundedRectangle(cornerRadius: 6)
         return HStack(spacing: 6) {
-            Text(studio.sceneActive ? "场景模式" : "普通模式")
+            Text(mode)
                 .fontWeight(.medium)
-                .foregroundStyle(dark ? Color.white.opacity(0.72) : Color.black.opacity(0.68))
+                .foregroundStyle(accent)
             if count > 0 {
                 Text("·").opacity(0.4)
                 Text("\(count) 个部件").monospacedDigit()
             }
             Text("·").opacity(0.4)
-            Text(studio.selected == .nothing ? "未选中" : "已选中：\(selectedLabel)")
+            Text(selection)
                 .lineLimit(1)
         }
         .font(.system(size: 10.5))
-        .foregroundStyle(dark ? Color.white.opacity(0.46) : Color.black.opacity(0.5))
+        .foregroundStyle(foreground)
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(dark ? Color.black.opacity(0.36) : Color.white.opacity(0.65), in: RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(dark ? Color.white.opacity(0.08) : Color.black.opacity(0.08), lineWidth: 0.5))
+        .background(background, in: shape)
+        .overlay(shape.strokeBorder(edge, lineWidth: 0.5))
     }
 }
 

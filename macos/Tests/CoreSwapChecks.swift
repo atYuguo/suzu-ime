@@ -8,6 +8,7 @@ extension FrontendChecks {
         let app = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
             .appendingPathComponent("Suzu.app")
         guard let info = CoreRuntime.bundleInfo(at: app) else { throw Failure(detail: "Read SuzuCoreToken from Suzu.app") }
+        try check(SemanticVersion.parse(info.version)?.isNVRelease == true, "Runtime sees the four-part NV-Hardened version")
         try check(info.frontendABI >= 1 && CoreRuntime.isValidToken(info.token), "Bundle carries a token and frontend ABI")
         try check(info.token.hasPrefix("c") && info.token != info.version.replacingOccurrences(of: ".", with: "_"),
                   "Core token is a content digest, not the release version")

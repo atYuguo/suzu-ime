@@ -28,7 +28,7 @@ struct AboutView: View {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text("Suzu 输入法")
                                 .font(.pageTitle3.weight(.semibold))
-                            Text("v\(AppUpdater.currentVersion.description)")
+                            Text("NV-Hardened v\(AppUpdater.currentVersion.description)")
                                 .font(.pageCallout.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
@@ -97,7 +97,7 @@ private struct UpdateSection: View {
         Section {
             LabeledContent("当前版本") {
                 HStack(spacing: 10) {
-                    Text("v\(AppUpdater.currentVersion.description)")
+                    Text("NV-Hardened v\(AppUpdater.currentVersion.description)")
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                     if case .checking = store.updatePhase {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 构建的最后一步：给 Suzu.app 写上构建身份，并放好输入核心。
 #
-# 发布版本号（CFBundleShortVersionString）只给用户看，不用来区分构建产物。区分靠下面三项内容摘要：
+# 发布版本号（SuzuReleaseVersion）用于展示与更新，不用来区分构建产物。区分靠下面三项内容摘要：
 #   SuzuCoreToken     核心与方案数据（SharedSupport）的摘要。版本目录按它命名；
 #                     内容不变就不换核心，变了就在进程内换。
 #   SuzuFrontendHash  前端的编译输入摘要（见 cmake_frontend_identity.cmake）。变了就在进程内换上新前端。

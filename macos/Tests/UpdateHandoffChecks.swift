@@ -21,7 +21,7 @@ enum UpdateHandoffChecks {
             try check(!UpdateHandoff.isInstalledForCurrentUser(URL(fileURLWithPath: other), home: home), "Not a user install: \(other)")
         }
 
-        let request = UpdateHandoff.Request(package: URL(fileURLWithPath: "/a b/Suzu.pkg"), app: app, version: "2.4.0")
+        let request = UpdateHandoff.Request(package: URL(fileURLWithPath: "/a b/suzu-macos-v4.2.0.1.pkg"), app: app, version: "4.2.0.1")
         try check(UpdateHandoff.Request(arguments: ["SuzuUpdater"] + request.arguments) == request, "Arguments round trip")
         try check(UpdateHandoff.Request(arguments: ["SuzuUpdater", "--package", "/a.pkg", "--app"]) == nil, "Incomplete arguments")
 
@@ -50,8 +50,8 @@ enum UpdateHandoffChecks {
         let helper = fake.appendingPathComponent("Contents/Helpers/SuzuUpdater.app")
         try check(UpdateHandoff.installedVersion(of: fake) == nil, "No version without Info.plist")
         try fm.createDirectory(at: helper, withIntermediateDirectories: true)
-        for version in ["2.3.0", "2.4.0"] {   // 第二次读到的必须是新版本，暂存的副本也要换新
-            try PropertyListSerialization.data(fromPropertyList: ["CFBundleShortVersionString": version], format: .xml, options: 0)
+        for version in ["4.2.0.1", "4.2.0.2"] {   // 第二次读到的必须是新版本，暂存的副本也要换新
+            try PropertyListSerialization.data(fromPropertyList: ["CFBundleShortVersionString": "4.2.0", "SuzuReleaseVersion": version], format: .xml, options: 0)
                 .write(to: fake.appendingPathComponent("Contents/Info.plist"))
             try Data(version.utf8).write(to: helper.appendingPathComponent("marker"))
             try check(UpdateHandoff.installedVersion(of: fake) == version, "Installed version \(version)")

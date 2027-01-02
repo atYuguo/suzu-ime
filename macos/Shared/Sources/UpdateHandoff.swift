@@ -48,7 +48,7 @@ enum UpdateHandoff {
         guard let data = try? Data(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
               let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
         else { return nil }
-        return plist["CFBundleShortVersionString"] as? String
+        return (plist["SuzuReleaseVersion"] ?? plist["CFBundleShortVersionString"]) as? String
     }
 
     /// 更新时结束过输入法进程。一直开着的个别应用（如微信）不会连上新进程，要重新打开，设置里据此提示

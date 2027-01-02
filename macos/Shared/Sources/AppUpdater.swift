@@ -1,24 +1,38 @@
 import CryptoKit
 import Foundation
 
-// MARK: - 语义化版本号
+// MARK: - 上游版本号与 NV-Hardened 修订号
 
 struct SemanticVersion: Comparable, Codable, Sendable, Hashable, CustomStringConvertible {
     let major: Int
     let minor: Int
     let patch: Int
+    let revision: Int
 
-    var description: String { "\(major).\(minor).\(patch)" }
+    var description: String {
+        let base = "\(major).\(minor).\(patch)"
+        return revision == 0 ? base : "\(base).\(revision)"
+    }
 
-    init(major: Int, minor: Int, patch: Int = 0) {
+    init(major: Int, minor: Int, patch: Int = 0, revision: Int = 0) {
         self.major = major
         self.minor = minor
         self.patch = patch
+        self.revision = revision
+    }
+
+    // 三段版本的更新缓存不含 revision，升级后保留原有检查偏好。
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        major = try values.decode(Int.self, forKey: .major)
+        minor = try values.decode(Int.self, forKey: .minor)
+        patch = try values.decode(Int.self, forKey: .patch)
+        revision = try values.decodeIfPresent(Int.self, forKey: .revision) ?? 0
     }
 
     /// 从版本串、tag 名或安装包名中提取第一组语义化版本号（如 "0.2.1"、"macos-v0.3.0"、"suzu-macos-0.3.1.pkg"）。
     /// 画廊每张卡片都要比版本，正则只编译一次
-    private static let versionRegex = try? NSRegularExpression(pattern: #"(?:^|[^0-9])v?(\d+)\.(\d+)(?:\.(\d+))?(?:$|[^0-9])"#)
+    private static let versionRegex = try? NSRegularExpression(pattern: #"(?:^|[^0-9])v?(\d+)\.(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:$|[^0-9])"#)
 
     static func parse(_ raw: String) -> SemanticVersion? {
         guard let regex = versionRegex,
@@ -28,21 +42,25 @@ struct SemanticVersion: Comparable, Codable, Sendable, Hashable, CustomStringCon
               let major = Int(raw[r1]),
               let minor = Int(raw[r2])
         else { return nil }
-        let patch: Int
-        if match.range(at: 3).location != NSNotFound,
-           let r3 = Range(match.range(at: 3), in: raw),
-           let p = Int(raw[r3]) {
-            patch = p
-        } else {
-            patch = 0
+        func component(_ index: Int) -> Int? {
+            let range = match.range(at: index)
+            if range.location == NSNotFound { return 0 }
+            return Range(range, in: raw).flatMap { Int(raw[$0]) }
         }
-        return SemanticVersion(major: major, minor: minor, patch: patch)
+        guard let patch = component(3), let revision = component(4) else { return nil }
+        return SemanticVersion(major: major, minor: minor, patch: patch, revision: revision)
+    }
+
+    // 旧主题仍用两段或三段版本。NV-Hardened 的应用更新必须有正数修订号。
+    var isNVRelease: Bool {
+        (1...65535).contains(revision) && [major, minor, patch].allSatisfy { (0...65535).contains($0) }
     }
 
     static func < (lhs: SemanticVersion, rhs: SemanticVersion) -> Bool {
         if lhs.major != rhs.major { return lhs.major < rhs.major }
         if lhs.minor != rhs.minor { return lhs.minor < rhs.minor }
-        return lhs.patch < rhs.patch
+        if lhs.patch != rhs.patch { return lhs.patch < rhs.patch }
+        return lhs.revision < rhs.revision
     }
 }
 
@@ -69,11 +87,21 @@ struct UpdateState: Codable, Equatable, Sendable {
     var skippedVersion: String?
     var cachedLatest: GitHubReleaseInfo?
 
-    static let fileName = "update_state.json"
+    static let fileName = "update_state.nv-hardened.json"
 
     static func load(from userDataDir: URL) -> UpdateState {
         let url = userDataDir.appendingPathComponent(fileName)
-        guard let data = try? Data(contentsOf: url) else { return UpdateState() }
+        guard let data = try? Data(contentsOf: url) else {
+            // 首次使用只沿用关闭自动检查的选择，不读取其他发布通道的缓存、跳过记录或节流时间。
+            struct Preference: Decodable { let autoCheckEnabled: Bool }
+            for name in ["update_state.hardened.json", "update_state.json"] {
+                if let data = try? Data(contentsOf: userDataDir.appendingPathComponent(name)),
+                   let old = try? JSONDecoder().decode(Preference.self, from: data), !old.autoCheckEnabled {
+                    return UpdateState(autoCheckEnabled: false)
+                }
+            }
+            return UpdateState()
+        }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         var state = (try? decoder.decode(UpdateState.self, from: data)) ?? UpdateState()
@@ -84,17 +112,10 @@ struct UpdateState: Codable, Equatable, Sendable {
     func save(to userDataDir: URL) {
         try? FileManager.default.createDirectory(at: userDataDir, withIntermediateDirectories: true)
         let url = userDataDir.appendingPathComponent(Self.fileName)
-        let tmp = url.appendingPathExtension("tmp")
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(self) else { return }
-        do {
-            try data.write(to: tmp, options: .atomic)
-            _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
-        } catch {
-            try? FileManager.default.removeItem(at: tmp)
-        }
+        try? encoder.encode(self).write(to: url, options: .atomic)
     }
 }
 
@@ -118,9 +139,9 @@ enum AppUpdaterError: LocalizedError {
 }
 
 enum AppUpdater {
-    static let githubReleasesAPI = URL(string: "https://api.github.com/repos/atYuguo/suzu-ime/releases?per_page=20")!
+    static let githubReleasesAPI = NVReleaseChannel.list(page: 1)
     static let repoWebURL = "https://github.com/atYuguo/suzu-ime"
-    static let releasesPageURL = URL(string: "https://github.com/atYuguo/suzu-ime/releases")!
+    static let releasesPageURL = URL(string: "\(repoWebURL)/releases?q=NV-Hardened-v")!
     static let stateChangedNotification = Notification.Name("izumiii.suzu.inputmethod.Suzu.updateStateChanged")
     static let openUpdateSheetNotification = Notification.Name("izumiii.suzu.inputmethod.Suzu.openUpdateSheet")
 
@@ -136,6 +157,7 @@ enum AppUpdater {
 
     static var currentVersion: SemanticVersion {
         let raw = runningVersionOverride
+            ?? Bundle.main.infoDictionary?["SuzuReleaseVersion"] as? String
             ?? Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
         return SemanticVersion.parse(raw) ?? SemanticVersion(major: 0, minor: 0, patch: 0)
     }
@@ -147,7 +169,7 @@ enum AppUpdater {
     }
 
     static func shouldNotify(release: GitHubReleaseInfo, current: SemanticVersion, state: UpdateState, now: Date = Date()) -> Bool {
-        guard release.version > current else { return false }
+        guard trusted(release), release.version > current else { return false }
         let verStr = release.version.description
         if state.skippedVersion == verStr { return false }
         if state.lastNotifiedVersion == verStr, let lastAt = state.lastNotifiedAt {
@@ -200,23 +222,13 @@ enum AppUpdater {
         var best: GitHubReleaseInfo?
 
         for rel in releases where !rel.draft && !rel.prerelease {
-            let tagLower = rel.tag_name.lowercased()
-            let isMacTag = tagLower.hasPrefix("macos-") || tagLower.hasPrefix("mac-")
-
-            let macAsset = rel.assets.first(where: { isMacPackage($0.name, preferPkg: true, allowAnyPkg: isMacTag) })
-                ?? rel.assets.first(where: { isMacPackage($0.name, preferPkg: false, allowAnyPkg: isMacTag) })
-            guard let asset = macAsset else { continue }
-
-            // 优先从安装包名解析版本号（适配多平台共发同一 Release 时文件名带独立版本号的情况）
-            guard let ver = SemanticVersion.parse(asset.name) ?? SemanticVersion.parse(rel.tag_name) else { continue }
-
-            let sha256: String?
-            if let digest = asset.digest, digest.lowercased().hasPrefix("sha256:") {
-                let hex = String(digest.dropFirst("sha256:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                sha256 = hex.count == 64 ? hex.lowercased() : nil
-            } else {
-                sha256 = nil
-            }
+            guard let ver = SemanticVersion.parse(rel.tag_name), ver.isNVRelease,
+                  rel.tag_name == "NV-Hardened-v\(ver)" else { continue }
+            // Windows 和 macOS 分开发布。只有该标签自己的 macOS 安装包就绪后才参与比较。
+            let packages = rel.assets.filter { $0.name == "suzu-macos-v\(ver).pkg" }
+            guard packages.count == 1, let asset = packages.first,
+                  let digest = asset.digest, digest.hasPrefix("sha256:") else { continue }
+            let sha256 = String(digest.dropFirst("sha256:".count)).lowercased()
 
             let info = GitHubReleaseInfo(
                 tagName: rel.tag_name,
@@ -238,21 +250,11 @@ enum AppUpdater {
         return best
     }
 
-    private static func isMacPackage(_ name: String, preferPkg: Bool, allowAnyPkg: Bool) -> Bool {
-        let lower = name.lowercased()
-        let isPkg = lower.hasSuffix(".pkg")
-        let isDmg = lower.hasSuffix(".dmg")
-        if preferPkg && !isPkg { return false }
-        if !preferPkg && !isDmg { return false }
-        if allowAnyPkg { return true }
-        return lower.contains("macos") || lower.contains("mac-") || lower.contains("-mac.")
-    }
-
     /// Validate the API response, persisted state and download request independently.
     static func trusted(_ release: GitHubReleaseInfo) -> Bool {
-        let tag = "Suzu-ime-v\(release.version)"
+        let tag = "NV-Hardened-v\(release.version)"
         let name = "suzu-macos-v\(release.version).pkg"
-        guard release.tagName == tag, release.assetName == name, release.assetSize > 0,
+        guard release.version.isNVRelease, release.tagName == tag, release.assetName == name, release.assetSize > 0,
               release.htmlURL.absoluteString == "\(repoWebURL)/releases/tag/\(tag)",
               release.assetURL.absoluteString == "\(repoWebURL)/releases/download/\(tag)/\(name)",
               let digest = release.assetSHA256 else { return false }
@@ -260,21 +262,26 @@ enum AppUpdater {
     }
 
     static func fetchLatestRelease(currentVersion: SemanticVersion = currentVersion) async throws -> GitHubReleaseInfo? {
-        var req = URLRequest(url: githubReleasesAPI, timeoutInterval: 15)
-        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        req.setValue("Suzu-macOS/\(currentVersion.description)", forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await ReadOnlyHTTP.data(for: req, purpose: .update)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            throw AppUpdaterError.httpStatus((response as? HTTPURLResponse)?.statusCode ?? 0)
+        // 同一个仓库也有其他渠道和只发布 Windows 的版本。只翻固定地址，不跟随响应中的 URL。
+        for page in NVReleaseChannel.pages {
+            var req = URLRequest(url: NVReleaseChannel.list(page: page), timeoutInterval: 15)
+            req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            req.setValue("Suzu-macOS/\(currentVersion.description)", forHTTPHeaderField: "User-Agent")
+            let (data, response) = try await ReadOnlyHTTP.data(for: req, purpose: .update)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                throw AppUpdaterError.httpStatus((response as? HTTPURLResponse)?.statusCode ?? 0)
+            }
+            if let release = try selectLatestMacRelease(from: data) { return release }
+            guard http.value(forHTTPHeaderField: "Link")?.contains("rel=\"next\"") == true else { break }
         }
-        return try selectLatestMacRelease(from: data)
+        return nil
     }
 
     static func downloadPackage(
         release: GitHubReleaseInfo,
         progress: @escaping @Sendable (Int64, Int64) -> Void
     ) async throws -> URL {
-        guard trusted(release), let expectedSHA = release.assetSHA256 else { throw AppUpdaterError.invalidPackage }
+        guard trusted(release), release.version > currentVersion, let expectedSHA = release.assetSHA256 else { throw AppUpdaterError.invalidPackage }
         let gate = ReadOnlyHTTP(.package)
         var req = URLRequest(url: release.assetURL, timeoutInterval: 60)
         req.setValue("Suzu-macOS/\(currentVersion.description)", forHTTPHeaderField: "User-Agent")
@@ -302,7 +309,7 @@ enum AppUpdater {
             throw AppUpdaterError.invalidPackage
         }
 
-        let expectedTotal = release.assetSize > 0 ? release.assetSize : response.expectedContentLength
+        let expectedTotal = release.assetSize
         FileManager.default.createFile(atPath: part.path, contents: nil)
         let handle = try FileHandle(forWritingTo: part)
         defer { try? handle.close() }
@@ -318,6 +325,7 @@ enum AppUpdater {
                 try Task.checkCancellation()
                 chunk.append(byte)
                 if chunk.count >= 64 * 1024 {
+                    guard Int64(chunk.count) <= expectedTotal - received else { throw AppUpdaterError.invalidPackage }
                     try handle.write(contentsOf: chunk)
                     hasher.update(data: chunk)
                     received += Int64(chunk.count)
@@ -329,6 +337,7 @@ enum AppUpdater {
                 }
             }
             if !chunk.isEmpty {
+                guard Int64(chunk.count) <= expectedTotal - received else { throw AppUpdaterError.invalidPackage }
                 try handle.write(contentsOf: chunk)
                 hasher.update(data: chunk)
                 received += Int64(chunk.count)

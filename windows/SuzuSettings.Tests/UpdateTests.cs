@@ -8,110 +8,87 @@ namespace SuzuSettings.Tests;
 
 public class UpdateServiceTests
 {
-    // 与 GitHub Releases 接口返回的结构一致（字段删减）：多平台共用一个 Release，安装包名里带各端版本号
-    private const string ReleasesJson = """
-    [
-      {"tag_name":"Suzu-ime-v1.3.0-rc1","name":"rc","draft":false,"prerelease":true,"html_url":"https://x/rc",
-       "assets":[{"name":"suzu-windows-v0.1.30-preview-x64.msi","size":1,"digest":null,"browser_download_url":"https://x/rc.msi"}]},
-      {"tag_name":"Suzu-ime-v1.2.2","name":"","draft":true,"prerelease":false,"html_url":"https://x/draft",
-       "assets":[{"name":"suzu-windows-v0.1.29-preview-x64.msi","size":1,"browser_download_url":"https://x/d.msi"}]},
-      {"tag_name":"Suzu-ime-v1.2.1","name":"Suzu IME v1.2.1","draft":false,"prerelease":false,
-       "html_url":"https://github.com/atYuguo/suzu-ime/releases/tag/Suzu-ime-v1.2.1","body":" 说明 ",
-       "assets":[
-         {"name":"suzu-android-v1.2.1-arm64.apk","size":5,"browser_download_url":"https://x/a.apk"},
-         {"name":"suzu-macos-v0.2.1-preview.pkg","size":5,"browser_download_url":"https://x/m.pkg"},
-         {"name":"suzu-windows-v0.1.21-preview-x64.msi","size":77247428,
-          "digest":"sha256:3a4aaa0b4a12cf73d0dfda07aeb1c739fc1a4f254b9802d8fd2aced2a470f2a1",
-          "browser_download_url":"https://x/w121.msi"},
-         {"name":"suzu-windows-v0.1.21-preview-x64.msi.sha256","size":90,"browser_download_url":"https://x/w121.sha"}
-       ]},
-      {"tag_name":"Suzu-ime-v1.2.0","name":"Suzu IME v1.2.0","draft":false,"prerelease":false,"html_url":"https://x/120",
-       "assets":[{"name":"suzu-windows-v0.1.20-preview-x64.msi","size":1,"browser_download_url":"https://x/w120.msi"}]}
-    ]
-    """;
-
-    [Theory]
-    [InlineData("suzu-windows-v0.1.22-preview-x64.msi", "0.1.22")]
-    [InlineData("0.1.22.0", "0.1.22")]
-    [InlineData("Suzu-ime-v1.2", "1.2.0")]
-    public void SemVer_parses_first_version(string raw, string expected)
+    internal static ReleaseInfo Rel(string version)
     {
-        Assert.Equal(expected, SemVer.Parse(raw)?.ToString());
+        string tag = "NV-Hardened-v" + version;
+        string name = "suzu-windows-v" + version + "-x64.exe";
+        return new ReleaseInfo(tag, version, tag, "说明", UpdateService.ReleasesPage + "/tag/" + tag, name,
+            UpdateService.ReleasesPage + "/download/" + tag + "/" + name, 123, new string('a', 64));
     }
 
-    [Fact]
-    public void Selects_highest_stable_windows_msi()
+    private static object Entry(ReleaseInfo r, bool draft = false, bool prerelease = false, bool macOnly = false) => new
     {
-        ReleaseInfo? r = UpdateService.SelectLatestWindowsRelease(ReleasesJson);
-        Assert.NotNull(r);
-        Assert.Equal("0.1.21", r!.Version);
-        Assert.Equal("suzu-windows-v0.1.21-preview-x64.msi", r.AssetName);
-        Assert.Equal("https://x/w121.msi", r.AssetUrl);
-        Assert.Equal(77247428, r.AssetSize);
-        Assert.Equal("3a4aaa0b4a12cf73d0dfda07aeb1c739fc1a4f254b9802d8fd2aced2a470f2a1", r.AssetSha256);
-        Assert.Equal("Suzu IME v1.2.1", r.Title);
-        Assert.Equal("说明", r.Notes);
+        tag_name = r.TagName, draft, prerelease, html_url = r.HtmlUrl, name = r.Title, body = " 说明 ",
+        assets = new[]
+        {
+            new { name = macOnly ? "suzu-macos-v" + r.Version + ".pkg" : r.AssetName, size = r.AssetSize,
+                digest = r.AssetSha256 == null ? null : "sha256:" + r.AssetSha256, browser_download_url = r.AssetUrl }
+        }
+    };
+
+    [Fact]
+    public void IgnoresOtherChannelsAndDoesNotRequireAMacPackage()
+    {
+        ReleaseInfo first = Rel("4.2.0.2"), next = Rel("4.2.0.10"), other = Rel("9.1.0.8");
+        string json = JsonSerializer.Serialize(new[]
+        {
+            Entry(other with { TagName = "Hardened-v9.1.0.8" }),
+            Entry(other with { TagName = "Suzu-ime-v9.1.0" }),
+            Entry(other, draft: true), Entry(other, prerelease: true), Entry(other, macOnly: true),
+            Entry(other with { AssetSha256 = null }), Entry(other with { AssetUrl = ReleaseMirror.Base + other.AssetName }),
+            Entry(next), Entry(first)
+        });
+        Assert.Equal(next, UpdateService.SelectLatestWindowsRelease(json));
+        Assert.True(SemVer.Parse(next.Version)!.Value > SemVer.Parse(first.Version)!.Value);
+        Assert.True(SemVer.Parse("4.2.0.1")!.Value > SemVer.Parse("4.2.0")!.Value);
+        Assert.Equal("4.2.0.0", SemVer.Parse("4.2.0.0")?.ToString());
     }
 
     [Theory]
-    [InlineData("https://github.com/atYuguo/suzu-ime/releases/tag/Suzu-ime-v1.9.0", "Suzu-ime-v1.9.0")]
-    [InlineData("https://github.com/other/repo/releases/tag/v9.0.0", null)]
-    [InlineData("https://github.com/atYuguo/suzu-ime/releases", null)]
-    [InlineData("http://github.com/atYuguo/suzu-ime/releases/tag/Suzu-ime-v1.9.0", null)]
-    [InlineData(null, null)]
-    public void Reads_tag_from_latest_release_redirect(string? url, string? tag)
+    [InlineData("Hardened-v4.2.0.1")]
+    [InlineData("Suzu-ime-v4.2.0")]
+    [InlineData("NV-Hardened-v4.2.0")]
+    [InlineData("NV-Hardened-v4.2.0.1-rc1")]
+    [InlineData("NV-Hardened-v4.2.0.1.0")]
+    [InlineData("NV-Hardened-v4.2.0.01")]
+    [InlineData("NV-Hardened-v4.2.0.65536")]
+    [InlineData("NV-Hardened-v4.2.0.999999999999999999999")]
+    public void RejectsForeignOrMalformedTags(string tag)
     {
-        Assert.Equal(tag, UpdateService.TagOfReleaseUrl(url));
+        string url = UpdateService.ReleasesPage + "/tag/" + tag;
+        Assert.Null(UpdateService.TagOfReleaseUrl(url));
+        Assert.Null(UpdateService.SelectLatestWindowsRelease(JsonSerializer.Serialize(new[]
+        {
+            Entry(Rel("4.2.0.1") with { TagName = tag, HtmlUrl = url })
+        })));
     }
 
     [Fact]
-    public void Builds_fallback_release_from_tag_and_checksum_file()
+    public void IgnoresMalformedAssetsAndCachedEntries()
     {
-        string hex = string.Concat(Enumerable.Repeat("ab", 32));
-        Assert.Equal(hex, UpdateService.Sha256FromChecksumFile(hex.ToUpperInvariant() + "  suzu-windows-v1.9.0-x64.exe\n"));
-        Assert.Null(UpdateService.Sha256FromChecksumFile("not-a-hash  x.exe"));
-        Assert.Null(UpdateService.Sha256FromChecksumFile(""));
-
-        ReleaseInfo? r = UpdateService.FallbackRelease(
-            "Suzu-ime-v1.9.0", "https://github.com/atYuguo/suzu-ime/releases/tag/Suzu-ime-v1.9.0", hex, 42);
-        Assert.NotNull(r);
-        Assert.Equal("1.9.0", r!.Version);
-        Assert.Equal("suzu-windows-v1.9.0-x64.exe", r.AssetName);
-        Assert.Equal("https://github.com/atYuguo/suzu-ime/releases/download/Suzu-ime-v1.9.0/suzu-windows-v1.9.0-x64.exe", r.AssetUrl);
-        Assert.Equal(hex, r.AssetSha256);
-        Assert.Equal(42, r.AssetSize);
-        Assert.Equal("", r.Notes);
-    }
-
-    private static ReleaseInfo Rel(string v) =>
-        new("t", v, "t", "", "https://x", $"suzu-windows-v{v}-preview-x64.msi", "https://x/a.msi", 1, null);
-
-    [Fact]
-    public void Prefers_the_exe_installer_and_newer_versions()
-    {
-        const string json = """
-            [
-              {"tag_name":"Suzu-ime-v1.3.1","name":"v1.3.1","draft":false,"prerelease":false,"html_url":"h","body":"",
-               "assets":[
-                 {"name":"suzu-windows-v0.1.29-preview-x64.exe.sha256","size":1,"browser_download_url":"https://x/s"},
-                 {"name":"suzu-windows-v0.1.29-preview-x64.msi","size":1,"browser_download_url":"https://x/m"},
-                 {"name":"suzu-windows-v0.1.29-preview-x64.exe","size":2,"browser_download_url":"https://x/e"}
-               ]},
-              {"tag_name":"Suzu-ime-v1.3.0","name":"v1.3.0","draft":false,"prerelease":false,"html_url":"h","body":"",
-               "assets":[{"name":"suzu-windows-v0.1.28-preview-x64.msi","size":1,"browser_download_url":"https://x/o"}]}
-            ]
-            """;
-        ReleaseInfo? r = UpdateService.SelectLatestWindowsRelease(json);
-        Assert.Equal("0.1.29", r!.Version);
-        Assert.Equal("suzu-windows-v0.1.29-preview-x64.exe", r.AssetName);
-        Assert.Equal("https://x/e", r.AssetUrl);
+        ReleaseInfo valid = Rel("4.2.0.1");
+        Assert.Equal(valid.TagName, UpdateService.TagOfReleaseUrl(valid.HtmlUrl));
+        foreach (ReleaseInfo invalid in new[]
+        {
+            valid with { AssetName = "suzu-windows-v4.2.0.2-x64.exe" },
+            valid with { HtmlUrl = valid.HtmlUrl + "?tag=1" },
+            valid with { AssetUrl = valid.AssetUrl.Replace("atYuguo", "1zumiii") },
+            valid with { AssetUrl = valid.AssetUrl.Replace("NV-Hardened", "Hardened") },
+            valid with { AssetUrl = valid.AssetUrl.Replace("https:", "http:") },
+            valid with { AssetSha256 = null }, valid with { AssetSha256 = new string('x', 64) },
+            valid with { AssetSha256 = "123" }, valid with { AssetSize = 0 }
+        })
+        {
+            Assert.Null(UpdateService.SelectLatestWindowsRelease(JsonSerializer.Serialize(new[] { Entry(invalid) })));
+            Assert.Null(UpdateService.AvailableUpdate(new UpdateState { CachedLatest = invalid }, new SemVer(4, 2, 0)));
+        }
     }
 
     [Fact]
     public void Throttling_rules()
     {
         var now = new DateTimeOffset(2026, 12, 7, 12, 0, 0, TimeSpan.Zero);
-        var cur = new SemVer(0, 1, 22);
+        var cur = new SemVer(4, 2, 0, 1);
         Assert.True(UpdateService.ShouldAutoCheck(new UpdateState(), now));
         Assert.False(UpdateService.ShouldAutoCheck(new UpdateState { LastCheckedAt = now.AddHours(-5) }, now));
         Assert.True(UpdateService.ShouldAutoCheck(new UpdateState { LastCheckedAt = now.AddHours(-6) }, now));
@@ -119,13 +96,13 @@ public class UpdateServiceTests
         Assert.True(UpdateService.ShouldAutoCheck(new UpdateState { LastCheckedAt = now.AddHours(-1) }, now, UpdateService.SettingsLaunchCheckInterval));
         Assert.False(UpdateService.ShouldAutoCheck(new UpdateState { AutoCheckEnabled = false }, now));
 
-        Assert.False(UpdateService.ShouldNotify(Rel("0.1.22"), cur, new UpdateState(), now));
-        Assert.True(UpdateService.ShouldNotify(Rel("0.1.23"), cur, new UpdateState(), now));
-        Assert.False(UpdateService.ShouldNotify(Rel("0.1.23"), cur, new UpdateState { SkippedVersion = "0.1.23" }, now));
-        var notified = new UpdateState { LastNotifiedVersion = "0.1.23", LastNotifiedAt = now.AddDays(-2) };
-        Assert.False(UpdateService.ShouldNotify(Rel("0.1.23"), cur, notified, now));
-        Assert.True(UpdateService.ShouldNotify(Rel("0.1.24"), cur, notified, now));   // 新版本号不受旧版冷却限制
-        Assert.True(UpdateService.ShouldNotify(Rel("0.1.23"), cur, notified with { LastNotifiedAt = now.AddDays(-3) }, now));
+        Assert.False(UpdateService.ShouldNotify(Rel("4.2.0.1"), cur, new UpdateState(), now));
+        Assert.True(UpdateService.ShouldNotify(Rel("4.2.0.2"), cur, new UpdateState(), now));
+        Assert.False(UpdateService.ShouldNotify(Rel("4.2.0.2"), cur, new UpdateState { SkippedVersion = "4.2.0.2" }, now));
+        var notified = new UpdateState { LastNotifiedVersion = "4.2.0.2", LastNotifiedAt = now.AddDays(-2) };
+        Assert.False(UpdateService.ShouldNotify(Rel("4.2.0.2"), cur, notified, now));
+        Assert.True(UpdateService.ShouldNotify(Rel("4.2.0.3"), cur, notified, now));   // 新版本号不受旧版冷却限制
+        Assert.True(UpdateService.ShouldNotify(Rel("4.2.0.2"), cur, notified with { LastNotifiedAt = now.AddDays(-3) }, now));
     }
 
     [Fact]
@@ -136,22 +113,22 @@ public class UpdateServiceTests
         try
         {
             var now = new DateTimeOffset(2026, 12, 7, 12, 0, 0, TimeSpan.Zero);
-            var cur = new SemVer(0, 1, 22);
+            var cur = new SemVer(4, 2, 0, 1);
             int fetches = 0;
             Func<SemVer?, CancellationToken, Task<ReleaseInfo?>> fetch = (_, _) =>
             {
                 fetches++;
-                return Task.FromResult<ReleaseInfo?>(Rel("0.1.23"));
+                return Task.FromResult<ReleaseInfo?>(Rel("4.2.0.2"));
             };
 
             Assert.Equal(0, await UpdateService.RunBackgroundCheckAsync(path, null, fetch, now));   // 没安装：不查
             Assert.Equal(0, fetches);
             Assert.Equal(UpdateService.ExitNotify, await UpdateService.RunBackgroundCheckAsync(path, cur, fetch, now));
             UpdateState s = UpdateService.LoadState(path);
-            Assert.Equal("0.1.23", s.LastNotifiedVersion);
-            Assert.Equal("0.1.23", s.CachedLatest?.Version);
+            Assert.Equal("4.2.0.2", s.LastNotifiedVersion);
+            Assert.Equal("4.2.0.2", s.CachedLatest?.Version);
             // 服务进程按这个字段名读版本号（update_check.cpp）
-            Assert.Contains("\"lastNotifiedVersion\": \"0.1.23\"", File.ReadAllText(path));
+            Assert.Contains("\"lastNotifiedVersion\": \"4.2.0.2\"", File.ReadAllText(path));
 
             Assert.Equal(0, await UpdateService.RunBackgroundCheckAsync(path, cur, fetch, now.AddHours(4)));   // 未到 6 小时，不联网
             Assert.Equal(1, fetches);
@@ -172,7 +149,7 @@ public class UpdateServiceTests
 
 internal sealed class FakeUpdater : IUpdater
 {
-    public SemVer? InstalledVersion { get; set; } = new SemVer(0, 1, 22);
+    public SemVer? InstalledVersion { get; set; } = new SemVer(4, 2, 0, 1);
     public UpdateState State { get; set; } = new();
     public ReleaseInfo? Latest { get; set; }
     public string? Launched { get; private set; }
@@ -205,44 +182,43 @@ public class StatusUpdateViewModelTests
     private AboutViewModel Create() =>
         new(_feedback, new CountingBusy(), _updater);
 
-    private static ReleaseInfo Rel(string v) =>
-        new("t", v, "t", "", "https://x/notes", $"suzu-windows-v{v}-preview-x64.msi", "https://x/a.msi", 1, null);
+    private static ReleaseInfo Rel(string v) => UpdateServiceTests.Rel(v);
 
     [Fact]
-    public async Task Check_then_install_downloads_and_launches_msiexec()
+    public async Task Check_then_install_downloads_and_launches_the_installer()
     {
         AboutViewModel vm = Create();
         await vm.ActivateAsync(CancellationToken.None);
-        Assert.Equal("0.1.22", vm.VersionText);
+        Assert.Equal("4.2.0.1", vm.VersionText);
         Assert.False(vm.HasUpdate);
 
-        _updater.Latest = Rel("0.1.23");
+        _updater.Latest = Rel("4.2.0.2");
         await vm.CheckUpdateCommand.ExecuteAsync(null);
         Assert.True(vm.HasUpdate);
         Assert.True(vm.CanInstall);
         Assert.NotNull(_updater.State.LastCheckedAt);
 
         await vm.InstallUpdateCommand.ExecuteAsync(null);
-        Assert.Equal(@"C:\dl\suzu-windows-v0.1.23-preview-x64.msi", _updater.Launched);
+        Assert.Equal(@"C:\dl\suzu-windows-v4.2.0.2-x64.exe", _updater.Launched);
         Assert.False(vm.IsDownloading);
 
         vm.OpenReleaseNotesCommand.Execute(null);
-        Assert.Equal("https://x/notes", _updater.Opened);
+        Assert.Null(_updater.Opened);  // URL navigation needs the independent network grant.
     }
 
     [Fact]
     public async Task Skip_hides_update_and_manual_check_clears_skip()
     {
-        _updater.State = new UpdateState { CachedLatest = Rel("0.1.23") };
+        _updater.State = new UpdateState { CachedLatest = Rel("4.2.0.2") };
         AboutViewModel vm = Create();
         await vm.ActivateAsync(CancellationToken.None);
         Assert.True(vm.HasUpdate);
 
         vm.SkipUpdateCommand.Execute(null);
         Assert.False(vm.HasUpdate);
-        Assert.Equal("0.1.23", _updater.State.SkippedVersion);
+        Assert.Equal("4.2.0.2", _updater.State.SkippedVersion);
 
-        _updater.Latest = Rel("0.1.23");
+        _updater.Latest = Rel("4.2.0.2");
         await vm.CheckUpdateCommand.ExecuteAsync(null);
         Assert.True(vm.HasUpdate);
         Assert.Null(_updater.State.SkippedVersion);
@@ -253,7 +229,7 @@ public class StatusUpdateViewModelTests
     {
         AboutViewModel vm = Create();
         await vm.ActivateAsync(CancellationToken.None);
-        _updater.Latest = Rel("0.1.22");
+        _updater.Latest = Rel("4.2.0.1");
         await vm.CheckUpdateCommand.ExecuteAsync(null);
         Assert.False(vm.HasUpdate);
         Assert.StartsWith("已是最新版本", _feedback.Last.Title);
@@ -266,7 +242,7 @@ public class StatusUpdateViewModelTests
     public async Task Not_installed_disables_updates()
     {
         _updater.InstalledVersion = null;
-        _updater.State = new UpdateState { CachedLatest = Rel("0.1.23") };
+        _updater.State = new UpdateState { CachedLatest = Rel("4.2.0.2") };
         AboutViewModel vm = Create();
         await vm.ActivateAsync(CancellationToken.None);
         Assert.False(vm.CanUpdate);
@@ -319,7 +295,7 @@ public class ShellUpdateBadgeTests
     {
         var updater = new FakeUpdater
         {
-            Latest = new ReleaseInfo("t", "0.1.23", "t", "", "h", "suzu-windows-v0.1.23-preview-x64.msi", "u", 1, null),
+            Latest = UpdateServiceTests.Rel("4.2.0.2"),
         };
         var shell = new ShellViewModel(new FakeSettingsService()) { Updater = updater };
         shell.RefreshUpdateBadge();
@@ -327,15 +303,15 @@ public class ShellUpdateBadgeTests
 
         await shell.CheckUpdateIfDueAsync();
         Assert.True(shell.HasUpdateBadge);
-        Assert.Equal("0.1.23", shell.UpdateBadgeVersion);
+        Assert.Equal("4.2.0.2", shell.UpdateBadgeVersion);
         Assert.NotNull(updater.State.LastCheckedAt);
 
         // 一天内再打开不联网
         updater.Latest = null;
         await shell.CheckUpdateIfDueAsync();
-        Assert.Equal("0.1.23", updater.State.CachedLatest?.Version);
+        Assert.Equal("4.2.0.2", updater.State.CachedLatest?.Version);
 
-        updater.State = updater.State with { SkippedVersion = "0.1.23" };
+        updater.State = updater.State with { SkippedVersion = "4.2.0.2" };
         shell.RefreshUpdateBadge();
         Assert.False(shell.HasUpdateBadge);
     }

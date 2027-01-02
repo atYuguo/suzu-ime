@@ -1,0 +1,117 @@
+"""Offline tests for the two independent NV-Hardened release workflows."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / ".github/scripts"))
+import nv_release as nv  # noqa: E402
+
+VERSION = "4.2.0.1"
+TAG = "NV-Hardened-v" + VERSION
+COMMIT = "a" * 40
+
+
+class NVRelease(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def make(self, platform):
+        folder = self.root / platform
+        folder.mkdir()
+        binary = folder / nv.INSTALLERS[platform].format(VERSION)
+        binary.write_bytes(b"MZtest" if platform == "windows" else b"xar!test")
+        Path(str(binary) + ".sha256").write_text(f"{nv.digest(binary)}  {binary.name}\n")
+        return nv.artifacts(folder, platform, VERSION)
+
+    def test_channel_and_version(self):
+        for platform, ref in [("windows", f"refs/tags/{TAG}"), ("macos", f"refs/heads/{TAG}-macos"),
+                              ("macos", f"refs/heads/{TAG}-macos-arm64")]:
+            self.assertEqual(nv.check_ref(platform, ref, VERSION), TAG)
+            for bad in [ref.replace("NV-", ""), ref.replace("4.2", "4.3"), ref + "-another",
+                        ref.replace("tags/", "heads/") if platform == "windows" else ref.replace("heads/", "tags/")]:
+                with self.assertRaises(SystemExit):
+                    nv.check_ref(platform, bad, VERSION)
+        for v in ["4.2.0", "4.2.0.0", "4.02.0.1", "4.2.0.65536", "4.2.0.1-beta"]:
+            with self.assertRaises(SystemExit):
+                nv.check_ref("windows", "refs/tags/NV-Hardened-v" + v, v)
+
+    def test_fail_closed(self):
+        sidecar, installer = self.make("windows")
+        installer.write_bytes(b"MZchanged")
+        with self.assertRaises(SystemExit):
+            nv.artifacts(installer.parent, "windows", VERSION)
+        sidecar.write_text(f"{nv.digest(installer)}  another.exe\n")
+        with self.assertRaises(SystemExit):
+            nv.artifacts(installer.parent, "windows", VERSION)
+        sidecar.write_text(f"{nv.digest(installer)}  {installer.name}\n")
+        (installer.parent / "extra").touch()
+        with self.assertRaises(SystemExit):
+            nv.artifacts(installer.parent, "windows", VERSION)
+
+    def exercise_release(self, first, second):
+        releases = []
+        uploads = []
+        published = []
+
+        def api(path, *args):
+            if path == "commits/" + TAG:
+                return {"sha": COMMIT}
+            if path == "releases?per_page=100":
+                return [releases]
+            if path == "releases":
+                self.assertIn("draft=true", args)
+                self.assertIn("make_latest=false", args)
+                self.assertFalse(releases)
+                release = dict(id=1, assets=[], draft=True, prerelease=False, html_url="offline")
+                release.update(arg.split("=", 1) for arg in args if arg.startswith(("tag_name=", "name=", "body=")))
+                releases.append(release)
+            else:
+                self.assertEqual(path, "releases/1")
+                if args:
+                    self.assertIn("draft=false", args)
+                    self.assertIn("make_latest=false", args)
+                    self.assertEqual(len(releases[0]["assets"]), 2)
+                    releases[0]["draft"] = False
+                    published.append(TAG)
+            return json.loads(json.dumps(releases[0]))
+
+        def upload(command, check):
+            self.assertEqual(command[:4], ["gh", "release", "upload", TAG])
+            self.assertNotIn("--clobber", command)
+            self.assertTrue(check)
+            path = Path(command[4])
+            uploads.append(path.name)
+            releases[0]["assets"].append(dict(name=path.name, size=path.stat().st_size, state="uploaded",
+                                              digest="sha256:" + nv.digest(path)))
+
+        with patch.object(nv, "api", api), patch.object(nv.subprocess, "run", upload), patch("builtins.print"):
+            for platform in (first, second):
+                files = self.make(platform)
+                nv.publish(TAG, VERSION, COMMIT, files)
+                nv.publish(TAG, VERSION, COMMIT, files)
+            self.assertEqual(len(set(uploads)), 4)
+            self.assertEqual(len(uploads), 4)
+            self.assertEqual(published, [TAG])
+            releases[0]["assets"].pop()
+            nv.publish(TAG, VERSION, COMMIT, files)
+            self.assertEqual(len(uploads), 5)
+            releases[0]["assets"][-1]["digest"] = "sha256:" + "f" * 64
+            with self.assertRaises(SystemExit):
+                nv.publish(TAG, VERSION, COMMIT, files)
+            self.assertEqual(len(uploads), 5)
+
+    def test_windows_first(self):
+        self.exercise_release("windows", "macos")
+
+    def test_mac_first(self):
+        self.exercise_release("macos", "windows")
+
+
+if __name__ == "__main__":
+    unittest.main()

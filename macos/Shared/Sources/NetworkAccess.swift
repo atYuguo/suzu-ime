@@ -56,6 +56,14 @@ final class NetworkWatch {
     deinit { timer.cancel() }
 }
 
+enum NVReleaseChannel {
+    static let pages = 1...5
+
+    static func list(page: Int) -> URL {
+        URL(string: "https://api.github.com/repos/atYuguo/suzu-ime/releases?per_page=100&page=\(page)")!
+    }
+}
+
 /// Public HTTP reads. No ambient credentials, writable requests, cookies or persistent HTTP cache.
 /// WebDAV has its own transport and cannot use this consent.
 class ReadOnlyHTTP: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
@@ -120,14 +128,15 @@ class ReadOnlyHTTP: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         case .probe:
             return !redirect && request.httpMethod == "HEAD" && (mirrors + models + ["github.com"]).contains(host)
         case .update:
-            return !redirect && url.absoluteString == "https://api.github.com/repos/atYuguo/suzu-ime/releases?per_page=20"
+            return !redirect && NVReleaseChannel.pages.contains { url.absoluteString == NVReleaseChannel.list(page: $0).absoluteString }
         case .releaseImage:
             return !redirect && host == "raw.githubusercontent.com" && url.path.hasPrefix("/atYuguo/suzu-ime/")
                 && !url.pathComponents.contains("..") && url.query == nil
         case .package:
             if redirect { return assets.contains(host) }
-            return host == "github.com" && url.path.hasPrefix("/atYuguo/suzu-ime/releases/download/")
-                && url.query == nil && url.fragment == nil
+            guard let version = url.absoluteString.wholeMatch(of: #/https://github\.com/atYuguo/suzu-ime/releases/download/NV-Hardened-v([0-9]+\.[0-9]+\.[0-9]+\.[1-9][0-9]*)/suzu-macos-v([0-9]+\.[0-9]+\.[0-9]+\.[1-9][0-9]*)\.pkg/#)
+            else { return false }
+            return version.1 == version.2
         case .model:
             if redirect { return (models + mirrors).contains(host) || host.hasSuffix(".hf.co") || host.hasSuffix(".huggingface.co") }
             if mirrors.contains(host) { return url.path.range(of: #"^/blob/[0-9a-f]{64}$"#, options: .regularExpression) != nil }

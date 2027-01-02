@@ -26,10 +26,18 @@
 
 三个客户端只从 [atYuguo/suzu-ime 的 GitHub Releases](https://github.com/atYuguo/suzu-ime/releases) 检查或下载应用更新。保留 GitHub 的发布资产分发域，关闭原程序安装包镜像回退。安装包须通过版本、包名和 SHA-256 校验。Android 还检查签名是否与已安装版本匹配。
 
-- 沿用标签 `Suzu-ime-vX.Y.Z`。发布时请使用递增版本，并只在该仓库发布已审核的加固构建。
-- 保留 `suzu-android-vX.Y.Z-arm64.apk`、`suzu-android-vX.Y.Z-arm64-i8mm.apk`、`suzu-macos-vX.Y.Z.pkg` 和 `suzu-windows-vX.Y.Z-x64.exe` 命名。确保 GitHub 资产有 SHA-256 摘要，并保留同名 `.sha256` 文件以支持限流时的只读查询。
-- 本地提交不发布安装包。仓库没有合规的新版本时，客户端不会改从上游下载应用更新。校验摘要不能替代可信发布流程和平台签名。
+- 只接受本仓库 `NV-Hardened-vX.Y.Z.N` 的正式发布。前三段是上游版本，末段是正整数修订号。客户端跳过预发布、旧通道和缺少本平台安装包的版本，不依赖仓库通用的 Latest 标记。
+- [NV-Hardened 下载页](https://github.com/atYuguo/suzu-ime/releases?q=NV-Hardened-v) 分平台提供 `suzu-windows-vX.Y.Z.N-x64.exe` 和 `suzu-macos-vX.Y.Z.N.pkg`，各有同名的 `.sha256` 文件。可在 Windows 运行 `Get-FileHash 文件名 -Algorithm SHA256`，在 macOS 运行 `shasum -a 256 -c 文件名.pkg.sha256` 核对下载。校验摘要不能替代可信发布流程和平台签名。
+- 本次发布不含 Android APK。首次切换通道时请先备份数据，手动安装对应平台的新版本。两条通道沿用相同的应用标识和数据目录，安装后会替换原有客户端。
 - 模型、语音包、词库和主题等公开资源仍可使用项目原有的下载站点，包括 Hugging Face、GitHub 上游资源仓库和 Suzu 资源镜像。普通下载权限不包含任何同步写入权限。
+
+## 桌面版发布
+
+`NV-Hardened` 是开发分支。普通推送不发布。发布前请在 Windows 安装器和 macOS 的 CMake 工程中写入相同的四段版本，提交、审查并推送该分支。以 4.2.0.1 为例，给同一个提交创建并推送 `NV-Hardened-v4.2.0.1` 标签，触发 Windows 构建。确认标签已到达 GitHub 后，从该提交推送 `NV-Hardened-v4.2.0.1-macos` 分支，触发独立的 Mac 构建。不要移动已发布标签。
+
+Mac 默认在 Intel 运行器上构建 arm64 应用，并在本机架构上运行测试。若该运行器不可用，可改用同一提交的 `NV-Hardened-v4.2.0.1-macos-arm64` 分支触发原生构建。只在独立的 `macos-release` 环境中导入 Hardened 的固定自签身份。核对应用和内嵌组件的签名与证书指纹后才生成安装包。外层 PKG 没有 Apple Installer 签名或公证。Windows 安装包不含 Authenticode 签名。
+
+两个工作流都核对版本、标签与源码。任一平台完成即可发布到本版本的同一 Release，另一平台随后独立补齐附件。发布流程不会设为仓库的 Latest，也不会覆盖已有文件。网络中断时可单独重跑失败的作业。若已发布的安装包需要修改，请递增修订号。
 
 ## 同步和密钥
 

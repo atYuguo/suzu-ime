@@ -473,9 +473,9 @@ public static class ReleaseNotes
     public static ReleaseInfo PreviewRelease(SemVer? current)
     {
         SemVer cur = current ?? new SemVer(0, 3, 0);
-        var next = new SemVer(cur.Major, cur.Minor + 1, 0);
+        var next = new SemVer(cur.Major, cur.Minor + 1, 0, 1);
         return new ReleaseInfo(
-            "Suzu-ime-preview",
+            "NV-Hardened-preview",
             next.ToString(),
             "预览数据",
             Sample,

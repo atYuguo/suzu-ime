@@ -43,20 +43,20 @@ import java.net.HttpURLConnection
 import java.security.MessageDigest
 
 /**
- * 检查 GitHub 上 suzu-ime 的 Suzu-ime-v* Release，有新版本时在应用内下载并调起系统安装器。
+ * 检查 atYuguo/suzu-ime 的 NV-Hardened-vX.Y.Z.N 正式版，有新版本时在应用内下载并调起系统安装器。
  * 只在设置 App 里运行，键盘本身不联网。芯片支持 i8mm 时下 -i8mm 版，否则下通用版。
  * 安装前核对 sha256（GitHub 给出的资产摘要）和签名证书（必须与已装版本相同）。
  */
 object AppUpdater {
-    internal const val RELEASES_API = "https://api.github.com/repos/atYuguo/suzu-ime/releases?per_page=20"
+    internal const val RELEASES_API = "https://api.github.com/repos/atYuguo/suzu-ime/releases?per_page=100"
     const val RELEASES_PAGE = "https://github.com/atYuguo/suzu-ime/releases"
-    private const val TAG_PREFIX = "Suzu-ime-v"
+    private const val TAG_PREFIX = "NV-Hardened-v"
     private const val CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000L
 
     const val PREF_AUTO_CHECK = "suzu_update_auto_check"
-    private const val PREF_LAST_CHECK = "nv_update_last_check"
-    private const val PREF_SKIPPED = "nv_update_skipped_version"
-    private const val PREF_AVAILABLE = "nv_update_available_version"
+    private const val PREF_LAST_CHECK = "nv_hardened_update_last_check"
+    private const val PREF_SKIPPED = "nv_hardened_update_skipped_version"
+    private const val PREF_AVAILABLE = "nv_hardened_update_available_version"
     private val checkLock = Mutex()
     private var latestRelease: Release? = null
     private var manualCheckInProgress = false
@@ -117,20 +117,11 @@ object AppUpdater {
             }
         }
 
-    /**
-     * 先读公开发布页 releases/latest 的跳转得到最新正式版的 tag，本地比较版本号；只有发现新版本才调用 API 取更新说明与附件。
-     * 未登录的 API 每个地址每小时 60 次，共用出口的用户很快用完：API 返回 403、429 时按命名规则拼出 APK 地址，哈希读同名 .sha256。
-     * 发布页读不到时退回只用 API。
-     */
+    /** 各平台独立发布。只看实际上传的 APK，缺包或 API 限流时不猜测资产地址。 */
     private fun fetchLatest(i8mm: Boolean): Release? {
-        val page = runCatching { latestTagFromReleasePage() }.getOrNull()?.takeIf { versionOfTag(it.first) != null }
-        if (page != null && compareVersions(versionOfTag(page.first)!!, currentVersion) <= 0) return null
         val conn = ReadHttp.open(RELEASES_API, ReadHttp.Source.UPDATE)
         val body = try {
             val code = conn.responseCode
-            if ((code == 403 || code == 429) && page != null) {
-                runCatching { releaseFromAssetNames(page.first, page.second, i8mm) }.getOrNull()?.let { return it }
-            }
             check(code == HttpURLConnection.HTTP_OK) { "HTTP $code" }
             conn.inputStream.bufferedReader().use { it.readText() }
         } finally {
@@ -140,69 +131,27 @@ object AppUpdater {
             .maxWithOrNull { x, y -> compareVersions(x.version, y.version) }
     }
 
-
-    /** releases/latest 跳转（不跟过去）里的 tag 与发布页地址。发布页本身跳过草稿与预发布，也不计入 API 次数。 */
-    private fun latestTagFromReleasePage(): Pair<String, String>? {
-        val conn = ReadHttp.open("$RELEASES_PAGE/latest", ReadHttp.Source.UPDATE, head = true)
-        return try {
-            if (conn.responseCode !in 300..399) return null
-            val location = conn.getHeaderField("Location") ?: return null
-            tagOfReleaseUrl(location)?.let { it to location }
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    /** API 限流时：取同名 .sha256 与 APK 大小，下载地址走 github.com。没有 .sha256 就当作这一版没有对应的 APK。 */
-    private fun releaseFromAssetNames(tag: String, page: String, i8mm: Boolean): Release? {
-        val probe = fallbackRelease(tag, page, i8mm, sha256 = "", size = 0L) ?: return null
-        val sha = httpGet(probe.apk.url + ".sha256")?.let(::sha256FromChecksumFile) ?: return null
-        val size = runCatching {
-            val conn = ReadHttp.open(probe.apk.url, ReadHttp.Source.UPDATE, head = true)
-            try {
-                if (conn.responseCode == HttpURLConnection.HTTP_OK) conn.contentLengthLong.coerceAtLeast(0L) else 0L
-            } finally {
-                conn.disconnect()
-            }
-        }.getOrDefault(0L)
-        return fallbackRelease(tag, page, i8mm, sha, size)
-    }
-
-    private fun httpGet(url: String): String? {
-        val conn = ReadHttp.open(url, ReadHttp.Source.UPDATE)
-        return try {
-            if (conn.responseCode != HttpURLConnection.HTTP_OK) return null
-            conn.inputStream.bufferedReader().use { it.readText().take(4096) }
-        } finally {
-            conn.disconnect()
-        }
-    }
-
     /** 发布页地址里的 tag；不是本仓库的发布页时返回 null。 */
     fun tagOfReleaseUrl(url: String): String? {
         val prefix = "$RELEASES_PAGE/tag/"
         return url.takeIf { it.startsWith(prefix) }?.removePrefix(prefix)?.takeIf { versionOfTag(it) != null }
     }
 
+    private val versionPattern = Regex("[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+")
+
     fun versionOfTag(tag: String): String? =
-        tag.takeIf { it.matches(Regex("Suzu-ime-v[0-9]+[.][0-9]+[.][0-9]+")) }?.removePrefix(TAG_PREFIX)
+        tag.takeIf { it.startsWith(TAG_PREFIX) }?.removePrefix(TAG_PREFIX)?.takeIf(versionPattern::matches)
 
-    /** .sha256 文件（“哈希  文件名”）里的哈希。 */
-    fun sha256FromChecksumFile(text: String): String? =
-        text.trim().split(Regex("\\s+")).firstOrNull()?.lowercase()
-            ?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+    private fun apkName(version: String, i8mm: Boolean) =
+        "suzu-android-v$version-arm64${if (i8mm) "-i8mm" else ""}.apk"
 
-    /** 三端版本号与 tag 一致（1.9.0 起），APK 名由版本号拼出：suzu-android-v<版本>-arm64[-i8mm].apk */
-    fun fallbackRelease(tag: String, page: String, i8mm: Boolean, sha256: String, size: Long): Release? {
-        val version = versionOfTag(tag) ?: return null
-        if (page != "$RELEASES_PAGE/tag/$tag") return null
-        val name = "suzu-android-v$version-arm64${if (i8mm) "-i8mm" else ""}.apk"
-        return Release(
-            version = version,
-            notes = "",
-            page = page,
-            apk = RemoteFile(name, "$RELEASES_PAGE/download/$tag/$name", sha256, size),
-        )
+    internal fun acceptsApkUrl(url: String): Boolean {
+        val prefix = "$RELEASES_PAGE/download/"
+        if (!url.startsWith(prefix)) return false
+        val tag = url.removePrefix(prefix).substringBefore('/')
+        val version = versionOfTag(tag) ?: return false
+        val base = "$prefix$tag/"
+        return url == base + apkName(version, false) || url == base + apkName(version, true)
     }
 
     /** 从 Releases API 选择新包名的正式版和适合本机的 APK。 */
@@ -213,18 +162,20 @@ object AppUpdater {
             if (r["draft"]?.jsonPrimitive?.boolean == true || r["prerelease"]?.jsonPrimitive?.boolean == true) {
                 return@mapNotNull null
             }
-            val page = "$RELEASES_PAGE/tag/$tag"
-            val template = fallbackRelease(tag, page, i8mm, "", 0L) ?: return@mapNotNull null
+            val version = versionOfTag(tag) ?: return@mapNotNull null
+            val name = apkName(version, i8mm)
+            val url = "$RELEASES_PAGE/download/$tag/$name"
             val wanted = r["assets"]?.jsonArray.orEmpty().map { it.jsonObject }.firstOrNull {
-                it.str("name") == template.apk.name && it.str("browser_download_url") == template.apk.url
+                it.str("name") == name && it.str("browser_download_url") == url && it.str("state") == "uploaded"
             } ?: return@mapNotNull null
-            val digest = wanted.str("digest")?.removePrefix("sha256:")?.lowercase()
+            val size = wanted["size"]?.jsonPrimitive?.long?.takeIf { it > 0 } ?: return@mapNotNull null
+            val digest = wanted.str("digest")?.takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:")?.lowercase()
                 ?.takeIf { it.matches(Regex("[0-9a-f]{64}")) } ?: return@mapNotNull null
             Release(
-                version = template.version,
+                version = version,
                 notes = r.str("body").orEmpty(),
-                page = page,
-                apk = template.apk.copy(sha256 = digest, size = wanted["size"]?.jsonPrimitive?.long ?: 0L),
+                page = "$RELEASES_PAGE/tag/$tag",
+                apk = RemoteFile(name, url, digest, size),
             )
         }
 
@@ -293,7 +244,6 @@ object AppUpdater {
                         title = activity.getString(R.string.suzu_update_check_failed),
                         message = activity.getString(R.string.suzu_update_check_failed_message, result.message),
                         confirm = ok,
-                        extra = SheetButton(activity.getString(R.string.suzu_update_open_page)) { openPage(activity, RELEASES_PAGE) },
                     ).show()
             }
         }
@@ -342,7 +292,7 @@ object AppUpdater {
                 if (preview) activity.toast(R.string.suzu_update_preview_note) else downloadAndInstall(activity, scope, release)
             },
             cancel = activity.getString(R.string.suzu_update_later),
-            extra = extra,
+            extra = if (preview) null else extra,
         ).show()
     }
 
@@ -450,10 +400,10 @@ object AppUpdater {
         )
     }
 
-    /** 发布说明是 Markdown，对话框里只显示纯文字：链接只留文字，去掉标题井号、加粗与行内代码记号 */
+    /** 只允许用户主动打开本渠道的版本页。 */
     private fun openPage(context: Context, url: String) {
         if (!NetworkAccess.requireOnline(context)) return
-        if (url != RELEASES_PAGE && tagOfReleaseUrl(url) == null) return
+        if (tagOfReleaseUrl(url) == null) return
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
     }
 

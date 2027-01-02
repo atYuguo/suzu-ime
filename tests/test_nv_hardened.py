@@ -12,7 +12,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 ANDROID = "android/trime/app/src/main/java/com/osfans/trime"
-UPDATE = "https://api.github.com/repos/atYuguo/suzu-ime/releases?per_page=20"
+UPDATE = "https://api.github.com/repos/atYuguo/suzu-ime/releases?per_page=100"
 TREES = (
     ANDROID, "android/trime/app/src/main/jni/suzu_jni",
     "macos/Shared/Sources", "macos/SuzuInput/Sources", "macos/SuzuSettings/Sources",
@@ -52,7 +52,10 @@ class Boundaries(unittest.TestCase):
         for file in (ANDROID + "/suzu/AppUpdater.kt", "macos/Shared/Sources/AppUpdater.swift",
                      "windows/SuzuSettings/Services/UpdateService.cs"):
             source = self.code[file]
-            self.assertIn(UPDATE, source, file)
+            endpoint = self.code["macos/Shared/Sources/NetworkAccess.swift"] if file.endswith(".swift") else source
+            self.assertIn(UPDATE, endpoint, file)
+            self.assertIn("NV-Hardened-v", source, file)
+            self.assertNotIn("/releases/latest", source, file)
             self.assertNotRegex(source, r"(?:1zumiii/suzu-ime|(?:mirror|download)\.suzu-ime\.com)", file)
 
     def test_local_migration_and_installer(self):
