@@ -177,7 +177,7 @@ private struct CandidateWindowSection: View {
                 }
             }
             SettingsRow(title: String(localized: "根据系统状态减少动画"), help: String(localized: "系统启用低电量模式或“减弱动态效果”时，候选框将停止播放动画。")) {
-                Toggle("根据系统状态减少动画", isOn: Binding(get: { followsSystem }, set: setFollowsSystem))
+                Toggle("根据系统状态减少动画", isOn: Binding(get: { followsSystem }, set: { enabled in setFollowsSystem(enabled) }))
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.mini)

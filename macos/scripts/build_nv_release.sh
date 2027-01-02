@@ -16,7 +16,7 @@ echo "NV build step: check release version and toolchain"
 python3 -I macos/scripts/verify_nv_bundle.py "$VERSION"
 # Reject the Swift IRGen failure seen in Xcode 26.6 before compiling the
 # application. A source-compatible toolchain must emit optimized IR for the
-# method-reference form of a SwiftUI Binding<Bool> setter.
+# explicit closure used for the SwiftUI Binding<Bool> setter in ParametersView.
 mkdir -p tmp
 cat >tmp/BindingProbe.swift <<'SWIFT'
 import SwiftUI
@@ -26,7 +26,7 @@ struct BindingProbe: View {
     let box = StateBox()
     private func update(_ value: Bool) { box.value = value }
     var body: some View {
-        Toggle("Probe", isOn: Binding(get: { box.value }, set: update))
+        Toggle("Probe", isOn: Binding(get: { box.value }, set: { enabled in update(enabled) }))
     }
 }
 SWIFT
@@ -41,10 +41,8 @@ check_xcode() {
   head -n 6 tmp/BindingProbe.log >&2
   return 1
 }
-# Prefer the previous Swift compiler series on the 26 images. Both the native
-# and cross build failed in IRGen with the preselected compiler on those images.
 selected=false
-for developer in /Applications/Xcode_26.3.app/Contents/Developer "${DEVELOPER_DIR:-}" \
+for developer in "${DEVELOPER_DIR:-}" \
                  /Applications/Xcode.app/Contents/Developer /Applications/Xcode_*.app/Contents/Developer; do
   [[ -d "$developer" ]] || continue
   export DEVELOPER_DIR="$developer"
