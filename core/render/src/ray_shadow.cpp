@@ -63,7 +63,14 @@ RayShadows::Caster RayShadows::Stand(const Scene& s, const SceneModel& m, const 
     PoseVertices(*m.mesh, m, now.positions, normals);
     now.indices = m.mesh->indices, now.parts = m.mesh->parts;
     // 只是转了个方向或者拉长了，树照用，换上新的位置就行
-    auto tree = std::find_if(trees_.begin(), trees_.end(), [&](const auto& t) { return t.first == m.mesh || t.first->indices == m.mesh->indices; });
+    const auto same_layout = [](const Mesh& a, const Mesh& b) {
+      if (a.positions.size() != b.positions.size() || a.parts.size() != b.parts.size() || a.indices != b.indices) return false;
+      for (size_t i = 0; i < a.parts.size(); ++i) {
+        if (a.parts[i].first_index != b.parts[i].first_index || a.parts[i].index_count != b.parts[i].index_count) return false;
+      }
+      return true;
+    };
+    auto tree = std::find_if(trees_.begin(), trees_.end(), [&](const auto& t) { return t.first == m.mesh || same_layout(*t.first, *m.mesh); });
     if (tree == trees_.end()) {
       if (trees_.size() >= 12) trees_.erase(trees_.begin());
       trees_.emplace_back(m.mesh, m.mesh->tracer != nullptr ? m.mesh->tracer : MeshTracer::Build(*m.mesh, false));

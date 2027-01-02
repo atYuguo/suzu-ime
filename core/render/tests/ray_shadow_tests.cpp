@@ -138,6 +138,23 @@ void TestKeys() {
   CHECK(with.Find("needs")->string == "4.2.0" && with.Find("traced")->boolean);
   CHECK(without.Find("needs")->string.empty() && !without.Find("traced")->boolean);
 }
+void TestMultiPartMeshReuse() {
+  // 同索引序列但材质分组不同的两个模型共用场景，不能错误复用 BVH 的 part_ 映射导致越界或遮挡错位
+  Scene s = Stage(40);
+  std::shared_ptr<Mesh> split = Post(0.15f, 1.0f, 0.3f);
+  const uint32_t total = static_cast<uint32_t>(split->indices.size());
+  split->parts.clear();
+  Mesh::Part p0{}, p1{};
+  p0.first_index = 0, p0.index_count = total / 2, p0.material.base = LinearColor{0.2f, 0.2f, 0.2f}, p0.material.opacity = 1.0f;
+  p1.first_index = total / 2, p1.index_count = total - total / 2, p1.material.base = LinearColor{0.2f, 0.2f, 0.2f}, p1.material.opacity = 0.0f;
+  split->parts = {p0, p1};
+  SceneModel single = s.models[0];
+  s.models[0].mesh = split;
+  s.models[0].y = 35;
+  s.models.push_back(single);
+  const std::vector<int> dark_combined = Dark(s, 80);
+  CHECK(Most(dark_combined, 130, 170) > 40);
+}
 }  // namespace
 
 void RunRayShadowTests() {
@@ -146,4 +163,5 @@ void RunRayShadowTests() {
   TestBehind();
   TestKeeps();
   TestKeys();
+  TestMultiPartMeshReuse();
 }

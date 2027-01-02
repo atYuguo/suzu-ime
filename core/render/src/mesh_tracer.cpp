@@ -193,6 +193,12 @@ std::shared_ptr<const MeshTracer> MeshTracer::Moved(const Mesh& mesh) const {
   if (mesh.indices.size() / 3 != face_.size()) return Build(mesh);
   auto out = std::make_shared<MeshTracer>(*this);
   out->convex_ = false, out->planes_.clear();
+  const size_t n = out->part_.size();
+  std::fill(out->part_.begin(), out->part_.end(), uint16_t{0});
+  for (size_t p = 0; p < mesh.parts.size(); ++p) {
+    const size_t from = mesh.parts[p].first_index / 3, to = std::min(n, from + mesh.parts[p].index_count / 3);
+    for (size_t t = from; t < to; ++t) out->part_[t] = static_cast<uint16_t>(p);
+  }
   out->Fill(mesh);
   return out;
 }
