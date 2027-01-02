@@ -14,21 +14,44 @@ esac
 
 echo "NV build step: check release version and toolchain"
 python3 -I macos/scripts/verify_nv_bundle.py "$VERSION"
-# A runner may have an older Xcode selected even when the required one is installed.
+# Reject the Swift IRGen failure seen in Xcode 26.6 before compiling the
+# application. A source-compatible toolchain must emit optimized IR for the
+# method-reference form of a SwiftUI Binding<Bool> setter.
+mkdir -p tmp
+cat >tmp/BindingProbe.swift <<'SWIFT'
+import SwiftUI
+
+struct BindingProbe: View {
+    @MainActor final class StateBox { var value = false }
+    let box = StateBox()
+    private func update(_ value: Bool) { box.value = value }
+    var body: some View {
+        Toggle("Probe", isOn: Binding(get: { box.value }, set: update))
+    }
+}
+SWIFT
 check_xcode() {
   local major
   major="$(xcodebuild -version 2>/dev/null | awk -F '[ .]' '/^Xcode / {print $2}')" || return 1
-  [[ "$major" =~ ^[0-9]+$ && "$major" -ge 26 ]] &&
-    xcrun --find actool >/dev/null && xcrun --find swiftc >/dev/null
+  [[ "$major" =~ ^[0-9]+$ && "$major" -ge 26 ]] || return 1
+  xcrun --find actool >/dev/null || return 1
+  xcrun --sdk macosx swiftc -swift-version 6 -parse-as-library -O -emit-ir \
+    -target arm64-apple-macosx15.0 -o tmp/BindingProbe.ll tmp/BindingProbe.swift \
+    2>tmp/BindingProbe.log && return 0
+  head -n 6 tmp/BindingProbe.log >&2
+  return 1
 }
-if ! check_xcode; then
-  for developer in /Applications/Xcode_*.app/Contents/Developer /Applications/Xcode.app/Contents/Developer; do
-    [[ -d "$developer" ]] || continue
-    export DEVELOPER_DIR="$developer"
-    if check_xcode; then break; fi
-  done
-fi
-check_xcode || { echo "::error::Full Xcode 26 or newer, Swift and actool are required" >&2; exit 1; }
+# Prefer the previous Swift compiler series on the 26 images. Both the native
+# and cross build failed in IRGen with the preselected compiler on those images.
+selected=false
+for developer in /Applications/Xcode_26.3.app/Contents/Developer "${DEVELOPER_DIR:-}" \
+                 /Applications/Xcode.app/Contents/Developer /Applications/Xcode_*.app/Contents/Developer; do
+  [[ -d "$developer" ]] || continue
+  export DEVELOPER_DIR="$developer"
+  if check_xcode; then selected=true; break; fi
+done
+[[ "$selected" == true ]] || { echo "::error::No installed Xcode passed the SwiftUI IR check" >&2; exit 1; }
+
 xcodebuild -version
 xcrun swiftc -version
 printf 'Build host %s, %s logical CPUs, %s bytes RAM\n' "$host" "$(sysctl -n hw.logicalcpu)" "$(sysctl -n hw.memsize)"
@@ -76,7 +99,7 @@ build_macos() {
     -DSUZU_INPUT_CORE_TESTS=ON -DSUZU_MAC_FRONTEND_TESTS=ON -DSUZU_MAC_VOICE="$voice" \
     -DSUZU_RIME_CONFIG_DIR="$schema" -DSUZU_DICT_PACK_DIR=frost -DSUZU_MAC_SHARED_DATA_DIR="$shared"
   echo "NV build step: compile $arch Release in $dir"
-  /usr/bin/time -l cmake --build "$dir" --parallel 3
+  time cmake --build "$dir" --parallel 3
 }
 
 build=tmp/build-macos
