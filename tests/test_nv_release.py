@@ -46,12 +46,15 @@ class NVRelease(unittest.TestCase):
         self.assertEqual(nv.check_ref("windows", branch, VERSION), TAG)
         nv.check_build_changes(["core/CMakeLists.txt", "windows/Installer/build_nv_release.ps1"])
         nv.check_build_changes(["macos/scripts/build_nv_release.sh", ".github/workflows/nv-macos.yml"])
+        nv.check_build_changes(["windows/SuzuSettings.Tests/GalleryTests.cs",
+                                "windows/SuzuSettings.Tests/ReleaseNotesTests.cs"])
         for suffix in ("", "-arm64", "-xcode27"):
             retry = f"refs/heads/{TAG}-macos-build2{suffix}"
             self.assertEqual(nv.check_ref("macos", retry, VERSION), TAG)
             with self.assertRaises(SystemExit):
                 nv.check_ref("windows", retry, VERSION)
-        for path in ("macos/Shared/Sources/AppUpdater.swift", "windows/SuzuServer/src/main.cpp", "core/voice/voice_service.cpp",
+        for path in ("windows/SuzuSettings/ViewModels/GalleryViewModel.cs", "windows/SuzuSettings/Services/ReleaseNotes.cs",
+                     "macos/Shared/Sources/AppUpdater.swift", "windows/SuzuServer/src/main.cpp", "core/voice/voice_service.cpp",
                      "windows/Installer/version.txt", "macos/scripts/package_ci.sh"):
             with self.assertRaises(SystemExit):
                 nv.check_build_changes([path])

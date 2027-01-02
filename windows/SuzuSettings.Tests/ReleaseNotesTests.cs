@@ -138,30 +138,30 @@ public class UpdateDialogViewModelTests
         new(_feedback, new CountingBusy(), _updater);
 
     private static ReleaseInfo Rel(string v, string notes = "## 新增\n\n- 甲\n\n## 下载\n\n| a | b |\n| --- | --- |\n| 1 | 2 |") =>
-        new("t", v, "Suzu IME v1.8.0", notes, "https://x/notes", $"suzu-windows-v{v}-x64.exe", "https://x/a.exe", 61_400_000, null);
+        UpdateServiceTests.Rel(v) with { Notes = notes, AssetSize = 61_400_000 };
 
     [Fact]
     public async Task Manual_check_opens_dialog_auto_state_only_shows_row()
     {
         int opened = 0;
-        _updater.State = new UpdateState { CachedLatest = Rel("0.1.23") };
+        _updater.State = new UpdateState { CachedLatest = Rel("4.2.0.2") };
         AboutViewModel vm = Create();
         vm.ShowUpdateDialog = () => { opened++; return Task.CompletedTask; };
         await vm.ActivateAsync(CancellationToken.None);
         // 自动检查留下的新版本：只显示一行，不弹窗
         Assert.Equal(0, opened);
-        Assert.Equal("发现新版本 0.1.23 · 61.4 MB", vm.UpdateSummaryText);
+        Assert.Equal("发现新版本 4.2.0.2 · 61.4 MB", vm.UpdateSummaryText);
 
         vm.ShowUpdateCommand.Execute(null);
         Assert.Equal(1, opened);
-        Assert.Equal("Suzu 0.1.23 可用", vm.DialogTitle);
-        Assert.Equal("当前版本 0.1.22 · 61.4 MB · Suzu IME v1.8.0", vm.DialogSubtitle);
+        Assert.Equal("Suzu 4.2.0.2 可用", vm.DialogTitle);
+        Assert.Equal("当前版本 4.2.0.1 · 61.4 MB · NV-Hardened-v4.2.0.2", vm.DialogSubtitle);
         Assert.DoesNotContain("下载", vm.DialogNotes);
 
-        _updater.Latest = Rel("0.1.24");
+        _updater.Latest = Rel("4.2.0.3");
         await vm.CheckUpdateCommand.ExecuteAsync(null);
         Assert.Equal(2, opened);
-        Assert.Equal("Suzu 0.1.24 可用", vm.DialogTitle);
+        Assert.Equal("Suzu 4.2.0.3 可用", vm.DialogTitle);
     }
 
     [Fact]
@@ -169,7 +169,7 @@ public class UpdateDialogViewModelTests
     {
         AboutViewModel vm = Create();
         await vm.ActivateAsync(CancellationToken.None);
-        _updater.Latest = Rel("0.1.23");
+        _updater.Latest = Rel("4.2.0.2");
         await vm.CheckUpdateCommand.ExecuteAsync(null);
         int opened = 0;
         vm.ShowUpdateDialog = () => { opened++; return Task.CompletedTask; };
@@ -179,11 +179,11 @@ public class UpdateDialogViewModelTests
     [Fact]
     public async Task Install_reports_progress_in_dialog_and_can_reopen_installer()
     {
-        _updater.State = new UpdateState { CachedLatest = Rel("0.1.23") };
+        _updater.State = new UpdateState { CachedLatest = Rel("4.2.0.2") };
         AboutViewModel vm = Create();
         await vm.ActivateAsync(CancellationToken.None);
         await vm.InstallUpdateCommand.ExecuteAsync(null);
-        Assert.Equal(@"C:\dl\suzu-windows-v0.1.23-x64.exe", _updater.Launched);
+        Assert.Equal(@"C:\dl\suzu-windows-v4.2.0.2-x64.exe", _updater.Launched);
         Assert.Equal(_updater.Launched, vm.LaunchedInstaller);
         Assert.False(vm.CanDownloadInDialog);
         Assert.Equal("已打开安装程序，请按提示完成更新。", vm.DialogStatus);
@@ -192,7 +192,7 @@ public class UpdateDialogViewModelTests
     [Fact]
     public async Task Preview_never_downloads_or_writes_state()
     {
-        _updater.State = new UpdateState { CachedLatest = Rel("0.1.23") };
+        _updater.State = new UpdateState { CachedLatest = Rel("4.2.0.2") };
         AboutViewModel vm = Create();
         await vm.ActivateAsync(CancellationToken.None);
         int opened = 0;
@@ -202,7 +202,7 @@ public class UpdateDialogViewModelTests
         vm.ShowUpdatePreview();
         Assert.Equal(1, opened);
         Assert.True(vm.IsPreview);
-        Assert.Equal("Suzu 0.2.0 可用", vm.DialogTitle);
+        Assert.Equal("Suzu 4.3.0.1 可用", vm.DialogTitle);
         Assert.Contains("## 修复", vm.DialogNotes);
         Assert.DoesNotContain("## 下载", vm.DialogNotes);
 
@@ -213,6 +213,6 @@ public class UpdateDialogViewModelTests
         vm.SkipUpdateCommand.Execute(null);
         Assert.Same(before, _updater.State);
         Assert.False(vm.IsPreview);
-        Assert.Equal("Suzu 0.1.23 可用", vm.DialogTitle);
+        Assert.Equal("Suzu 4.2.0.2 可用", vm.DialogTitle);
     }
 }

@@ -43,6 +43,7 @@ def check_build_changes(paths):
         ".github/workflows/nv-macos.yml", "macos/scripts/build_nv_release.sh",
         ".github/scripts/nv_release.py", "tests/test_nv_release.py", "docs/NV-Hardened.md",
         "core/CMakeLists.txt", "core/voice/tinyasr/build.sh", "windows/Installer/build_nv_release.ps1",
+        "windows/SuzuSettings.Tests/GalleryTests.cs", "windows/SuzuSettings.Tests/ReleaseNotesTests.cs",
     }
     require(set(paths) <= allowed, "Application source changed. Create a new release tag.")
 

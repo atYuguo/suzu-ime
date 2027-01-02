@@ -649,8 +649,14 @@ public sealed class GalleryViewModelTests : IDisposable
 
     private sealed class NoNetwork : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+        private int _requests;
+        public int Requests => Volatile.Read(ref _requests);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Interlocked.Increment(ref _requests);
             throw new HttpRequestException("offline");
+        }
     }
 
     [Fact]
@@ -667,11 +673,32 @@ public sealed class GalleryViewModelTests : IDisposable
         File.WriteAllText(Path.Combine(user, "skins", "background-orphan.png"), "x");
 
         var appearance = new AppearanceViewModel(_service, _feedback, new CountingBusy()) { SaveDelay = TimeSpan.Zero };
-        var online = new OnlineGallery(new HttpClient(new NoNetwork()), null, Path.Combine(_dir, "state"));
+        var offline = new NoNetwork();
+        using var client = new HttpClient(offline);
+        string state = Path.Combine(_dir, "state");
+        var online = new OnlineGallery(client, null, state);
         var vm = new GalleryViewModel(appearance, online, _feedback, new CountingBusy()) { AutosaveDelay = Timeout.InfiniteTimeSpan };
-        await vm.ActivateAsync(CancellationToken.None);
-        Assert.NotNull(vm.Library);
-        Assert.Equal("无法连接画廊服务器", vm.OnlineError);
+        string? previous = NetworkPolicy.TestState.Value;
+        NetworkPolicy.TestState.Value = state;
+        try
+        {
+            // 默认离线时加载本机主题，不访问服务器，也不应提示连接失败。
+            Assert.False(NetworkPolicy.Internet);
+            await vm.ActivateAsync(CancellationToken.None);
+            Assert.NotNull(vm.Library);
+            Assert.Equal(0, offline.Requests);
+            Assert.Equal("", vm.OnlineError);
+
+            // 授权后重新打开画廊才会请求索引。模拟服务器不可达，仍可导入和应用主题。
+            NetworkPolicy.Set(NetworkAccess.Internet, true);
+            await vm.ActivateAsync(CancellationToken.None);
+            Assert.True(offline.Requests > 0);
+            Assert.Equal("无法连接画廊服务器", vm.OnlineError);
+        }
+        finally
+        {
+            NetworkPolicy.TestState.Value = previous;
+        }
 
         await vm.ImportAsync(new[] { Path.Combine(AppContext.BaseDirectory, "Resources", "SakuraNap.zip") }, applySingle: false);
         GalleryThemeItem item = Assert.Single(vm.Library!.Items);
