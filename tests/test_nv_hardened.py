@@ -55,6 +55,14 @@ class Boundaries(unittest.TestCase):
             self.assertIn(UPDATE, source, file)
             self.assertNotRegex(source, r"(?:1zumiii/suzu-ime|(?:mirror|download)\.suzu-ime\.com)", file)
 
+    def test_local_migration_and_installer(self):
+        archive = self.code[ANDROID + "/suzu/migration/RimeMigrationArchive.kt"]
+        for item in ("llm_errors.txt", "rime_llm_log.txt", ".nv-tmp", ".archive."):
+            self.assertIn(item, archive)
+        installer = self.code["windows/SuzuSettings/Services/InstallerDownloads.cs"]
+        self.assertLess(installer.index("NetworkPolicy.LocalInstallerProgress("), installer.index("new ProgressFile("))
+        self.assertIn("FileMode.CreateNew", installer)
+
     def test_reviewed_transports(self):
         swift = {"NetworkAccess.swift", "RemoteHTTP.swift", "RangeDownloader.swift",
                  "AppUpdater.swift", "ModelLibrary.swift"}

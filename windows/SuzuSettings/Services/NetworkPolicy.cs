@@ -76,6 +76,25 @@ internal static class NetworkPolicy
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
     }
 
+    public static bool LocalInstallerProgress(string path)
+    {
+        if (!LocalPath(path) ||
+            !string.Equals(Path.GetFileName(path), "SuzuSetup-download.txt", StringComparison.OrdinalIgnoreCase))
+            return false;
+        try
+        {
+            var parent = new FileInfo(path).Directory;
+            if (parent == null) return false;
+            for (; parent != null; parent = parent.Parent)
+                if ((parent.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
     public static bool MayOpen(Uri uri)
     {
         if (!Internet || !Secure(uri) || uri.Query.Length != 0) return false;
