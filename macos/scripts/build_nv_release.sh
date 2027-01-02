@@ -12,6 +12,7 @@ case "$host" in
   *) echo "::error::Unsupported build architecture" >&2; exit 1 ;;
 esac
 
+echo "NV build step: check release version and toolchain"
 python3 -I macos/scripts/verify_nv_bundle.py "$VERSION"
 # A runner may have an older Xcode selected even when the required one is installed.
 check_xcode() {
@@ -30,6 +31,7 @@ fi
 check_xcode || { echo "::error::Full Xcode 26 or newer, Swift and actool are required" >&2; exit 1; }
 xcodebuild -version
 xcrun swiftc -version
+printf 'Build host %s, %s logical CPUs, %s bytes RAM\n' "$host" "$(sysctl -n hw.logicalcpu)" "$(sysctl -n hw.memsize)"
 SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
 export SDKROOT
 if ! command -v ninja >/dev/null; then
@@ -38,6 +40,7 @@ fi
 ninja --version
 cmake --version
 rustup --version
+echo "NV build step: prepare Rust target and pinned input schema"
 rustup target add aarch64-apple-darwin
 
 # Native inference is in this checkout. The existing build rules pin TinyASR and
@@ -57,17 +60,28 @@ unset SUZU_ALLOW_UNPINNED_RIME_CONFIG
 # tests from a separate native build and never execute or package the wrong slice.
 build_macos() {
   local dir="$1" arch="$2" voice="$3" shared="$4"
+  # CMake's Swift rules for this project normally add -wmo and compile the entire
+  # SwiftUI settings app during the Ninja link step. Avoid parallel whole-module
+  # IR generation on Xcode 26/27. Keep Release optimization, one primary file
+  # per frontend invocation, and only one Swift link at a time across targets.
+  local swift_flags="-O -no-whole-module-optimization -disable-batch-mode"
+  echo "NV build step: configure $arch Release in $dir"
+  echo "Swift Release flags $swift_flags"
   cmake -G Ninja -S macos -B "$dir" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
     -DCMAKE_OSX_SYSROOT="$SDKROOT" -DCMAKE_Swift_COMPILER="$(xcrun --find swiftc)" \
-    -DCMAKE_Swift_COMPILER_TARGET="$arch-apple-macosx15.0" -DCMAKE_Swift_NUM_THREADS=3 \
+    -DCMAKE_Swift_COMPILER_TARGET="$arch-apple-macosx15.0" -DCMAKE_Swift_NUM_THREADS=1 \
+    -DCMAKE_Swift_FLAGS_RELEASE:STRING="$swift_flags" \
+    -DCMAKE_JOB_POOLS:STRING=release_link=1 -DCMAKE_JOB_POOL_LINK=release_link \
     -DSUZU_INPUT_CORE_TESTS=ON -DSUZU_MAC_FRONTEND_TESTS=ON -DSUZU_MAC_VOICE="$voice" \
     -DSUZU_RIME_CONFIG_DIR="$schema" -DSUZU_DICT_PACK_DIR=frost -DSUZU_MAC_SHARED_DATA_DIR="$shared"
-  cmake --build "$dir" --parallel 3
+  echo "NV build step: compile $arch Release in $dir"
+  /usr/bin/time -l cmake --build "$dir" --parallel 3
 }
 
 build=tmp/build-macos
 build_macos "$build" arm64 ON ""
+echo "NV build step: verify arm64 release bundle"
 python3 -I macos/scripts/verify_nv_bundle.py "$VERSION" "$build/Suzu.app"
 tests="$build"
 if [[ "$host" == x86_64 ]]; then
@@ -75,12 +89,14 @@ if [[ "$host" == x86_64 ]]; then
   # No tests use the speech service. Its arm64 binary is required in the release app above.
   build_macos "$tests" x86_64 OFF "$root/$build/Suzu.app/Contents/SharedSupport"
 fi
+echo "NV build step: run native $host tests"
 test "$(lipo -archs "$tests/Suzu.app/Contents/MacOS/Suzu")" = "$host"
 ctest --test-dir "$tests" -N > "$tests/test-list.txt"
 for name in suzu_abi_smoke suzu_hollow_backend_test suzu_frontend_checks suzu_offline_http suzu_settings_check suzu_layout_check; do
   grep -F ": $name" "$tests/test-list.txt" >/dev/null || { echo "::error::Missing test $name" >&2; exit 1; }
 done
 ctest --test-dir "$tests" --output-on-failure --no-tests=error
+echo "NV build step: verify and archive arm64 application"
 # Keep file modes across upload-artifact. No certificates or test output go in the tar.
 python3 -I macos/scripts/verify_nv_bundle.py "$VERSION" "$build/Suzu.app"
 COPYFILE_DISABLE=1 tar -cf tmp/Suzu.tar -C "$build" Suzu.app

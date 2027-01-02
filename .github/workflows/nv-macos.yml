@@ -3,7 +3,7 @@ run-name: macOS · ${{ github.ref_name }}
 
 on:
   push:
-    branches: ['NV-Hardened-v*-macos', 'NV-Hardened-v*-macos-arm64']
+    branches: ['NV-Hardened-v*-macos', 'NV-Hardened-v*-macos-arm64', 'NV-Hardened-v*-macos-build*']
 
 permissions:
   contents: read
@@ -21,8 +21,10 @@ jobs:
 
   build:
     needs: validate
-    runs-on: ${{ endsWith(github.ref, '-arm64') && 'macos-26' || 'macos-26-intel' }}
-    timeout-minutes: 120
+    runs-on: >-
+      ${{ endsWith(github.ref, '-xcode27') && 'xcode-27' ||
+          endsWith(github.ref, '-arm64') && 'macos-26' || 'macos-26-intel' }}
+    timeout-minutes: ${{ (endsWith(github.ref, '-arm64') || endsWith(github.ref, '-xcode27')) && 180 || 240 }}
     env:
       VERSION: ${{ needs.validate.outputs.version }}
     steps:

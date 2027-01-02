@@ -30,16 +30,17 @@ def check_ref(platform, ref, version):
         "windows": {f"refs/tags/{tag}"},
         "macos": {f"refs/heads/{tag}-macos", f"refs/heads/{tag}-macos-arm64"},
     }
-    retry = platform == "windows" and re.fullmatch(
-        "refs/heads/" + re.escape(tag) + r"-windows-build[1-9][0-9]*", ref)
+    suffix = r"-windows-build[1-9][0-9]*" if platform == "windows" else r"-macos-build[1-9][0-9]*(?:-arm64|-xcode27)?"
+    retry = re.fullmatch("refs/heads/" + re.escape(tag) + suffix, ref)
     require(ref in allowed[platform] or retry, "Trigger does not match installer version and platform")
     return tag
 
 
 def check_build_changes(paths):
-    # A Windows toolchain repair may reuse the version only for unchanged client sources.
+    # A toolchain repair may reuse the version only for unchanged client sources.
     allowed = {
         ".github/workflows/nv-windows.yml", ".github/scripts/build_nv.py",
+        ".github/workflows/nv-macos.yml", "macos/scripts/build_nv_release.sh",
         ".github/scripts/nv_release.py", "tests/test_nv_release.py", "docs/NV-Hardened.md",
         "core/CMakeLists.txt", "core/voice/tinyasr/build.sh", "windows/Installer/build_nv_release.ps1",
     }
@@ -56,7 +57,7 @@ def validate(platform, publishing):
             in Path("macos/CMakeLists.txt").read_text().splitlines(), "Mismatched Mac version")
     commit = output("git", "rev-parse", "HEAD")
     source = output("git", "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}")
-    if platform == "windows" and ref.startswith("refs/heads/"):
+    if ref.startswith(f"refs/heads/{tag}-{platform}-build"):
         subprocess.run(["git", "merge-base", "--is-ancestor", source, commit], check=True)
         changes = output("git", "diff", "--no-renames", "--name-only", source, commit, "--")
         check_build_changes(changes.splitlines())
@@ -120,7 +121,7 @@ def api(path, *args):
     return json.loads(output("gh", "api", f"repos/{REPO}/{path}", *args))
 
 
-def publish(tag, version, commit, files, build=None):
+def publish(tag, version, commit, files, build=None, platform=None):
     require(api(f"commits/{tag}")["sha"] == commit, "Remote version tag changed")
     title = f"Suzu IME · NV-Hardened v{version}"
     notes = Path(".github/NV-RELEASE.md").read_text().strip()
@@ -141,9 +142,10 @@ def publish(tag, version, commit, files, build=None):
     require(not missing_assets(release, files), "Incomplete upload")
     edits = []
     if build and build != commit:
-        recipe = f"https://github.com/{REPO}/commit/{build}"
+        label = {"windows": "Windows", "macos": "macOS"}[platform]
+        recipe = f"[{label} 构建配置](https://github.com/{REPO}/commit/{build})"
         if recipe not in release["body"]:
-            body = release["body"].rstrip() + f"\n\n[Windows 构建配置]({recipe}) · 应用源码与版本标签一致。"
+            body = release["body"].rstrip() + f"\n\n{recipe} · 应用源码与版本标签一致。"
             edits.extend(["-f", "body=" + body])
     if release["draft"]:
         edits.extend(["-F", "draft=false"])
@@ -159,4 +161,4 @@ if __name__ == "__main__":
     require(action in {"validate", "publish"} and platform in INSTALLERS, "Invalid operation")
     tag, version, source, commit = validate(platform, action == "publish")
     if action == "publish":
-        publish(tag, version, source, artifacts(Path("tmp/installer"), platform, version), commit)
+        publish(tag, version, source, artifacts(Path("tmp/installer"), platform, version), commit, platform)

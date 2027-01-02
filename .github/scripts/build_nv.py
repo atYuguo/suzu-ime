@@ -20,7 +20,9 @@ stage = "initialization"
 errors = deque(maxlen=10)
 tail = deque(maxlen=8)
 diagnostic = re.compile(r"\berror\b|error [A-Z]+\d+|failed:|exception:|assertion|fatal:|: failure|"
-                        r"unexpected|missing|not found|✘|failed test|test failed|failed \[", re.I)
+                        r"unexpected|missing|not found|✘|failed test|test failed|failed \[|"
+                        r"LLVM ERROR|<unknown>:0: note:|While emitting IR|unable to allocate|"
+                        r"out of memory|no space left|failed \*\*\*|tests failed out of", re.I)
 env = dict(os.environ, PYTHONUTF8="1", NO_COLOR="1")
 with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                       text=True, encoding="utf-8", errors="replace", env=env) as child:
@@ -37,7 +39,7 @@ with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 errors.append(line)
     code = child.wait()
 if code:
-    detail = "\n".join(dict.fromkeys(list(errors)[-6:] + list(tail)))[-3400:]
+    detail = "\n".join(dict.fromkeys(list(errors)[-7:] + list(tail)[-5:]))[:3800]
     detail = detail.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
     print(f"\n::error title=NV-Hardened build failed::{stage}%0A{detail}", flush=True)
     sys.exit(code)

@@ -45,7 +45,13 @@ class NVRelease(unittest.TestCase):
         branch = f"refs/heads/{TAG}-windows-build1"
         self.assertEqual(nv.check_ref("windows", branch, VERSION), TAG)
         nv.check_build_changes(["core/CMakeLists.txt", "windows/Installer/build_nv_release.ps1"])
-        for path in ("windows/SuzuServer/src/main.cpp", "core/voice/voice_service.cpp",
+        nv.check_build_changes(["macos/scripts/build_nv_release.sh", ".github/workflows/nv-macos.yml"])
+        for suffix in ("", "-arm64", "-xcode27"):
+            retry = f"refs/heads/{TAG}-macos-build2{suffix}"
+            self.assertEqual(nv.check_ref("macos", retry, VERSION), TAG)
+            with self.assertRaises(SystemExit):
+                nv.check_ref("windows", retry, VERSION)
+        for path in ("macos/Shared/Sources/AppUpdater.swift", "windows/SuzuServer/src/main.cpp", "core/voice/voice_service.cpp",
                      "windows/Installer/version.txt", "macos/scripts/package_ci.sh"):
             with self.assertRaises(SystemExit):
                 nv.check_build_changes([path])
@@ -85,11 +91,15 @@ class NVRelease(unittest.TestCase):
             else:
                 self.assertEqual(path, "releases/1")
                 if args:
-                    self.assertIn("draft=false", args)
                     self.assertIn("make_latest=false", args)
-                    self.assertEqual(len(releases[0]["assets"]), 2)
-                    releases[0]["draft"] = False
-                    published.append(TAG)
+                    if releases[0]["draft"]:
+                        self.assertIn("draft=false", args)
+                        self.assertEqual(len(releases[0]["assets"]), 2)
+                        releases[0]["draft"] = False
+                        published.append(TAG)
+                    for arg in args:
+                        if arg.startswith("body="):
+                            releases[0]["body"] = arg[5:]
             return json.loads(json.dumps(releases[0]))
 
         def upload(command, check):
@@ -104,8 +114,10 @@ class NVRelease(unittest.TestCase):
         with patch.object(nv, "api", api), patch.object(nv.subprocess, "run", upload), patch("builtins.print"):
             for platform in (first, second):
                 files = self.make(platform)
-                nv.publish(TAG, VERSION, COMMIT, files)
-                nv.publish(TAG, VERSION, COMMIT, files)
+                for _ in range(2):
+                    nv.publish(TAG, VERSION, COMMIT, files, "b" * 40, platform)
+            for label in ("Windows", "macOS"):
+                self.assertEqual(releases[0]["body"].count(f"[{label} 构建配置]"), 1)
             self.assertEqual(len(set(uploads)), 4)
             self.assertEqual(len(uploads), 4)
             self.assertEqual(published, [TAG])
