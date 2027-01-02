@@ -4,7 +4,7 @@ run-name: Windows · ${{ github.ref_name }}
 on:
   push:
     tags: ['NV-Hardened-v*']
-    branches: ['NV-Hardened-v*-windows-build*']
+    branches: ['NV-Hardened-v*-windows-build*', 'NV-Hardened-settings-check-*']
 
 permissions:
   contents: read
@@ -14,8 +14,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  settings-check:
+    if: github.repository == 'atYuguo/suzu-ime' && github.event.created && startsWith(github.ref, 'refs/heads/NV-Hardened-settings-check-')
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Run the settings suite against a native bridge without publishing
+        shell: pwsh
+        run: |
+          $env:VERSION = (Get-Content windows/Installer/version.txt -Raw).Trim()
+          ./windows/Installer/build_nv_release.ps1 -SettingsOnly
+
   validate:
-    if: github.repository == 'atYuguo/suzu-ime' && github.event.created && !github.event.deleted
+    if: github.repository == 'atYuguo/suzu-ime' && github.event.created && !github.event.deleted && !startsWith(github.ref, 'refs/heads/NV-Hardened-settings-check-')
     uses: ./.github/workflows/nv-validate.yml
     with:
       platform: windows

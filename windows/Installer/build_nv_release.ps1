@@ -1,6 +1,8 @@
 #requires -Version 7.4
 # Run on a clean windows-2022 runner with checkout and setup-dotnet 10.0.x.
 # Publishing credentials and the other platform's assets are not required.
+param([switch]$SettingsOnly)
+
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $ProgressPreference = 'SilentlyContinue'
@@ -79,6 +81,29 @@ function Build-Desktop([string]$BuildDir, [string]$Machine) {
     }
 }
 
+function Test-Settings([string]$ControlPath) {
+    $results = Join-Path $root "$work/test-results"
+    $report = Join-Path $results 'settings.trx'
+    Push-Location windows
+    try {
+        & dotnet test SuzuSettings.Tests/SuzuSettings.Tests.csproj -c Release "-p:SuzuControlDll=$ControlPath" `
+            --logger 'trx;LogFileName=settings.trx' --results-directory $results
+    } finally {
+        Pop-Location
+        if (Test-Path -LiteralPath $report) {
+            [xml]$trx = Get-Content -LiteralPath $report -Raw -Encoding UTF8
+            foreach ($test in $trx.TestRun.Results.UnitTestResult) {
+                if ($test.outcome -ne 'Failed') { continue }
+                $message = "$($test.testName) $($test.Output.ErrorInfo.Message) $($test.Output.ErrorInfo.StackTrace)"
+                $message = $message.Substring(0, [Math]::Min(1400, $message.Length))
+                $message = $message.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+                Write-Host "::error title=Windows settings test::$message"
+            }
+        }
+    }
+    Require-File $report
+}
+
 Push-Location $root
 try {
     # Never reuse a release stage, an older .exe or objects from a test build.
@@ -100,6 +125,14 @@ try {
     try {
         if ((& dotnet --version) -notmatch '^10\.') { throw 'Install .NET SDK 10.0.x with actions/setup-dotnet.' }
     } finally { Pop-Location }
+    if ($SettingsOnly) {
+        Invoke-NativeBuild 'vcvars64.bat' {
+            & cmake -G Ninja -S windows -B $x64 -DCMAKE_BUILD_TYPE=Release -DSUZU_WIN_ENABLE_TEST_FLAGS=OFF
+            & cmake --build $x64 --target SuzuControl --parallel 4
+        }
+        Test-Settings (Resolve-Path "$x64/SuzuControl/SuzuControl.dll").Path
+        return
+    }
     $gitBash = "$env:ProgramFiles\Git\bin\bash.exe"
     Require-File $gitBash
     if (!(Get-Command makensis.exe -ErrorAction SilentlyContinue) -and !(Test-Path "$pf86\NSIS\makensis.exe")) {
@@ -151,10 +184,9 @@ try {
     Invoke-NativeBuild 'vcvarsamd64_x86.bat' { Build-Desktop $x86 '14C machine \(x86\)' }
 
     Write-Host 'NV build step: Testing Windows settings against the x64 control bridge'
-    $control = (Resolve-Path "$x64/SuzuControl/SuzuControl.dll").Path
+    Test-Settings (Resolve-Path "$x64/SuzuControl/SuzuControl.dll").Path
     Push-Location windows
     try {
-        & dotnet test SuzuSettings.Tests/SuzuSettings.Tests.csproj -c Release "-p:SuzuControlDll=$control"
         Write-Host 'NV build step: Publishing the self-contained Windows settings app'
         & dotnet publish SuzuSettings/SuzuSettings.csproj -c Release -r win-x64 --self-contained true `
             -p:Platform=x64 -p:SuzuEnableTestCli=false -o (Join-Path $root $settings)
