@@ -31,60 +31,104 @@
 
             <DataTemplate x:Key="SectionRow" x:DataType="ui:OutlineRow">
                 <Grid Padding="4,8,4,2">
-                    <TextBlock Text="{x:Bind Name}" FontSize="10.5" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                    <TextBlock Text="{x:Bind Name}" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                     <TextBlock Text="{x:Bind Trailing}" FontSize="10" HorizontalAlignment="Right" VerticalAlignment="Bottom" Opacity="0.7"
+                               Visibility="{x:Bind local:AppearanceOutliner.HasText(Trailing)}"
                                Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                    <Button Style="{StaticResource StudioPlainButtonStyle}" Width="22" Height="18" Padding="0" HorizontalAlignment="Right"
+                            Visibility="{x:Bind ui:UiConverters.ToVisibility(ShowNewGroup), Mode=OneWay}"
+                            Click="NewGroup_Click" ToolTipService.ToolTip="新建分组" AutomationProperties.Name="新建分组">
+                        <FontIcon Glyph="&#xE8F4;" FontSize="11.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </Button>
                 </Grid>
             </DataTemplate>
             <DataTemplate x:Key="DividerRow" x:DataType="ui:OutlineRow">
-                <Grid ColumnSpacing="6" Padding="4,3" Background="Transparent" ToolTipService.ToolTip="这条线上面的显示在候选框前面，下面的显示在候选框后面。">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <Border Height="1" Background="{ThemeResource StudioAccentLineBrush}" VerticalAlignment="Center" />
-                    <TextBlock Grid.Column="1" Text="{x:Bind Name}" FontSize="10" FontWeight="Medium" Foreground="{ThemeResource StudioAccentBrush}" />
-                    <Border Grid.Column="2" Height="1" Background="{ThemeResource StudioAccentLineBrush}" VerticalAlignment="Center" />
+                <Grid Background="Transparent" ToolTipService.ToolTip="这条线上面的显示在候选框前面，下面的显示在候选框后面。">
+                    <Border Height="2" CornerRadius="1" VerticalAlignment="Top" Margin="{x:Bind local:AppearanceOutliner.DropLineMargin(Indent), Mode=OneWay}"
+                            Background="{ThemeResource StudioAccentBrush}" Visibility="{x:Bind ui:UiConverters.ToVisibility(DropLineTop), Mode=OneWay}" />
+                    <Grid ColumnSpacing="6" Padding="4,3" Margin="{x:Bind local:AppearanceOutliner.LeftIndent(Indent), Mode=OneWay}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Border Height="1" Background="{ThemeResource StudioAccentLineBrush}" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Text="{x:Bind Name}" FontSize="10" FontWeight="Medium" Foreground="{ThemeResource StudioAccentBrush}" />
+                        <Border Grid.Column="2" Height="1" Background="{ThemeResource StudioAccentLineBrush}" VerticalAlignment="Center" />
+                    </Grid>
+                    <Border Height="2" CornerRadius="1" VerticalAlignment="Bottom" Margin="{x:Bind local:AppearanceOutliner.DropLineMargin(Indent), Mode=OneWay}"
+                            Background="{ThemeResource StudioAccentBrush}" Visibility="{x:Bind ui:UiConverters.ToVisibility(DropLineBottom), Mode=OneWay}" />
                 </Grid>
             </DataTemplate>
             <DataTemplate x:Key="HintRow" x:DataType="ui:OutlineRow">
                 <TextBlock Text="{x:Bind Name}" FontSize="11.5" TextWrapping="Wrap" Margin="4,4" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
             </DataTemplate>
+            <DataTemplate x:Key="PartGroupRow" x:DataType="ui:OutlineRow">
+                <Grid Height="26" Background="Transparent" CornerRadius="6" Tag="{x:Bind}" Tapped="PartGroup_Tapped">
+                    <Border CornerRadius="6" Background="{ThemeResource StudioAccentSoftBrush}" BorderBrush="{ThemeResource StudioAccentLineBrush}" BorderThickness="1"
+                            Visibility="{x:Bind ui:UiConverters.ToVisibility(IsDropTarget), Mode=OneWay}" IsHitTestVisible="False" />
+                    <Grid Padding="6,0,6,0" ColumnSpacing="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon Glyph="{x:Bind local:AppearanceOutliner.Chevron(Expanded), Mode=OneWay}" FontSize="8" Width="10" VerticalAlignment="Center"
+                                  Foreground="{ThemeResource TextFillColorTertiaryBrush}" Opacity="{x:Bind local:AppearanceOutliner.GroupChevronOpacity(PartCount), Mode=OneWay}" />
+                        <FontIcon Grid.Column="1" Glyph="{x:Bind local:AppearanceOutliner.FolderGlyph(Expanded), Mode=OneWay}" FontSize="12" Width="16" VerticalAlignment="Center"
+                                  Foreground="{x:Bind IconBrush, Mode=OneWay}" />
+                        <TextBlock Grid.Column="2" Text="{x:Bind Name}" FontSize="12" FontWeight="Medium" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                   Visibility="{x:Bind local:AppearanceOutliner.NotVisible(IsRenaming), Mode=OneWay}" />
+                        <TextBox Grid.Column="2" Text="{x:Bind Name}" FontSize="12" MinHeight="22" Height="22" Padding="4,1,4,1" VerticalAlignment="Center" MaxLength="20"
+                                 Tag="{x:Bind}" Visibility="{x:Bind ui:UiConverters.ToVisibility(IsRenaming), Mode=OneWay}"
+                                 Loaded="RenameBox_Loaded" KeyDown="RenameBox_KeyDown" LostFocus="RenameBox_LostFocus" />
+                        <Border Grid.Column="3" CornerRadius="4" Padding="5,1" VerticalAlignment="Center" Background="{ThemeResource StudioBadgeBrush}">
+                            <TextBlock Text="{x:Bind PartCount, Mode=OneWay}" FontSize="10" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                        </Border>
+                    </Grid>
+                </Grid>
+            </DataTemplate>
             <DataTemplate x:Key="LayerRow" x:DataType="ui:OutlineRow">
                 <Grid Height="26" Background="Transparent" PointerEntered="Row_PointerEntered" PointerExited="Row_PointerExited"
                       GotFocus="Row_GotFocus" LostFocus="Row_LostFocus" Tag="{x:Bind}">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <Button Style="{StaticResource StudioPlainButtonStyle}" Width="20" Height="22" Padding="0" Margin="2,0,0,0"
-                            Visibility="{x:Bind ui:UiConverters.ToVisibility(HasKids)}" IsTabStop="False" Click="Expand_Click" Tag="{x:Bind}"
-                            AutomationProperties.Name="{x:Bind local:AppearanceOutliner.ExpandName(Expanded), Mode=OneWay}">
-                        <FontIcon Glyph="{x:Bind local:AppearanceOutliner.Chevron(Expanded), Mode=OneWay}" FontSize="8" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
-                    </Button>
-                    <FontIcon Grid.Column="1" Width="16" Margin="{x:Bind local:AppearanceOutliner.IconMargin(Indent, HasKids)}" Glyph="{x:Bind Glyph}" FontSize="12"
-                              Foreground="{x:Bind IconBrush, Mode=OneWay}" />
-                    <TextBlock Grid.Column="2" Text="{x:Bind Name}" FontSize="12" Margin="6,0,4,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                               FontWeight="{x:Bind local:AppearanceOutliner.Weight(IsGroup, Selected), Mode=OneWay}"
-                               Opacity="{x:Bind local:AppearanceOutliner.Dim(Shown), Mode=OneWay}" />
-                    <Border Grid.Column="3" CornerRadius="4" Padding="5,1" Margin="0,0,2,0" VerticalAlignment="Center" Background="{ThemeResource StudioBadgeBrush}"
-                            Visibility="{x:Bind local:AppearanceOutliner.HasText(Badge), Mode=OneWay}">
-                        <TextBlock Text="{x:Bind Badge, Mode=OneWay}" FontSize="10" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
-                    </Border>
-                    <Button Grid.Column="4" Style="{StaticResource StudioPlainButtonStyle}" Width="22" Height="22" Padding="0" Margin="0,0,4,0"
-                            Click="Eye_Click" Tag="{x:Bind}" Visibility="{x:Bind ui:UiConverters.ToVisibility(CanHide)}"
-                            Opacity="{x:Bind local:AppearanceOutliner.EyeOpacity(Shown, Selected, Hovered), Mode=OneWay}"
-                            AutomationProperties.Name="{x:Bind EyeName, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind EyeName, Mode=OneWay}">
-                        <FontIcon Glyph="{x:Bind local:AppearanceOutliner.Eye(Shown), Mode=OneWay}" FontSize="12" />
-                    </Button>
+                    <Border Height="2" CornerRadius="1" VerticalAlignment="Top" Margin="{x:Bind local:AppearanceOutliner.DropLineMargin(Indent), Mode=OneWay}"
+                            Background="{ThemeResource StudioAccentBrush}" Visibility="{x:Bind ui:UiConverters.ToVisibility(DropLineTop), Mode=OneWay}" IsHitTestVisible="False" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Button Style="{StaticResource StudioPlainButtonStyle}" Width="20" Height="22" Padding="0" Margin="2,0,0,0"
+                                Visibility="{x:Bind ui:UiConverters.ToVisibility(HasKids)}" IsTabStop="False" Click="Expand_Click" Tag="{x:Bind}"
+                                AutomationProperties.Name="{x:Bind local:AppearanceOutliner.ExpandName(Expanded), Mode=OneWay}">
+                            <FontIcon Glyph="{x:Bind local:AppearanceOutliner.Chevron(Expanded), Mode=OneWay}" FontSize="8" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                        </Button>
+                        <FontIcon Grid.Column="1" Width="16" Margin="{x:Bind local:AppearanceOutliner.IconMargin(Indent, HasKids), Mode=OneWay}" Glyph="{x:Bind Glyph}" FontSize="12"
+                                  Foreground="{x:Bind IconBrush, Mode=OneWay}" />
+                        <TextBlock Grid.Column="2" Text="{x:Bind Name}" FontSize="12" Margin="6,0,4,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                   FontWeight="{x:Bind local:AppearanceOutliner.Weight(IsGroup, Selected), Mode=OneWay}"
+                                   Opacity="{x:Bind local:AppearanceOutliner.Dim(Shown), Mode=OneWay}" />
+                        <Border Grid.Column="3" CornerRadius="4" Padding="5,1" Margin="0,0,2,0" VerticalAlignment="Center" Background="{ThemeResource StudioBadgeBrush}"
+                                Visibility="{x:Bind local:AppearanceOutliner.HasText(Badge), Mode=OneWay}">
+                            <TextBlock Text="{x:Bind Badge, Mode=OneWay}" FontSize="10" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                        </Border>
+                        <Button Grid.Column="4" Style="{StaticResource StudioPlainButtonStyle}" Width="22" Height="22" Padding="0" Margin="0,0,4,0"
+                                Click="Eye_Click" Tag="{x:Bind}" Visibility="{x:Bind ui:UiConverters.ToVisibility(CanHide)}"
+                                Opacity="{x:Bind local:AppearanceOutliner.EyeOpacity(Shown, Selected, Hovered), Mode=OneWay}"
+                                AutomationProperties.Name="{x:Bind EyeName, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind EyeName, Mode=OneWay}">
+                            <FontIcon Glyph="{x:Bind local:AppearanceOutliner.Eye(Shown), Mode=OneWay}" FontSize="12" />
+                        </Button>
+                    </Grid>
+                    <Border Height="2" CornerRadius="1" VerticalAlignment="Bottom" Margin="{x:Bind local:AppearanceOutliner.DropLineMargin(Indent), Mode=OneWay}"
+                            Background="{ThemeResource StudioAccentBrush}" Visibility="{x:Bind ui:UiConverters.ToVisibility(DropLineBottom), Mode=OneWay}" IsHitTestVisible="False" />
                 </Grid>
             </DataTemplate>
             <local:OutlineTemplates x:Key="Rows" Section="{StaticResource SectionRow}" Divider="{StaticResource DividerRow}"
-                                    Hint="{StaticResource HintRow}" Layer="{StaticResource LayerRow}" />
+                                    Hint="{StaticResource HintRow}" Layer="{StaticResource LayerRow}" PartGroup="{StaticResource PartGroupRow}" />
             <Style x:Key="RowStyle" TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
                 <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                 <Setter Property="VerticalContentAlignment" Value="Stretch" />
@@ -152,10 +196,10 @@
         <TextBox x:Name="Search" Grid.Row="1" Margin="12,8" MinHeight="26" Padding="8,3,6,3" FontSize="11.5" CornerRadius="5"
                  PlaceholderText="搜索图层…" AutomationProperties.Name="搜索图层" TextChanged="Search_TextChanged" />
         <ListView x:Name="List" Grid.Row="2" Padding="12,0,12,8" SelectionMode="Extended" IsItemClickEnabled="True" AutomationProperties.Name="场景大纲"
-                  ItemContainerStyle="{StaticResource RowStyle}" ItemTemplateSelector="{StaticResource Rows}"
+                  ItemContainerStyle="{StaticResource RowStyle}" ItemTemplateSelector="{StaticResource Rows}" CanReorderItems="False"
                   SelectionChanged="List_SelectionChanged" ItemClick="List_ItemClick" KeyDown="List_KeyDown"
                   ContextRequested="List_ContextRequested" ContainerContentChanging="List_ContainerChanging"
-                  DragItemsStarting="List_DragStarting" DragItemsCompleted="List_DragCompleted">
+                  DragItemsStarting="List_DragStarting" DragOver="List_DragOver" DragLeave="List_DragLeave" Drop="List_Drop" DragItemsCompleted="List_DragCompleted">
             <ListView.ItemContainerTransitions>
                 <TransitionCollection />
             </ListView.ItemContainerTransitions>

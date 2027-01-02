@@ -8,6 +8,8 @@ using SuzuSettings.Models;
 using SuzuSettings.Services;
 using SuzuSettings.ViewModels;
 using SuzuSettings.Views;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Foundation;
 using Windows.System;
 using Windows.UI;
 
@@ -20,12 +22,14 @@ public sealed class OutlineTemplates : DataTemplateSelector
     public DataTemplate? Divider { get; set; }
     public DataTemplate? Hint { get; set; }
     public DataTemplate? Layer { get; set; }
+    public DataTemplate? PartGroup { get; set; }
 
     protected override DataTemplate? SelectTemplateCore(object item) => (item as OutlineRow)?.Kind switch
     {
         OutlineRowKind.Section => Section,
         OutlineRowKind.Divider => Divider,
         OutlineRowKind.Hint => Hint,
+        OutlineRowKind.PartGroup => PartGroup,
         _ => Layer,
     };
 
@@ -42,6 +46,9 @@ public sealed partial class AppearanceOutliner : UserControl
     private AppearanceViewModel? _vm;
     private bool _queued, _syncing, _dragging;
     private CanvasTarget? _shown, _pressed;
+    private string? _renamingGroup;
+    private IReadOnlyList<ScenePartId>? _dragParts;
+    private OutlineDrop? _dropTarget;
 
     public AppearanceOutliner()
     {
@@ -54,12 +61,17 @@ public sealed partial class AppearanceOutliner : UserControl
     // ---------------------------------------------------------------- 模板里用的换算
 
     public static string Chevron(bool expanded) => expanded ? "\uE70D" : "\uE76C";
+    public static string FolderGlyph(bool expanded) => expanded ? "\uE838" : "\uE8B7";
+    public static double GroupChevronOpacity(int count) => count > 0 ? 1 : 0.35;
     public static string ExpandName(bool expanded) => expanded ? "收起" : "展开";
     public static string Eye(bool shown) => shown ? "\uE7B3" : "\uED1A";
     public static double EyeOpacity(bool shown, bool selected, bool hovered) => !shown ? 0.95 : selected || hovered ? 0.85 : 0.25;
     public static double Dim(bool shown) => shown ? 1 : 0.5;
     public static Visibility HasText(string text) => text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    public static Visibility NotVisible(bool flag) => flag ? Visibility.Collapsed : Visibility.Visible;
     public static Thickness IconMargin(double indent, bool hasKids) => new(hasKids ? 2 : 9 + indent, 0, 0, 0);
+    public static Thickness LeftIndent(double indent) => new(indent, 0, 0, 0);
+    public static Thickness DropLineMargin(double indent) => new(4 + indent, 0, 4, 0);
     public static Windows.UI.Text.FontWeight Weight(bool group, bool selected) =>
         group || selected ? Microsoft.UI.Text.FontWeights.Medium : Microsoft.UI.Text.FontWeights.Normal;
 
@@ -103,10 +115,11 @@ public sealed partial class AppearanceOutliner : UserControl
         ElementTheme theme = ThemeBrushes.ThemeOf(this);
         foreach (OutlineRow row in _rows) Refresh(vm, row, now, theme);
 
-        int parts = vm.SceneRows.Count(i => !i.IsDivider);
+        int parts = vm.OutlineRows.Count(r => r.Kind == SceneOutlineRowKind.Part);
         AddButton.IsEnabled = vm.CanChangeTheme;
-        List.CanDragItems = List.CanReorderItems = List.AllowDrop = Query.Length == 0 && vm.CanReorderLayers;
-        FootNote.Text = vm.SceneActive ? "上下拖动可调整前后" : "添加部件后自动创建场景";
+        bool canDrag = Query.Length == 0 && vm.SceneEditable && parts > 0;
+        List.CanDragItems = List.AllowDrop = canDrag;
+        FootNote.Text = vm.SceneActive ? "上下拖动可调整前后或归组" : "添加部件后自动创建场景";
         FootCount.Text = parts > 0 ? $"{parts} 个部件" : "";
         ShowSelection();
         if (_shown == now) return;
@@ -114,9 +127,15 @@ public sealed partial class AppearanceOutliner : UserControl
         if (_rows.FirstOrDefault(r => r.Item is { IsDivider: false } i && i.Target == now) is { } at) List.ScrollIntoView(at);
     }
 
-    /// <summary>在画布上选中收起来的图层时展开它所在的组。选中组本身不算，不然收不起来。</summary>
+    /// <summary>在画布上选中收起来的图层或组内部件时展开它所在的组。选中组本身不算，不然收不起来。</summary>
     private static void Reveal(AppearanceViewModel vm, CanvasTarget target)
     {
+        if (target.Element == CanvasElement.ScenePart)
+        {
+            string g = vm.GroupOf(target.Part);
+            if (g.Length > 0) AppearanceViewModel.OpenPartGroups.Add(g);
+            return;
+        }
         CanvasElement? group = null;
         foreach (StructureItem item in vm.Structure)
         {
@@ -136,10 +155,53 @@ public sealed partial class AppearanceOutliner : UserControl
             rows.Add(new(scene, false));
         }
 
-        List<StructureItem> parts = vm.SceneRows.Where(i => !searching || (!i.IsDivider && Matches(i))).ToList();
-        if (parts.Count > 0 || !searching) rows.Add(new(OutlineRowKind.Section, "场景部件", "前后顺序"));
-        if (parts.Count == 0 && !searching) rows.Add(new(OutlineRowKind.Hint, "点击右上角「+ 添加」加入灯光、光环、贴图或 3D 模型。"));
-        rows.AddRange(parts.Select(i => new OutlineRow(i, false)));
+        Dictionary<ScenePartId, StructureItem> partItems = vm.Structure
+            .Where(i => i.Role == CanvasElement.ScenePart)
+            .GroupBy(i => i.Part)
+            .ToDictionary(g => g.Key, g => g.First());
+
+        var partRows = new List<OutlineRow>();
+        bool hasAnyPart = false;
+        foreach (SceneOutlineRow r in vm.OutlineRows)
+        {
+            if (r.Kind == SceneOutlineRowKind.Part) hasAnyPart = true;
+            if (searching)
+            {
+                if (r.Kind == SceneOutlineRowKind.Part && partItems.TryGetValue(r.Part, out StructureItem? item)
+                    && (Matches(item) || r.Group.Contains(Query, StringComparison.CurrentCultureIgnoreCase)))
+                {
+                    partRows.Add(new OutlineRow(item, false) { OutlineId = r.Id, GroupName = r.Group, Indent = 0 });
+                }
+                continue;
+            }
+            if (r.Kind == SceneOutlineRowKind.Group)
+            {
+                bool open = AppearanceViewModel.OpenPartGroups.Contains(r.Group);
+                partRows.Add(OutlineRow.ForPartGroup(r.Group, r.Count, open));
+                continue;
+            }
+            if (r.Group.Length > 0 && !AppearanceViewModel.OpenPartGroups.Contains(r.Group)) continue;
+            double indent = r.Group.Length > 0 ? 16 : 0;
+            if (r.Kind == SceneOutlineRowKind.Box)
+            {
+                partRows.Add(new OutlineRow(new(CanvasElement.Overall, "候选框", "\uE737") { IsDivider = true }, false)
+                {
+                    OutlineId = r.Id, GroupName = r.Group, Indent = indent,
+                });
+            }
+            else if (partItems.TryGetValue(r.Part, out StructureItem? item))
+            {
+                partRows.Add(new OutlineRow(item, false) { OutlineId = r.Id, GroupName = r.Group, Indent = indent });
+            }
+        }
+
+        if (partRows.Count > 0 || !searching)
+        {
+            bool showNewGroup = !searching && vm.SceneEditable && hasAnyPart;
+            rows.Add(new(OutlineRowKind.Section, "场景部件", showNewGroup ? "" : "前后顺序") { ShowNewGroup = showNewGroup });
+        }
+        if (partRows.Count == 0 && !searching) rows.Add(new(OutlineRowKind.Hint, "点击右上角「+ 添加」加入灯光、光环、贴图或 3D 模型。"));
+        rows.AddRange(partRows);
 
         var elements = new List<OutlineRow>();
         foreach (StructureItem head in vm.Structure.Where(i => i.IsGroup && i.Role != CanvasElement.Scene))
@@ -172,7 +234,12 @@ public sealed partial class AppearanceOutliner : UserControl
                 else
                 {
                     if (at != i) _rows.Move(at, i);
-                    (_rows[i].Item, _rows[i].Expanded) = (want[i].Item, want[i].Expanded);
+                    OutlineRow dst = _rows[i], src = want[i];
+                    dst.Item = src.Item;
+                    dst.Expanded = src.Expanded;
+                    dst.PartCount = src.PartCount;
+                    dst.Indent = src.Indent;
+                    dst.ShowNewGroup = src.ShowNewGroup;
                 }
             }
             while (_rows.Count > want.Count) _rows.RemoveAt(_rows.Count - 1);
@@ -180,8 +247,18 @@ public sealed partial class AppearanceOutliner : UserControl
         finally { _syncing = false; }
     }
 
-    private static void Refresh(AppearanceViewModel vm, OutlineRow row, CanvasTarget now, ElementTheme theme)
+    private void Refresh(AppearanceViewModel vm, OutlineRow row, CanvasTarget now, ElementTheme theme)
     {
+        if (row.Kind == OutlineRowKind.PartGroup)
+        {
+            bool open = AppearanceViewModel.OpenPartGroups.Contains(row.GroupName);
+            bool holds = !open && now.Element == CanvasElement.ScenePart && vm.GroupOf(now.Part) == row.GroupName;
+            row.Expanded = open;
+            row.HoldsSelected = holds;
+            row.IsRenaming = _renamingGroup == row.GroupName;
+            row.IconBrush = ThemeBrushes.Get(holds ? "StudioAccentBrush" : "TextFillColorSecondaryBrush", theme);
+            return;
+        }
         if (row.Item is not { IsDivider: false } item) return;
         row.Shown = item.Shown;
         row.EyeName = item.EyeName;
@@ -288,39 +365,248 @@ public sealed partial class AppearanceOutliner : UserControl
     private void List_ContextRequested(UIElement sender, ContextRequestedEventArgs e)
     {
         object? row = e.OriginalSource is ListViewItem container ? container.Content : (e.OriginalSource as FrameworkElement)?.DataContext;
-        if (_vm is not { } vm || row is not OutlineRow { Kind: OutlineRowKind.Layer, Item: { } item }) return;
+        if (_vm is not { } vm) return;
+        if (row is OutlineRow { Kind: OutlineRowKind.PartGroup } groupRow)
+        {
+            e.Handled = true;
+            if (LayerMenu.CreateGroupMenu(vm, groupRow.GroupName, groupRow.PartCount, () => StartRenameGroup(groupRow.GroupName)) is not { } gmenu) return;
+            if (e.TryGetPosition(sender, out Point gat)) gmenu.ShowAt(sender, gat);
+            else gmenu.ShowAt((FrameworkElement)e.OriginalSource);
+            return;
+        }
+        if (row is not OutlineRow { Kind: OutlineRowKind.Layer, Item: { } item }) return;
         e.Handled = true;
         if (vm.SelectedParts.Count < 2 || !vm.SelectedParts.Contains(item.Part)) vm.Select(item.Target);
-        if (LayerMenu.Create(vm, item.Target) is not { } menu) return;
-        if (e.TryGetPosition(sender, out Windows.Foundation.Point at)) menu.ShowAt(sender, at);
+        if (LayerMenu.Create(vm, item.Target, StartNewGroup) is not { } menu) return;
+        if (e.TryGetPosition(sender, out Point at)) menu.ShowAt(sender, at);
         else menu.ShowAt((FrameworkElement)e.OriginalSource);
     }
 
-    /// <summary>段标题、提示和分界线不能选，也不响应点击。</summary>
+    /// <summary>段标题、提示和分界线不能选，也不响应点击；分组标题行可点击折叠和右键。</summary>
     private void List_ContainerChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
-        if (args.Item is OutlineRow row) args.ItemContainer.IsEnabled = row.Kind == OutlineRowKind.Layer;
+        if (args.Item is OutlineRow row) args.ItemContainer.IsEnabled = row.Kind is OutlineRowKind.Layer or OutlineRowKind.PartGroup;
     }
 
-    // ---------------------------------------------------------------- 拖动改前后
+    // ---------------------------------------------------------------- 分组：新建、折叠、行内重命名
+
+    private void NewGroup_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm is not { } vm) return;
+        IReadOnlyList<ScenePartId> picked = vm.SelectedParts.Count > 1
+            ? vm.OutlineRows.Where(r => r.Kind == SceneOutlineRowKind.Part && vm.SelectedParts.Contains(r.Part)).Select(r => r.Part).ToList()
+            : Array.Empty<ScenePartId>();
+        StartNewGroup(picked);
+    }
+
+    private void StartNewGroup(IReadOnlyList<ScenePartId> parts)
+    {
+        if (_vm is not { } vm) return;
+        if (vm.NewGroup(parts) is { } name) StartRenameGroup(name);
+    }
+
+    private void StartRenameGroup(string name)
+    {
+        _renamingGroup = name;
+        Sync();
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_renamingGroup != name) return;
+            OutlineRow? row = _rows.FirstOrDefault(r => r.Kind == OutlineRowKind.PartGroup && r.GroupName == name);
+            if (row == null || List.ContainerFromItem(row) is not DependencyObject container) return;
+            if (FindDescendant<TextBox>(container) is { } box)
+            {
+                box.Text = name;
+                box.Focus(FocusState.Programmatic);
+                box.SelectAll();
+            }
+        });
+    }
+
+    private static T? FindDescendant<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (int i = 0, n = VisualTreeHelper.GetChildrenCount(root); i < n; i++)
+        {
+            DependencyObject child = VisualTreeHelper.GetChild(root, i);
+            if (child is T hit) return hit;
+            if (FindDescendant<T>(child) is { } nested) return nested;
+        }
+        return null;
+    }
+
+    private void PartGroup_Tapped(object sender, TappedRoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: OutlineRow { Kind: OutlineRowKind.PartGroup } row } || row.IsRenaming) return;
+        if (!AppearanceViewModel.OpenPartGroups.Remove(row.GroupName)) AppearanceViewModel.OpenPartGroups.Add(row.GroupName);
+        Queue();
+    }
+
+    private void RenameBox_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is TextBox box && box.Visibility == Visibility.Visible)
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (box.Visibility != Visibility.Visible) return;
+                box.Focus(FocusState.Programmatic);
+                box.SelectAll();
+            });
+        }
+    }
+
+    private void RenameBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (sender is not TextBox box) return;
+        if (e.Key == VirtualKey.Enter)
+        {
+            CommitRename(box);
+            e.Handled = true;
+        }
+        else if (e.Key == VirtualKey.Escape)
+        {
+            _renamingGroup = null;
+            Queue();
+            e.Handled = true;
+        }
+    }
+
+    private void RenameBox_LostFocus(object sender, RoutedEventArgs e)
+    {
+        if (sender is TextBox box) CommitRename(box);
+    }
+
+    private void CommitRename(TextBox box)
+    {
+        if (_renamingGroup is not { } oldName) return;
+        _renamingGroup = null;
+        _vm?.RenameGroup(oldName, box.Text);
+        Queue();
+    }
+
+    // ---------------------------------------------------------------- 拖放归组与改前后
 
     private void List_DragStarting(object sender, DragItemsStartingEventArgs e)
     {
-        if (e.Items.Count != 1 || e.Items[0] is not OutlineRow { Item.CanDrag: true }) e.Cancel = true;   // 一次只挪一层
-        else _dragging = true;
+        if (_vm is not { } vm || _renamingGroup != null || Query.Length > 0 || !vm.SceneEditable)
+        {
+            e.Cancel = true;
+            return;
+        }
+        List<ScenePartId> dragged = e.Items.OfType<OutlineRow>()
+            .Where(r => r.Kind == OutlineRowKind.Layer && r.Item?.Role == CanvasElement.ScenePart)
+            .Select(r => r.Item!.Part)
+            .Distinct()
+            .ToList();
+        if (dragged.Count == 0)
+        {
+            e.Cancel = true;
+            return;
+        }
+        // 如果拖的是多选中的某一项，按大纲顺序把全部选中的部件一起带着走
+        if (dragged.Count == 1 && vm.SelectedParts.Count > 1 && vm.SelectedParts.Contains(dragged[0]))
+        {
+            dragged = vm.OutlineRows.Where(r => r.Kind == SceneOutlineRowKind.Part && vm.SelectedParts.Contains(r.Part)).Select(r => r.Part).ToList();
+        }
+        _dragParts = dragged;
+        _dragging = true;
+        _dropTarget = null;
+        e.Data.RequestedOperation = DataPackageOperation.Move;
+        e.Data.SetText("suzu-parts");
     }
 
-    /// <summary>列表已经挪好了位置，等它收尾再改场景。拖到别的段里就算这一侧的尽头，不成也照场景排回去。</summary>
+    private void List_DragOver(object sender, DragEventArgs e)
+    {
+        if (!_dragging || _dragParts == null || _vm is not { } vm) return;
+        Point pt = e.GetPosition(List);
+        if (pt.X < -24 || pt.X > List.ActualWidth + 24)
+        {
+            e.AcceptedOperation = DataPackageOperation.None;
+            SetDropVisual(null);
+            return;
+        }
+
+        // 靠近列表上下边缘时顺带滚动
+        if (FindScrollViewer(List) is { } sv)
+        {
+            if (pt.Y < 24 && sv.VerticalOffset > 0) sv.ChangeView(null, Math.Max(0, sv.VerticalOffset - 24), null, true);
+            else if (pt.Y > List.ActualHeight - 24) sv.ChangeView(null, sv.VerticalOffset + 24, null, true);
+        }
+
+        var frames = new List<(SceneOutlineRow Row, double Top, double Bottom)>();
+        Dictionary<string, SceneOutlineRow> byId = vm.OutlineRows.ToDictionary(r => r.Id, r => r);
+        foreach (OutlineRow row in _rows)
+        {
+            if (row.OutlineId.Length == 0 || !byId.TryGetValue(row.OutlineId, out SceneOutlineRow spec)) continue;
+            if (List.ContainerFromItem(row) is not FrameworkElement container || container.ActualHeight <= 0) continue;
+            Point topLeft = container.TransformToVisual(List).TransformPoint(new Point(0, 0));
+            frames.Add((spec, topLeft.Y, topLeft.Y + container.ActualHeight));
+        }
+
+        OutlineDrop? drop = OutlineDrop.At(pt.Y, frames);
+        _dropTarget = drop;
+        SetDropVisual(drop);
+        e.AcceptedOperation = drop.HasValue ? DataPackageOperation.Move : DataPackageOperation.None;
+        e.DragUIOverride.IsCaptionVisible = false;
+        e.DragUIOverride.IsGlyphVisible = false;
+    }
+
+    private void List_DragLeave(object sender, DragEventArgs e)
+    {
+        _dropTarget = null;
+        SetDropVisual(null);
+    }
+
+    private void List_Drop(object sender, DragEventArgs e)
+    {
+        OutlineDrop? drop = _dropTarget;
+        IReadOnlyList<ScenePartId>? parts = _dragParts;
+        EndDrag();
+        if (_vm is { } vm && parts != null && drop is { } target) vm.DropParts(parts, target);
+        Sync();
+    }
+
     private void List_DragCompleted(ListViewBase sender, DragItemsCompletedEventArgs e)
     {
-        var row = e.Items.FirstOrDefault() as OutlineRow;
-        DispatcherQueue.TryEnqueue(() =>
+        EndDrag();
+        Sync();
+    }
+
+    private void EndDrag()
+    {
+        _dragging = false;
+        _dragParts = null;
+        _dropTarget = null;
+        SetDropVisual(null);
+    }
+
+    private void SetDropVisual(OutlineDrop? drop)
+    {
+        OutlineRow? firstPart = null, lastPart = null;
+        foreach (OutlineRow row in _rows)
         {
-            _dragging = false;
-            if (_vm is { } vm && row is { Item: { } item })
-                vm.PlaceLayer(item, _rows.TakeWhile(r => r != row).Count(r => r.Item is { CanDrag: true } or { IsDivider: true }));
-            Sync();
-        });
+            if (row.OutlineId.Length == 0) continue;
+            firstPart ??= row;
+            lastPart = row;
+        }
+        foreach (OutlineRow row in _rows)
+        {
+            row.IsDropTarget = drop is { Kind: OutlineDropKind.Into } d && row.Kind == OutlineRowKind.PartGroup && row.GroupName == d.Target;
+            row.DropLineTop = (drop is { Kind: OutlineDropKind.Beside, Above: true } bt && row.OutlineId == bt.Target)
+                || (drop is { Kind: OutlineDropKind.Top } && row == firstPart);
+            row.DropLineBottom = (drop is { Kind: OutlineDropKind.Beside, Above: false } bb && row.OutlineId == bb.Target)
+                || (drop is { Kind: OutlineDropKind.Bottom } && row == lastPart);
+        }
+    }
+
+    private static ScrollViewer? FindScrollViewer(DependencyObject root)
+    {
+        for (int i = 0, n = VisualTreeHelper.GetChildrenCount(root); i < n; i++)
+        {
+            DependencyObject child = VisualTreeHelper.GetChild(root, i);
+            if (child is ScrollViewer sv) return sv;
+            if (FindScrollViewer(child) is { } nested) return nested;
+        }
+        return null;
     }
 
     // ---------------------------------------------------------------- 添加

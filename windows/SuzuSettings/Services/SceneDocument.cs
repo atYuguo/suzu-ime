@@ -40,6 +40,19 @@ public readonly record struct ScenePartId(ScenePartKind Kind, int Index);
 /// <summary>把部件往前或往后挪：置于顶层、上移一层、下移一层、置于底层。</summary>
 public enum LayerMove { Front, Forward, Backward, Back }
 
+/// <summary>大纲“场景部件”里的一行，由编辑核心排好：分组的标题、部件，或者候选框的位置。</summary>
+public enum SceneOutlineRowKind { Group, Part, Box }
+
+public readonly record struct SceneOutlineRow(SceneOutlineRowKind Kind, string Group, ScenePartId Part = default, int Count = 0)
+{
+    public string Id => Kind switch
+    {
+        SceneOutlineRowKind.Group => "group:" + Group,
+        SceneOutlineRowKind.Box => "box:" + Group,
+        _ => $"part:{(int)Part.Kind}:{Part.Index}",
+    };
+}
+
 /// <summary>场景文件是谁的：内置或别人的（只读）、自己保存的、对只读场景的修改。</summary>
 public enum SceneOwner { Original, Own, Draft }
 
@@ -82,6 +95,20 @@ public sealed partial class SceneDocument
         _root = (JsonObject)JsonNode.Parse(text)!;
         Parts = view["parts"]!.AsArray().Select(PartOf).ToList();
         Layers = view["layers"]!.AsArray().Select(IdOf).ToList();
+        Groups = (_root["groups"] as JsonArray)?.Select(g => g?.GetValue<string>() ?? "").Where(g => g.Length > 0).ToList() ?? new List<string>();
+        OutlineRows = (_view["outline"] as JsonArray)?.Select(OutlineOf).Where(r => r.HasValue).Select(r => r!.Value).ToList() ?? new List<SceneOutlineRow>();
+    }
+
+    private static SceneOutlineRow? OutlineOf(JsonNode? node)
+    {
+        if (node is not JsonObject r) return null;
+        string group = r["group"]?.GetValue<string>() ?? "";
+        return r["row"]?.GetValue<string>() switch
+        {
+            "group" => new(SceneOutlineRowKind.Group, group, Count: (int)(r["count"]?.GetValue<double>() ?? 0)),
+            "box" => new(SceneOutlineRowKind.Box, group),
+            _ => r["part"] is JsonArray a ? new(SceneOutlineRowKind.Part, group, IdOf(a)) : null,
+        };
     }
 
     private static ScenePartId PartOf(JsonNode? p) => new((ScenePartKind)(int)p!["kind"]!.GetValue<double>(), (int)p["index"]!.GetValue<double>());
@@ -113,6 +140,12 @@ public sealed partial class SceneDocument
 
     /// <summary>从前到后，不含灯光；种类为 None 的一项是候选框。</summary>
     public IReadOnlyList<ScenePartId> Layers { get; private set; } = Array.Empty<ScenePartId>();
+
+    /// <summary>大纲“场景部件”里的每一行，由编辑核心排好。</summary>
+    public IReadOnlyList<SceneOutlineRow> OutlineRows { get; private set; } = Array.Empty<SceneOutlineRow>();
+
+    /// <summary>场景里建好的分组名。</summary>
+    public IReadOnlyList<string> Groups { get; private set; } = Array.Empty<string>();
 
     public string Name
     {
@@ -303,6 +336,19 @@ public sealed partial class SceneDocument
 
     /// <summary>放到 <see cref="Layers"/> 的第 row 行。</summary>
     public void Place(ScenePartId part, int row) => Apply("part.place", ("part", Id2(part)), ("row", row));
+
+    public void AddGroup(string name) => Apply("group.add", ("group", name));
+    public void RenameGroup(string name, string to) => Apply("group.rename", ("group", name), ("to", to));
+    public void RemoveGroup(string name, bool parts) => Apply("group.remove", ("group", name), ("parts", parts));
+
+    /// <summary>归到某一组（空字符串为移出）。near 不为空时顺带挪到它前面或后面；near 为 default 表示候选框。</summary>
+    public void SetGroup(ScenePartId part, string name, ScenePartId? near = null, bool front = true)
+    {
+        if (near is { } n)
+            Apply("part.group", ("part", Id2(part)), ("group", name), ("near", Id2(n)), ("side", front ? "front" : "back"));
+        else
+            Apply("part.group", ("part", Id2(part)), ("group", name));
+    }
 
     /// <summary>打开或关掉 pulse（呼吸）、motion（摆动）；打开时给一套看得出来的默认值。</summary>
     public void SetMove(ScenePartId part, string group, bool on) => Apply("part.animate", ("part", Id2(part)), ("group", group), ("on", on));

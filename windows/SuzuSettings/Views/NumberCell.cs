@@ -7,12 +7,15 @@ using Microsoft.UI.Xaml.Media;
 using SuzuSettings.Models;
 using SuzuSettings.Services;
 using SuzuSettings.ViewModels;
+using Windows.Foundation;
 using Windows.System;
+using Windows.UI.Core;
 
 namespace SuzuSettings.Views;
 
 /// <summary>
 /// 一格数值：凹下去的输入框，单位写在框里；多轴数值行里左边还有分色的轴名，按住左右拖动可以微调。
+/// 在数字框上按住上下拖动也可以调值（按住 Shift 快 10 倍）；单击和横向划选照旧。
 /// 回车或离开时生效，Esc 还原，上下方向键一次加减一步。
 /// </summary>
 public sealed class NumberCell : UserControl
@@ -20,16 +23,21 @@ public sealed class NumberCell : UserControl
     private readonly Border _box = new() { CornerRadius = new CornerRadius(5), BorderThickness = new Thickness(1), Height = 24 };
     private readonly TextBox _text = new() { TextAlignment = TextAlignment.Right, Padding = new Thickness(4, 0, 4, 0) };
     private readonly TextBlock _unit = new() { FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 5, 0) };
+    private readonly Grid _scrubArea = new() { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
     private readonly AxisGrip? _grip;
     private double _value, _dragFrom;
     private string _shown = "", _name = "";
     private bool _focused, _following;
+    private bool _scrubPending, _scrubbing;
+    private Point _scrubStart;
+    private double _scrubLastY, _scrubUp, _scrubBase;
+    private uint _scrubPointerId;
 
     public NumberCell(FieldAxis? axis = null)
     {
         _text.Style = (Style)Application.Current.Resources["StudioFieldTextStyle"];
         var grid = new Grid();
-        foreach (GridLength w in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto }) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = w });
+        foreach (GridLength w in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star) }) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = w });
         if (axis != null)
         {
             _grip = new AxisGrip(axis);
@@ -39,17 +47,27 @@ public sealed class NumberCell : UserControl
             _grip.Ended += () => DragEnded?.Invoke();
             grid.Children.Add(_grip);
         }
-        Grid.SetColumn(_text, 1);
-        Grid.SetColumn(_unit, 2);
-        grid.Children.Add(_text);
-        grid.Children.Add(_unit);
+        _scrubArea.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _scrubArea.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(_text, 0);
+        Grid.SetColumn(_unit, 1);
+        _scrubArea.Children.Add(_text);
+        _scrubArea.Children.Add(_unit);
+        Grid.SetColumn(_scrubArea, 1);
+        grid.Children.Add(_scrubArea);
         _box.Child = grid;
         Content = _box;
+
+        _scrubArea.AddHandler(PointerPressedEvent, new PointerEventHandler(OnScrubPressed), handledEventsToo: true);
+        _scrubArea.AddHandler(PointerMovedEvent, new PointerEventHandler(OnScrubMoved), handledEventsToo: true);
+        _scrubArea.AddHandler(PointerReleasedEvent, new PointerEventHandler(OnScrubReleased), handledEventsToo: true);
+        _scrubArea.PointerCaptureLost += OnScrubCaptureLost;
+
         _text.GotFocus += (_, _) =>
         {
             _focused = true;
             ApplyBrushes();
-            _text.SelectAll();
+            if (!_scrubbing) _text.SelectAll();
         };
         // 焦点离开的当下就生效，等 LostFocus 时可能已经选中了别的元素
         _text.LosingFocus += (_, _) =>
@@ -67,7 +85,92 @@ public sealed class NumberCell : UserControl
     public double Minimum { get; set; }
     public double Maximum { get; set; } = 100;
     public double Step { get; set; } = 1;
-    public bool Dragging => _grip?.Dragging == true;
+    public bool Dragging => _grip?.Dragging == true || _scrubbing;
+
+    /// <summary>往上拖 up 像素后的数值，按步长取整；按住 Shift 快 10 倍。与 Mac NumberScrub.value 一致。</summary>
+    public static double ScrubValue(double from, double up, bool fast, double min, double max, double step)
+    {
+        double hi = Math.Max(min, max);
+        double perPoint = Math.Max(step / 2, (hi - min) / 600) * (fast ? 10 : 1);
+        double raw = Math.Clamp(from + up * perPoint, min, hi);
+        if (step <= 0) return raw;
+        return Math.Clamp(Math.Round(min + Math.Round((raw - min) / step) * step, 4), min, hi);
+    }
+
+    private void OnScrubPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (!IsEnabled) return;
+        PointerPoint pt = e.GetCurrentPoint(null);
+        if (!pt.Properties.IsLeftButtonPressed) return;
+        _scrubPending = true;
+        _scrubbing = false;
+        _scrubStart = pt.Position;
+        _scrubLastY = pt.Position.Y;
+        _scrubPointerId = e.Pointer.PointerId;
+    }
+
+    private void OnScrubMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_scrubPending && !_scrubbing) return;
+        if (e.Pointer.PointerId != _scrubPointerId) return;
+        PointerPoint pt = e.GetCurrentPoint(null);
+        if (!pt.Properties.IsLeftButtonPressed)
+        {
+            EndScrub();
+            return;
+        }
+        if (!_scrubbing)
+        {
+            double dx = pt.Position.X - _scrubStart.X, dy = pt.Position.Y - _scrubStart.Y;
+            if (Math.Max(Math.Abs(dx), Math.Abs(dy)) < 3) return;
+            if (Math.Abs(dy) < Math.Abs(dx))
+            {
+                // 横着划选：交还给输入框
+                _scrubPending = false;
+                return;
+            }
+            _scrubPending = false;
+            if (!_scrubArea.CapturePointer(e.Pointer)) return;
+            Commit();
+            _scrubbing = true;
+            _scrubBase = _value;
+            _scrubUp = _scrubStart.Y - pt.Position.Y;
+            _scrubLastY = pt.Position.Y;
+            ProtectedCursor = InputSystemCursor.Create(InputSystemCursorShape.SizeNorthSouth);
+        }
+        else
+        {
+            _scrubUp += _scrubLastY - pt.Position.Y;
+            _scrubLastY = pt.Position.Y;
+        }
+        bool fast = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
+        Push(ScrubValue(_scrubBase, _scrubUp, fast, Minimum, Maximum, Step));
+        e.Handled = true;
+    }
+
+    private void OnScrubReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.Pointer.PointerId != _scrubPointerId) return;
+        _scrubPending = false;
+        if (_scrubbing)
+        {
+            _scrubArea.ReleasePointerCapture(e.Pointer);
+            EndScrub();
+            e.Handled = true;
+        }
+    }
+
+    private void OnScrubCaptureLost(object sender, PointerRoutedEventArgs e) => EndScrub();
+
+    private void EndScrub()
+    {
+        _scrubPending = false;
+        if (!_scrubbing) return;
+        _scrubbing = false;
+        ProtectedCursor = null;
+        if (_focused) _text.SelectAll();
+        DragEnded?.Invoke();
+    }
 
     /// <summary>用户改了数值。</summary>
     public event Action<double>? Changed;

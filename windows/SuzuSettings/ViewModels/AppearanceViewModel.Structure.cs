@@ -58,10 +58,222 @@ public sealed partial class StructureItem : ObservableObject
     public void Toggle() => _setShown?.Invoke(!Shown);
 }
 
+/// <summary>松手会落在哪里：放进一组，某一行的上面或下面，所有行之上或之下。与 Mac OutlineDrop 一致。</summary>
+public enum OutlineDropKind { Into, Beside, Top, Bottom }
+
+public readonly record struct OutlineDrop(OutlineDropKind Kind, string Target = "", bool Above = true)
+{
+    public static OutlineDrop Into(string group) => new(OutlineDropKind.Into, group);
+    public static OutlineDrop Beside(string rowId, bool above) => new(OutlineDropKind.Beside, rowId, above);
+    public static OutlineDrop Top => new(OutlineDropKind.Top);
+    public static OutlineDrop Bottom => new(OutlineDropKind.Bottom);
+
+    /// <summary>标题行是放进这一组，别的行看落在上半还是下半。</summary>
+    public static OutlineDrop? At(double y, IReadOnlyList<(SceneOutlineRow Row, double Top, double Bottom)> rows)
+    {
+        if (rows.Count == 0) return null;
+        if (y < rows[0].Top) return Top;
+        if (y >= rows[^1].Bottom) return Bottom;
+        for (int i = rows.Count - 1; i >= 0; i--)
+        {
+            var (row, top, bottom) = rows[i];
+            if (top <= y)
+            {
+                return row.Kind == SceneOutlineRowKind.Group
+                    ? Into(row.Group)
+                    : Beside(row.Id, above: y < (top + bottom) / 2);
+            }
+        }
+        return null;
+    }
+}
+
 /// <summary>绘境的场景大纲。</summary>
 public sealed partial class AppearanceViewModel
 {
     private IReadOnlyList<StructureItem>? _structure;
+    private IReadOnlyList<SceneOutlineRow>? _outlineSnapshot;
+
+    /// <summary>展开着的部件分组。跨页保留到设置程序关闭。</summary>
+    public static HashSet<string> OpenPartGroups { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>核心排好的大纲“场景部件”每一行。</summary>
+    public IReadOnlyList<SceneOutlineRow> OutlineRows => SceneActive && _scene != null ? _scene.OutlineRows : Array.Empty<SceneOutlineRow>();
+
+    /// <summary>当前场景的分组名。</summary>
+    public IReadOnlyList<string> PartGroups => SceneActive && _scene != null ? _scene.Groups : Array.Empty<string>();
+
+    /// <summary>这个部件所在的组名，不在组里时为空。</summary>
+    public string GroupOf(ScenePartId part)
+    {
+        foreach (SceneOutlineRow row in OutlineRows)
+        {
+            if (row.Kind == SceneOutlineRowKind.Part && row.Part == part) return row.Group;
+        }
+        return "";
+    }
+
+    /// <summary>单独算一步撤销，不和刚才的改动并在一起。</summary>
+    private void StepScene(Action<SceneDocument> change)
+    {
+        SettleEdit();
+        EditScene(change);
+        PartsChanged();
+    }
+
+    /// <summary>新建一组并把 parts 放进去，返回新组名；失败返回 null。</summary>
+    public string? NewGroup(IEnumerable<ScenePartId>? parts = null)
+    {
+        if (!SceneEditable || _scene == null) return null;
+        ScenePartId[] list = parts?.Distinct().ToArray() ?? Array.Empty<ScenePartId>();
+        string name = SceneDocument.UniqueName("分组", PartGroups);
+        StepScene(s =>
+        {
+            s.AddGroup(name);
+            foreach (ScenePartId p in list) s.SetGroup(p, name);
+        });
+        if (!PartGroups.Contains(name)) return null;
+        OpenPartGroups.Add(name);
+        PickParts(Array.Empty<ScenePartId>());
+        return name;
+    }
+
+    /// <summary>重命名分组，重名时加序号，返回实际的新名字。</summary>
+    public string RenameGroup(string name, string raw)
+    {
+        string text = (raw ?? "").Trim();
+        if (text.Length > 20) text = text[..20];
+        if (!SceneEditable || text.Length == 0 || text == name) return name;
+        string free = SceneDocument.UniqueName(text, PartGroups.Where(g => g != name).ToList());
+        StepScene(s => s.RenameGroup(name, free));
+        if (OpenPartGroups.Remove(name)) OpenPartGroups.Add(free);
+        return free;
+    }
+
+    /// <summary>解散分组（部件留在原处）；parts 为 true 时连部件一起删。</summary>
+    public void RemoveGroup(string name, bool parts)
+    {
+        if (!SceneEditable) return;
+        if (parts)
+        {
+            Select(new(CanvasElement.Scene));
+            PickParts(Array.Empty<ScenePartId>());
+        }
+        StepScene(s => s.RemoveGroup(name, parts));
+        OpenPartGroups.Remove(name);
+    }
+
+    /// <summary>把一组部件移入指定分组（空字符串为移出分组）。</summary>
+    public void MovePartsToGroup(IEnumerable<ScenePartId> parts, string group)
+    {
+        if (!SceneEditable) return;
+        ScenePartId[] list = parts.Distinct().ToArray();
+        if (list.Length == 0) return;
+        StepScene(s =>
+        {
+            foreach (ScenePartId p in list) s.SetGroup(p, group);
+        });
+        if (group.Length > 0) OpenPartGroups.Add(group);
+        PickParts(Array.Empty<ScenePartId>());
+    }
+
+    /// <summary>在大纲里松手。放进标题只归类，放到行间时也改前后。与 Mac SceneStudio.drop 一致。</summary>
+    public void DropParts(IReadOnlyList<ScenePartId> parts, OutlineDrop at)
+    {
+        if (!SceneEditable || _scene is not { } doc || parts.Count == 0) return;
+        IReadOnlyList<SceneOutlineRow> rows = OutlineRows;
+        string group = "";
+        ScenePartId? near = null;
+        bool above = true;
+
+        switch (at.Kind)
+        {
+            case OutlineDropKind.Into:
+                group = at.Target;
+                break;
+            case OutlineDropKind.Top:
+                if (doc.Layers.Count > 0) near = doc.Layers[0];
+                break;
+            case OutlineDropKind.Bottom:
+                if (doc.Layers.Count > 0) near = doc.Layers[^1];
+                above = false;
+                break;
+            case OutlineDropKind.Beside:
+                int hitIdx = -1;
+                for (int i = 0; i < rows.Count; i++)
+                {
+                    if (rows[i].Id == at.Target) { hitIdx = i; break; }
+                }
+                if (hitIdx < 0) return;
+                SceneOutlineRow row = rows[hitIdx];
+                group = row.Group;
+                if (row.Kind == SceneOutlineRowKind.Part && row.Part.Kind == ScenePartKind.Light)
+                {
+                    // 灯光没有前后，放到它旁边就是这一段的最前面
+                    if (group.Length == 0)
+                    {
+                        if (doc.Layers.Count > 0) near = doc.Layers[0];
+                    }
+                    else
+                    {
+                        foreach (SceneOutlineRow r in rows)
+                        {
+                            if (r.Group == group && r.Kind == SceneOutlineRowKind.Part && r.Part.Kind != ScenePartKind.Light)
+                            {
+                                near = r.Part;
+                                break;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    // 候选框行对应的 part 是 default (Kind=None, Index=0)
+                    near = row.Kind == SceneOutlineRowKind.Box ? default(ScenePartId) : row.Part;
+                    above = at.Above;
+                }
+                break;
+        }
+
+        if (near is { } n && parts.Contains(n)) near = null;   // 落在自己旁边：只看有没有换组
+        // 放回原来那一格。组里的部件前后未必相邻，这时也不能越过组外的
+        if (at.Kind == OutlineDropKind.Beside && parts.Count == 1)
+        {
+            int selfIdx = -1;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                if (rows[i].Kind == SceneOutlineRowKind.Part && rows[i].Part == parts[0]) { selfIdx = i; break; }
+            }
+            if (selfIdx >= 0 && rows[selfIdx].Group == group)
+            {
+                int k = at.Above ? selfIdx + 1 : selfIdx - 1;
+                if (k >= 0 && k < rows.Count && rows[k].Id == at.Target) return;
+            }
+        }
+
+        void Change(SceneDocument s)
+        {
+            ScenePartId? curNear = near;
+            bool curAbove = above;
+            foreach (ScenePartId p in parts)
+            {
+                s.SetGroup(p, group, curNear, curAbove);
+                if (curNear.HasValue && p.Kind != ScenePartKind.Light)
+                {
+                    curNear = p;
+                    curAbove = false;   // 余下的依次跟在后面
+                }
+            }
+        }
+
+        // 放回原处不算改动
+        SceneDocument probe = doc.Copy();
+        Change(probe);
+        if (probe.OutlineRows.SequenceEqual(rows)) return;
+
+        StepScene(Change);
+        if (group.Length > 0) OpenPartGroups.Add(group);
+    }
 
     /// <summary>每行一个元素；场景下面接着列出它的部件。</summary>
     public IReadOnlyList<StructureItem> Structure
@@ -132,19 +344,26 @@ public sealed partial class AppearanceViewModel
     private IEnumerable<ScenePartId> SceneParts => !SceneActive || _scene == null ? Array.Empty<ScenePartId>()
         : _scene.Parts.Where(p => p.Kind == ScenePartKind.Light).Concat(_scene.Layers.Where(p => p.Kind != ScenePartKind.None));
 
-    /// <summary>部件变了才换列表，免得每次改动都重置滚动位置。</summary>
+    /// <summary>部件或分组变了才换列表，免得每次改动都重置滚动位置。</summary>
     private void RebuildStructure()
     {
         if (_structure == null) return;
         IReadOnlyList<StructureItem> next = BuildStructure();
+        IReadOnlyList<SceneOutlineRow> outline = OutlineRows;
         int box = SceneActive && _scene != null ? _scene.Layers.TakeWhile(p => p.Kind != ScenePartKind.None).Count() : 0;
-        if (box == _boxRow && next.Select(Key).SequenceEqual(_structure.Select(Key))) return;
+        if (box == _boxRow
+            && next.Select(Key).SequenceEqual(_structure.Select(Key))
+            && (_outlineSnapshot?.SequenceEqual(outline) ?? outline.Count == 0))
+            return;
         _boxRow = box;
+        _outlineSnapshot = outline.ToList();
         _structure = next;
         _sceneRows = null;
         _elementNames = null;
         RefreshStructure();
         OnPropertyChanged(nameof(Structure));
+        OnPropertyChanged(nameof(OutlineRows));
+        OnPropertyChanged(nameof(PartGroups));
         OnPropertyChanged(nameof(ElementNames));
         NotifySelection();
 
